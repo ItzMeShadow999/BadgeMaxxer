@@ -491,6 +491,10 @@ class StreamWatcher:
             if not self.target_loc:
                 self.live_event.clear()
                 continue
+            if not self.connected.is_set():
+                # the gateway loop reconnects and gives up after GATEWAY_OFFLINE_LIMIT on its own
+                await self.connected.wait()
+                continue
             attempts += 1
             guild_id, channel_id = self.target_loc
             started = time.time()
@@ -518,6 +522,11 @@ class StreamWatcher:
                 attempts = 0
                 if outcome[0] == "ended":
                     log("Stream ended. Waiting for the target to go live again.")
+                continue
+
+            if not self.connected.is_set():
+                attempts -= 1
+                log("Lost the connection to Discord, trying again once it is back.")
                 continue
 
             _, reason, which, code = outcome
