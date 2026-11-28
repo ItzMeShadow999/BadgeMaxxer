@@ -2847,9 +2847,19 @@ class ApplicationController:
                     C.info(line)
                 return None
             C.ok("streamer", f"installed {', '.join(missing)}")
-        if not shutil.which("ffmpeg"):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
             C.err("streamer", "ffmpeg was not found on PATH, the streamer needs it to make the video feed. Install it from https://ffmpeg.org/download.html and run BadgeMaxxer again")
             return None
+        try:
+            ff_version = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=15).stdout.split("\n", 1)[0]
+        except Exception:
+            ff_version = ""
+        # development builds (version N-...) write a stream format the streamer's decoder cannot read yet
+        dev = re.match(r"ffmpeg version (N-\S+)", ff_version)
+        if dev:
+            C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it. "
+                               "Install a release build of ffmpeg if the stream keeps restarting")
         return node
 
     def _open_streamer(self):
