@@ -713,15 +713,24 @@ async function main() {
 
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
   log("feed", haveFile ? `looping ${CONFIG.videoFile}` : "no video file, using the animated test pattern");
-  const stats = loadStats();
   const state = {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0, voiceDropped: false,
   };
-  // file totals at start plus this session, so repeated saves never add the session twice
-  const totals = () => ({ ...stats, totalHours: (stats.totalHours || 0) + state.counted / 3600, sessions: (stats.sessions || 0) + 1 });
+  // add only what was counted since the last save to the file as it is now, so a second streamer window
+  // never overwrites the hours of the other one
+  let savedCounted = 0, sessionSaved = false;
+  const flushStats = () => {
+    const cur = loadStats();
+    cur.totalHours = (cur.totalHours || 0) + (state.counted - savedCounted) / 3600;
+    if (!sessionSaved) cur.sessions = (cur.sessions || 0) + 1;
+    saveStats(cur);
+    savedCounted = state.counted;
+    sessionSaved = true;
+    return cur;
+  };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state);
   let stopping = false;
@@ -800,13 +809,12 @@ async function main() {
     try { streamer.leaveVoice(); } catch {}
     const hours = state.counted / 3600;
     if (state.counted >= 10) {
-      const t = totals();
-      saveStats(t);
+      const t = flushStats();
       log("stream", `ended · ${fmtTimer(state.counted)} (${hours.toFixed(2)}h) counted streaming hours`);
       log("stream", `total claimed ${t.totalHours.toFixed(2)}h over ${t.sessions} sessions · badge progression typically syncs within 24-48 hours`);
     } else if (state.everLive && science && !state.sciEver) {
       log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run watch.py first or alongside so the alt is in the channel before you go live");
+      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -951,7 +959,7 @@ async function main() {
     else if (streamer.voiceConnection) log("stream", `starting stream · ${t}`);
     else log("stream", `reconnecting · ${t}`);
   }, CONFIG.statusEverySec * 1000);
-  statsTimer = setInterval(() => { if (state.counted >= 10) saveStats(totals()); }, 60000);
+  statsTimer = setInterval(() => { if (state.counted >= 10) flushStats(); }, 60000);
 
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   await sleep(CONFIG.settleMs);
