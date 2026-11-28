@@ -176,5 +176,4 @@ This tool uses a user token and sends generated telemetry and streaming activity
 <div align="center">
 <sub>Made by <a href="https://github.com/ItzMeShadow999">ItzMeShadow999</a></sub>
 </div>
-adding more things!
 
