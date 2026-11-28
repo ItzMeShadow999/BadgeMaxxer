@@ -54,7 +54,6 @@ def fg(rgb: tuple[int, int, int], bold: bool = False) -> str:
     return f"\x1b[{'1;' if bold else ''}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
 
 
-ACCENT = fg(GRAD_STOPS[1])
 ACCENT_BOLD = fg(GRAD_STOPS[1], True)
 ACCENT_DIM = fg((205, 178, 195))
 OK_COLOR = fg(GRAD_STOPS[2])
@@ -104,7 +103,6 @@ class Banner:
             lines.pop()
         self.art = lines
         self.art_width = max(len(ln) for ln in self.art)
-        self.pinned = False
         self.region_top = 1
 
     def credit_link(self) -> str:
@@ -157,12 +155,10 @@ class Banner:
         cols, rows = shutil.get_terminal_size((120, 30))
         lines = self.build(cols, rows)
         top = len(lines) + 1
-        self.pinned = False
         self.region_top = 1
         out = f"\x1b]0;{self.TITLE}\x07\x1b[r\x1b[2J\x1b[3J\x1b[H" + "\n".join(lines) + "\n"
         if rows - top >= self.MIN_ROWS_BODY:
             out += f"\x1b[{top};{rows}r\x1b[{top};1H"
-            self.pinned = True
             self.region_top = top
         sys.stdout.write(out)
         sys.stdout.flush()
@@ -537,7 +533,7 @@ def main() -> None:
     prepare_terminal()
     BANNER.draw()
     token = ""
-    saved, saved_path, note = load_session_token()
+    saved, _path, note = load_session_token()
     if note and not saved:
         print(f"  {ERR_COLOR}▪ session.json: {note}{ANSI_RESET}")
         print(f"  {MUTED}Falling back to manual entry.{ANSI_RESET}")

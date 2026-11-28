@@ -117,7 +117,6 @@ class StreamWatcher:
         self.history = []
         self.supervisor = None
         self.tasks = []
-        self.stream_ready = asyncio.Event()
 
         self.reset_attempt_state()
 
@@ -627,7 +626,6 @@ class StreamWatcher:
                               f"[{strat['desc']}]".replace("  ", " "), "stream", code)
         if not slink.dave_ready.is_set():
             log("Stream encryption not confirmed yet, staying connected.")
-        self.stream_ready.set()
         log("Watching the stream. Press Ctrl+C to stop.")
 
         remaining = session_deadline - time.time()
