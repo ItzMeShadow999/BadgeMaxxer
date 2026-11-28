@@ -588,7 +588,10 @@ def find_terminal_posix() -> list[str] | None:
     for desktop in reversed(os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")):
         for name in reversed(DESKTOP_TERMINALS.get(desktop, [])):
             candidates.insert(0, (name, POSIX_TERMINALS[name]))
-    preferred = shlex.split(os.environ.get("TERMINAL", ""))
+    try:
+        preferred = shlex.split(os.environ.get("TERMINAL", ""))
+    except ValueError:
+        preferred = []
     if preferred:
         name, extra = preferred[0], preferred[1:]
         candidates.insert(0, (name, extra or POSIX_TERMINALS.get(os.path.basename(name), ["-e"])))
@@ -1958,6 +1961,7 @@ STAR_ERROR = ""
 def _github_request(url: str, data: dict | None = None, token: str = "",
                     accept: str = "application/vnd.github+json") -> tuple[int, Any]:
     global STAR_ERROR
+    STAR_ERROR = ""
     headers = {"user-agent": "BadgeMaxxer", "accept": accept}
     body = None
     if data is not None:
@@ -2412,7 +2416,7 @@ class ApplicationController:
     def trigger_playtime_ingestion(self, default_games: int | None = None, default_hours: float = 1.0, label: str = "Game Time") -> None:
         if not self._star_gate(quiet=True):
             self.terminal.failure("star", f"Star/follow check failed, {label} stopped.")
-            self._pause("exit")
+            self._pause()
             return
         if not self._ensure_runtime_readiness():
             self._pause()
@@ -2454,7 +2458,7 @@ class ApplicationController:
     def trigger_streaming(self) -> None:
         if not self._star_gate(quiet=True):
             self.terminal.failure("star", "Star/follow check failed, Streaming stopped.")
-            self._pause("exit")
+            self._pause()
             return
         if not self._ensure_runtime_readiness():
             self._pause()
@@ -2510,14 +2514,14 @@ class ApplicationController:
             T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Game Time, stopping.")
-                self._pause("exit")
+                self._pause()
                 return
             self._run_claim(*time_params)
         T.separator()
         T.log(f"{T.COLOR_PRIMARY}Game Variety{T.COLOR_RESET}")
         if not self._star_gate(quiet=True):
             T.failure("star", "Star/follow check failed before Game Variety, stopping.")
-            self._pause("exit")
+            self._pause()
             return
         self._run_claim(*variety_params)
         if stream_hours > 0:
@@ -2525,7 +2529,7 @@ class ApplicationController:
             T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Streaming, stopping.")
-                self._pause("exit")
+                self._pause()
                 return
             self.run_gateway_live_streamer(stream_hours)
         else:
@@ -2595,8 +2599,7 @@ class ApplicationController:
         T = self.terminal
         if not self.state.token:
             T.failure("auth", "No user token configured.")
-            T.separator()
-            input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+            self._pause("continue")
             return
 
         T.log("Retrieving profile data from Discord...")
@@ -2619,8 +2622,7 @@ class ApplicationController:
 
         if not uid:
             T.failure("profile", "Unable to resolve account identity snowflake.")
-            T.separator()
-            input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+            self._pause("continue")
             return
 
         target_url = f"{DISCORD_USERS_API}/{uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false"
@@ -2657,8 +2659,7 @@ class ApplicationController:
         except Exception as exc:
             T.failure("profile", f"Failed to retrieve profile: {exc}")
 
-        T.separator()
-        input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+        self._pause("continue")
 
     def _show_badge_progress(self, encoded_props: str) -> None:
         T = self.terminal
@@ -2704,7 +2705,7 @@ class ApplicationController:
         proc = self._open_streamer()
         if proc is not None:
             if hours > 0:
-                C.info(f"When the streamer asks for the duration, enter {hours * 60:.0f} minutes ({hours:,.1f}h).")
+                C.info(f"When the streamer asks for the duration, enter {max(1, round(hours * 60))} minutes ({hours:,.1f}h).")
             else:
                 C.info("When the streamer asks for the duration, enter 0 to stream until you stop it.")
             C.info("The stream and its hour totals are handled in the streamer window.")
