@@ -994,9 +994,15 @@ async function main() {
         ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...out,
         ...(CONFIG.withAudio ? ["-af", "volume=0.001", "-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"];
     const ff = spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"] });
-    const kill = () => ff.kill("SIGKILL");
+    let killed = false;
+    const kill = () => { killed = true; ff.kill("SIGKILL"); };
     controller.signal.addEventListener("abort", kill, { once: true });
-    ff.once("close", () => controller.signal.removeEventListener("abort", kill));
+    ff.once("close", (code, signal) => {
+      controller.signal.removeEventListener("abort", kill);
+      if (!killed && code !== 0) console.log(`[ffmpeg] exited with ${code === null ? signal : `code ${code}`}`);
+    });
+    ff.on("error", e => console.log("[ffmpeg] could not start:", e.message || e));
+    ff.stop = kill;
     let last = 0;
     ff.stderr.on("data", d => {
       const t = String(d);
@@ -1009,7 +1015,9 @@ async function main() {
 
   const stopped = new Promise(r => controller.signal.addEventListener("abort", r, { once: true }));
   await sleep(CONFIG.preFeedMs);
+  let quickEnds = 0;
   while (!controller.signal.aborted) {
+    const cycleStart = Date.now();
     state.msid.stream = "";
     state.streamKey = "";
     const run = new AbortController();
@@ -1044,8 +1052,14 @@ async function main() {
     state.playing = false;
     await endCycle();
     try { streamer.stopStream(); } catch {}
-    ff.kill("SIGKILL");
+    ff.stop();
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
+    quickEnds = Date.now() - cycleStart < 60000 ? quickEnds + 1 : 0;
+    if (quickEnds >= 5) {
+      log("stream", "the stream ended within a minute 5 times in a row, stopping");
+      log("hint", "check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
+      return shutdown(1);
+    }
 
     const wasDropped = state.voiceDropped;
     state.voiceDropped = false;
