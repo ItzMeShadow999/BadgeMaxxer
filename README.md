@@ -172,7 +172,6 @@ This tool uses a user token and sends generated telemetry and streaming activity
   </tr>
 </table>
 
-  Testing Ai 
 </div>
 
 <div align="center">
