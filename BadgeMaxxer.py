@@ -2904,6 +2904,8 @@ class ApplicationController:
         timer = threading.Timer(STREAMER_HANDOFF_TTL, self._drop_streamer_handoff)
         timer.daemon = True
         timer.start()
+        # the timer dies with BadgeMaxxer, so a token the streamer never picked up must not outlive it
+        atexit.register(self._drop_streamer_handoff)
         return True
 
     @staticmethod
