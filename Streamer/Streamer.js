@@ -1084,6 +1084,8 @@ async function main() {
         videoCodec: Utils.normalizeVideoCodec("H264"),
         encoder: Encoders.software({ x264: { preset: "ultrafast" }, x265: { preset: "ultrafast" } }),
         includeAudio: CONFIG.withAudio,
+        // newer ffmpeg tags Opus in NUT as 0x704F, which the bundled demuxer does not know yet
+        customFfmpegFlags: CONFIG.withAudio ? ["-tag:a", "Opus"] : [],
       }, run.signal);
       if (command && command.on) command.on("error", e => console.log("ffmpeg:", e.message || e));
       state.playing = true;
