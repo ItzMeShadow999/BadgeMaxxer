@@ -6,7 +6,7 @@ REPO="badgemaxxer"
 TAG="${BADGEMAXXER_TAG:-}"
 RELEASES="https://github.com/$OWNER/$REPO/releases"
 DIR="$HOME/BadgeMaxxer"
-FILES="BadgeMaxxer.py lib/secret_store.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json"
+FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json HypeSquad/HypeSquad_Picker.py"
 PACKAGES="websockets davey"
 
 if [ -t 1 ]; then
@@ -183,6 +183,10 @@ install_badgemaxxer() {
     if ! "$DIR/.venv/bin/python" -m pip --version >/dev/null 2>&1 && ! "$py" -m venv --clear "$DIR/.venv"; then
         bad "Could not create a virtual environment in $DIR/.venv. On Debian or Ubuntu install python3-venv, then run this again."
         return 1
+    fi
+    # truststore needs Python 3.10, BadgeMaxxer runs without it
+    if "$DIR/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+        PACKAGES="$PACKAGES truststore"
     fi
     missing=""
     for pkg in $PACKAGES; do

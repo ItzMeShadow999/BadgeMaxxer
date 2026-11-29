@@ -6,6 +6,7 @@ const { spawn, execFile } = require("child_process");
 
 const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
+  handoffFile: path.join(__dirname, "streamertoken_handoff.json"),
   statsFile: path.join(__dirname, "streamer_stats.json"),
   ffmpeg: "ffmpeg",
   videoFile: path.join(__dirname, "assets", "video.mp4"),
@@ -533,6 +534,11 @@ function patchGateway(client) {
 const loadToken = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.tokenFile, "utf8")).token || null; } catch { return null; }
 };
+// BadgeMaxxer leaves its account token here when it opens the streamer, read it once and delete it
+const takeHandoff = () => {
+  try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
+  finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
+};
 const saveToken = t => {
   fs.writeFileSync(CONFIG.tokenFile, JSON.stringify({ token: t }, null, 2), { mode: 0o600 });
   try { fs.chmodSync(CONFIG.tokenFile, 0o600); } catch {}
@@ -543,6 +549,28 @@ const loadStats = () => {
 const saveStats = s => {
   const tmp = CONFIG.statsFile + ".tmp";
   try { fs.writeFileSync(tmp, JSON.stringify(s, null, 2)); fs.renameSync(tmp, CONFIG.statsFile); } catch {}
+};
+const CLIPBOARD_TOOLS = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"], 10000]]
+  : process.platform === "darwin" ? [["pbpaste", [], 3000]]
+  : [["wl-paste", ["-n"], 3000], ["xclip", ["-o", "-selection", "clipboard"], 3000], ["xsel", ["-b", "-o"], 3000],
+     ["gdbus", ["call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper",
+       "--method", "org.kde.klipper.klipper.getClipboardContents"], 3000],
+     ["termux-clipboard-get", [], 3000]];
+// first line of the clipboard text, null when no clipboard tool works
+const readClipboard = async () => {
+  for (const [cmd, args, timeout] of CLIPBOARD_TOOLS) {
+    let text = await new Promise(res => execFile(cmd, args, { timeout, windowsHide: true },
+      (err, stdout) => res(err ? null : String(stdout))));
+    if (text === null) continue;
+    if (cmd === "gdbus") {
+      // gdbus prints a GVariant tuple like ('text',) with C-style escapes
+      const m = /^\('(.*)',\)$/s.exec(text.trim());
+      if (!m) continue;
+      text = m[1].replace(/\\(.)/g, (_, c) => ({ n: "\n", t: "\t", r: "\r" })[c] ?? c);
+    }
+    return (text.split(/\r?\n/)[0] || "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+  }
+  return null;
 };
 let hangup = false, forceKill = null, closing = null;
 // the window closes together with this process, keep the last messages readable
@@ -562,6 +590,21 @@ async function main() {
   let muted = false;
   const origWrite = rl._writeToOutput;
   rl._writeToOutput = function (s) { if (!muted) origWrite.call(rl, s); };
+  // most terminals only paste with Ctrl+Shift+V and send Ctrl+V as \x16, which readline drops
+  let rlOpen = true;
+  const onPasteKey = (_, key) => {
+    if (!key || !key.ctrl || key.meta || key.shift || key.name !== "v") return;
+    readClipboard().then(text => {
+      if (!rlOpen) return;
+      if (text) rl.write(text);
+      else if (text === null) {
+        console.log("\n  could not read the clipboard, paste with Ctrl+Shift+V or right-click");
+        rl.prompt(true);
+      }
+    });
+  };
+  process.stdin.on("keypress", onPasteKey);
+  rl.on("close", () => { rlOpen = false; process.stdin.off("keypress", onPasteKey); });
   const ask = (q, hidden = false) => new Promise(res => {
     rl.question(q, a => { muted = false; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     muted = hidden;
@@ -582,11 +625,16 @@ async function main() {
   const ex = process.argv.indexOf("--expect");
   const expectId = ex > 0 && /^\d+$/.test(process.argv[ex + 1] || "") ? process.argv[ex + 1] : "";
   let client = new Client();
-  let token = loadToken(), saved = !!token;
+  let handed = takeHandoff();
+  let token = handed || loadToken(), saved = !handed && !!token;
   for (;;) {
     while (!token) { token = await ask("token: ", true); saved = false; }
     try {
       await client.login(token);
+      if (handed) {
+        handed = null;
+        break;
+      }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
         console.log("enter the token of the account BadgeMaxxer is logged in with");
@@ -602,6 +650,8 @@ async function main() {
     } catch (e) {
       console.log("login failed:", e.message || e);
       if (/invalid|unauthor|401/i.test(String(e.message || e))) {
+        if (handed) console.log("BadgeMaxxer's token was rejected, enter the token here");
+        handed = null;
         token = null;
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
       } else {
@@ -687,7 +737,9 @@ async function main() {
 
   const controller = new AbortController();
   let deadline = null;
-  if (durationMin > 0) {
+  // starts once the account is in voice, so settling and joining do not eat into a short duration
+  const startDeadline = () => {
+    if (durationMin <= 0) return;
     deadline = Date.now() + durationMin * 60000;
     // setTimeout overflows above 2**31-1 ms (~24.8 days), so wait in chunks
     const arm = () => {
@@ -696,19 +748,33 @@ async function main() {
       else setTimeout(arm, Math.min(left, 2 ** 31 - 1));
     };
     arm();
-  }
+  };
 
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
   log("feed", haveFile ? `looping ${CONFIG.videoFile}` : "no video file, using the animated test pattern");
-  const stats = loadStats();
   const state = {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0, voiceDropped: false,
+    leftAt: 0,
   };
-  // file totals at start plus this session, so repeated saves never add the session twice
-  const totals = () => ({ ...stats, totalHours: (stats.totalHours || 0) + state.counted / 3600, sessions: (stats.sessions || 0) + 1 });
+  const leaveVoice = () => {
+    state.leftAt = Date.now();
+    try { streamer.leaveVoice(); } catch {}
+  };
+  // add only what was counted since the last save to the file as it is now, so a second streamer window
+  // never overwrites the hours of the other one
+  let savedCounted = 0, sessionSaved = false;
+  const flushStats = () => {
+    const cur = loadStats();
+    cur.totalHours = (cur.totalHours || 0) + (state.counted - savedCounted) / 3600;
+    if (!sessionSaved) cur.sessions = (cur.sessions || 0) + 1;
+    saveStats(cur);
+    savedCounted = state.counted;
+    sessionSaved = true;
+    return cur;
+  };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state);
   let stopping = false;
@@ -733,7 +799,7 @@ async function main() {
     state.sciActive = true;
     state.sciEver = true;
     state.sciSince = Date.now();
-    state.ctx = {
+    const ctx = state.ctx = {
       guildId: guild.id, channelId: channel.id, userId: client.user.id,
       voiceMsid: state.msid.voice || "", streamMsid: state.msid.stream || "",
       voiceHost: state.voiceHost, streamHost: state.streamHost,
@@ -745,7 +811,9 @@ async function main() {
     };
     state.maxViewers = 0;
     state.zeroRecv = 0;
-    try { state.ctx.sfuAddress = (await require("dns").promises.lookup(state.streamHost)).address; } catch {}
+    try { ctx.sfuAddress = (await require("dns").promises.lookup(state.streamHost)).address; } catch {}
+    // the cycle may have ended while the lookup ran
+    if (state.ctx !== ctx) return;
     if (!state.ctx.voiceMsid || !state.ctx.streamMsid) log("science", "media session ids not captured (socket hook missed), sending without them");
     const [, info] = await science.post(buildStartedEvents(state.ctx));
     log("science", `stream started events (${state.ctx.voiceStates} in channel) -> ${info}`);
@@ -784,16 +852,15 @@ async function main() {
     const pending = [endCycle()];
     if (state.streamKey) sendGw({ op: 19, d: { stream_key: state.streamKey } });
     try { streamer.stopStream(); } catch {}
-    try { streamer.leaveVoice(); } catch {}
+    leaveVoice();
     const hours = state.counted / 3600;
     if (state.counted >= 10) {
-      const t = totals();
-      saveStats(t);
+      const t = flushStats();
       log("stream", `ended · ${fmtTimer(state.counted)} (${hours.toFixed(2)}h) counted streaming hours`);
       log("stream", `total claimed ${t.totalHours.toFixed(2)}h over ${t.sessions} sessions · badge progression typically syncs within 24-48 hours`);
     } else if (state.everLive && science && !state.sciEver) {
       log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run watch.py first or alongside so the alt is in the channel before you go live");
+      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -813,7 +880,7 @@ async function main() {
     forceKill = setTimeout(() => process.kill(process.pid, "SIGKILL"), CONFIG.endWaitMs + 3000).unref();
     shutdown();
   });
-  process.on("SIGTERM", () => shutdown());
+  process.on("SIGTERM", () => { hangup = true; shutdown(); });
   process.on("SIGHUP", () => {
     hangup = true;
     // the terminal is gone, writes to it fail and would loop through the uncaughtException handler
@@ -851,7 +918,9 @@ async function main() {
         sendGw({ op: 22, d: { stream_key: d.stream_key, paused: false } });
         log("stream", "stream marked unpaused (op 22 paused=false)");
       }
-    } else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && !d.channel_id) {
+    } else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && !d.channel_id
+               && state.playing && Date.now() - state.leftAt > 5000) {
+      // own leaves (restarts, failed joins) also send this, only a drop while streaming is a kick
       // account was kicked or moved out of voice — trigger a rejoin via the watchdog
       log("voice", "dropped from voice channel (VOICE_STATE_UPDATE channel_id null) — watchdog will rejoin");
       state.voiceDropped = true;
@@ -938,7 +1007,7 @@ async function main() {
     else if (streamer.voiceConnection) log("stream", `starting stream · ${t}`);
     else log("stream", `reconnecting · ${t}`);
   }, CONFIG.statusEverySec * 1000);
-  statsTimer = setInterval(() => { if (state.counted >= 10) saveStats(totals()); }, 60000);
+  statsTimer = setInterval(() => { if (state.counted >= 10) flushStats(); }, 60000);
 
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   await sleep(CONFIG.settleMs);
@@ -956,11 +1025,12 @@ async function main() {
       break;
     } catch (e) {
       log("voice", `join attempt ${attempt} failed: ${e.message || e}`);
-      try { streamer.leaveVoice(); } catch {}
+      leaveVoice();
       if (attempt >= CONFIG.joinTries) { log("voice", `giving up after ${CONFIG.joinTries} attempts`); return shutdown(1); }
       await sleep(10000);
     }
   }
+  startDeadline();
   console.log(`joined ${guild.name} / ${channel.name}, going live${deadline ? ` for ${durationMin} min` : ""}`);
 
   const spawnFeed = () => {
@@ -973,9 +1043,15 @@ async function main() {
         ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...out,
         ...(CONFIG.withAudio ? ["-af", "volume=0.001", "-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"];
     const ff = spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"] });
-    const kill = () => ff.kill("SIGKILL");
+    let killed = false;
+    const kill = () => { killed = true; ff.kill("SIGKILL"); };
     controller.signal.addEventListener("abort", kill, { once: true });
-    ff.once("close", () => controller.signal.removeEventListener("abort", kill));
+    ff.once("close", (code, signal) => {
+      controller.signal.removeEventListener("abort", kill);
+      if (!killed && code !== 0) console.log(`[ffmpeg] exited with ${code === null ? signal : `code ${code}`}`);
+    });
+    ff.on("error", e => console.log("[ffmpeg] could not start:", e.message || e));
+    ff.stop = kill;
     let last = 0;
     ff.stderr.on("data", d => {
       const t = String(d);
@@ -988,7 +1064,9 @@ async function main() {
 
   const stopped = new Promise(r => controller.signal.addEventListener("abort", r, { once: true }));
   await sleep(CONFIG.preFeedMs);
+  let quickEnds = 0;
   while (!controller.signal.aborted) {
+    const cycleStart = Date.now();
     state.msid.stream = "";
     state.streamKey = "";
     const run = new AbortController();
@@ -1006,6 +1084,8 @@ async function main() {
         videoCodec: Utils.normalizeVideoCodec("H264"),
         encoder: Encoders.software({ x264: { preset: "ultrafast" }, x265: { preset: "ultrafast" } }),
         includeAudio: CONFIG.withAudio,
+        // newer ffmpeg tags Opus in NUT as 0x704F, which the bundled demuxer does not know yet
+        customFfmpegFlags: CONFIG.withAudio ? ["-tag:a", "Opus"] : [],
       }, run.signal);
       if (command && command.on) command.on("error", e => console.log("ffmpeg:", e.message || e));
       state.playing = true;
@@ -1023,15 +1103,21 @@ async function main() {
     state.playing = false;
     await endCycle();
     try { streamer.stopStream(); } catch {}
-    ff.kill("SIGKILL");
+    ff.stop();
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
+    quickEnds = Date.now() - cycleStart < 60000 ? quickEnds + 1 : 0;
+    if (quickEnds >= 5) {
+      log("stream", "the stream ended within a minute 5 times in a row, stopping");
+      log("hint", "check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
+      return shutdown(1);
+    }
 
     const wasDropped = state.voiceDropped;
     state.voiceDropped = false;
     if (wasDropped) {
       // watchdog path: account was removed from voice, need a full rejoin before resuming
       log("voice", `kicked from voice, waiting ${CONFIG.restartDelayMs / 1000}s before rejoining`);
-      try { streamer.leaveVoice(); } catch {}
+      leaveVoice();
       await sleep(CONFIG.restartDelayMs);
       if (controller.signal.aborted) break;
       log("voice", "watchdog: rejoining after drop...");
@@ -1044,7 +1130,7 @@ async function main() {
           break;
         } catch (e) {
           log("voice", `watchdog: rejoin attempt ${attempt} failed: ${e.message || e}`);
-          try { streamer.leaveVoice(); } catch {}
+          leaveVoice();
           if (controller.signal.aborted) break;
           if (attempt < CONFIG.joinTries) await sleep(10000);
         }
@@ -1057,7 +1143,7 @@ async function main() {
       // normal stream-end path: voice connection is still live, just restart the feed
       console.log(`stream ended, restarting in ${CONFIG.restartDelayMs / 1000}s`);
       // the old voice connection object stays set even when it is dead, so always rejoin
-      try { streamer.leaveVoice(); } catch {}
+      leaveVoice();
       await sleep(CONFIG.restartDelayMs);
       if (controller.signal.aborted) break;
       log("voice", "rejoining...");
@@ -1065,7 +1151,7 @@ async function main() {
         await Promise.race([joinVoice(), stopped]);
       } catch (e) {
         log("voice", `rejoin failed: ${e.message || e}`);
-        try { streamer.leaveVoice(); } catch {}
+        leaveVoice();
       }
     }
   }

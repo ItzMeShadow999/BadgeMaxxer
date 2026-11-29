@@ -3,7 +3,7 @@ $Repo   = "badgemaxxer"
 $Tag    = $env:BADGEMAXXER_TAG
 $Releases = "https://github.com/$Owner/$Repo/releases"
 $Dir    = Join-Path $env:USERPROFILE "BadgeMaxxer"
-$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json")
+$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "HypeSquad/HypeSquad_Picker.py")
 $Packages = @("websockets", "davey")
 
 function Write-Step($text) { Write-Host "  $text" -ForegroundColor Yellow }
@@ -99,6 +99,9 @@ function Install-BadgeMaxxer {
     }
     Write-Ok "Files saved to $Dir (your session.json is never touched)"
 
+    # truststore needs Python 3.10, BadgeMaxxer runs without it
+    & $py.Exe @($py.Pre) -c "import sys; sys.exit(sys.version_info < (3, 10))" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { $Packages += "truststore" }
     $Missing = @()
     foreach ($pkg in $Packages) {
         & $py.Exe @($py.Pre) -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$pkg') is None)" 2>&1 | Out-Null

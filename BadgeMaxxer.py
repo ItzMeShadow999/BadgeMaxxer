@@ -15,6 +15,7 @@ import select
 import shlex
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,13 @@ import webbrowser
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Sequence
+
+try:
+    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 try:
@@ -67,6 +75,8 @@ WATCHER_PACKAGES = ("websockets", "davey")
 STREAMER_DIR = WORKSPACE_DIR / "Streamer"
 STREAMER_SCRIPT = STREAMER_DIR / "Streamer.js"
 STREAMER_STATS = STREAMER_DIR / "streamer_stats.json"
+STREAMER_HANDOFF = STREAMER_DIR / "streamertoken_handoff.json"
+STREAMER_HANDOFF_TTL = 120.0
 STREAMER_PINS = {"@lng2004/discord.js-selfbot-v13": "3.7.2", "@dank074/discord-video-stream": "7.0.0"}
 STREAMER_PACKAGES = tuple(STREAMER_PINS)
 STREAMER_NODE_MIN = (22, 18)
@@ -374,7 +384,6 @@ class Banner:
     def __init__(self) -> None:
         self.art = [ln.rstrip() for ln in BANNER_ART.strip("\n").split("\n")]
         self.art_width = max(len(ln) for ln in self.art)
-        self.pinned = False
         self.region_top = 1
 
     def build(self, cols: int, rows: int) -> list[str]:
@@ -426,12 +435,10 @@ class Banner:
         cols, rows = shutil.get_terminal_size((120, 30))
         lines = self.build(cols, rows)
         top = len(lines) + 1
-        self.pinned = False
         self.region_top = 1
         out = "\x1b]0;BadgeMaxxer\x07\x1b[r\x1b[2J\x1b[3J\x1b[H" + "\n".join(lines) + "\n"
         if rows - top >= self.MIN_ROWS_BODY:
             out += f"\x1b[{top};{rows}r\x1b[{top};1H"
-            self.pinned = True
             self.region_top = top
         sys.stdout.write(out)
         sys.stdout.flush()
@@ -460,21 +467,8 @@ def zoom_out_terminal() -> None:
     if os.name != "nt" or not sys.stdout.isatty() or banner_fits():
         return
     try:
-        if os.environ.get("WT_SESSION"):
-            import ctypes
-            keybd = ctypes.windll.user32.keybd_event
-            for _ in range(TERMINAL_ZOOM_OUT_MAX):
-                keybd(0x11, 0, 0, 0)
-                keybd(0xBD, 0, 0, 0)
-                keybd(0xBD, 0, 2, 0)
-                keybd(0x11, 0, 2, 0)
-                time.sleep(0.08)
-                if banner_fits():
-                    break
-            time.sleep(0.1)
-        else:
-            cols, rows = shutil.get_terminal_size((120, 30))
-            os.system(f"mode con: cols={max(cols, BANNER.art_width + 2)} lines={max(rows, BANNER.MIN_ROWS_FULL + 1)}")
+        cols, rows = shutil.get_terminal_size((120, 30))
+        os.system(f"mode con: cols={max(cols, BANNER.art_width + 2)} lines={max(rows, BANNER.MIN_ROWS_FULL + 1)}")
     except Exception:
         pass
 
@@ -602,7 +596,10 @@ def find_terminal_posix() -> list[str] | None:
     for desktop in reversed(os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")):
         for name in reversed(DESKTOP_TERMINALS.get(desktop, [])):
             candidates.insert(0, (name, POSIX_TERMINALS[name]))
-    preferred = shlex.split(os.environ.get("TERMINAL", ""))
+    try:
+        preferred = shlex.split(os.environ.get("TERMINAL", ""))
+    except ValueError:
+        preferred = []
     if preferred:
         name, extra = preferred[0], preferred[1:]
         candidates.insert(0, (name, extra or POSIX_TERMINALS.get(os.path.basename(name), ["-e"])))
@@ -664,7 +661,26 @@ def copy_to_clipboard_posix(text: str) -> bool:
                 return True
             except Exception:
                 continue
+    # KDE Plasma does not come with wl-copy, its clipboard manager takes the text over D-Bus
+    if shutil.which("gdbus"):
+        try:
+            subprocess.run(["gdbus", "call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper",
+                            "--method", "org.kde.klipper.klipper.setClipboardContents", text],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=5)
+            return True
+        except Exception:
+            pass
     return False
+
+
+def copy_to_clipboard(text: str) -> bool:
+    if os.name == "nt":
+        try:
+            subprocess.run(["clip"], input=text.encode("utf-8"), check=True, timeout=5)
+            return True
+        except Exception:
+            return False
+    return copy_to_clipboard_posix(text)
 
 
 def read_key() -> str:
@@ -813,7 +829,6 @@ class LineLoader:
         self.pct: float = 0.0
         self.dl_mb: float = 0.0
         self.total_mb: float = 0.0
-        self._two_line = False
         self.sub: str = ""
         self.cur: str = ""
         self.force_bar: bool = False
@@ -889,7 +904,6 @@ class LineLoader:
             sys.stdout.write("\x1b[J")
         sys.stdout.write("\r\n".join("\x1b[2K" + r for r in rows))
         self._rows = len(rows)
-        self._two_line = self._rows > 1
         sys.stdout.flush()
 
     def clear(self) -> None:
@@ -900,17 +914,15 @@ class LineLoader:
         if self._rows > 1:
             sys.stdout.write(f"\r\x1b[{self._rows - 1}A\x1b[J\x1b[?25h")
             self._rows = 1
-            self._two_line = False
         else:
             sys.stdout.write(f"{blank}\x1b[?25h")
         sys.stdout.flush()
         self.active = False
 
 
-import re as _re
-_NPM_FETCH_RE = _re.compile(r"http (?:fetch GET \d+ |cache (?:\S+@)?)(https?://\S+)", _re.IGNORECASE)
-_NPM_RUN_RE = _re.compile(r"\binfo run (\S+@\S+) (\w+) (?!\{)")
-_NPM_TGZ_VER_RE = _re.compile(r"-(\d[\w.+-]*)\.tgz$")
+_NPM_FETCH_RE = re.compile(r"http (?:fetch GET \d+ |cache (?:\S+@)?)(https?://\S+)", re.IGNORECASE)
+_NPM_RUN_RE = re.compile(r"\binfo run (\S+@\S+) (\w+) (?!\{)")
+_NPM_TGZ_VER_RE = re.compile(r"-(\d[\w.+-]*)\.tgz$")
 
 
 class NpmProgress:
@@ -972,8 +984,7 @@ def _npm_expected_from_lock(cwd: str | None) -> int:
     return count
 
 
-def _scan_modules(root: str) -> tuple[int, float]:
-    count = 0
+def _scan_modules(root: str) -> float:
     size = 0
     for dp, _dn, fn in os.walk(root):
         for f in fn:
@@ -981,12 +992,7 @@ def _scan_modules(root: str) -> tuple[int, float]:
                 size += os.path.getsize(os.path.join(dp, f))
             except OSError:
                 pass
-        if "package.json" in fn:
-            parent = os.path.basename(os.path.dirname(dp))
-            grand = os.path.basename(os.path.dirname(os.path.dirname(dp)))
-            if parent == "node_modules" or (parent.startswith("@") and grand == "node_modules"):
-                count += 1
-    return count, size / 1_048_576
+    return size / 1_048_576
 
 
 def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeout: float | None = None,
@@ -1020,13 +1026,11 @@ def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeo
             encoding="utf-8", errors="replace",
         )
 
-    import threading, queue as _queue
     stderr_lines: list[str] = []
     stdout_lines: list[str] = []
-    done_evt = threading.Event()
 
     def _feed(raw: str) -> None:
-        text = _re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).strip()
+        text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).strip()
         if not text or "stable CLI interface" in text:
             return
         if parser:
@@ -1044,7 +1048,6 @@ def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeo
                 _parse_npm_progress(raw, loader, prog)
             elif not is_npm:
                 _feed(raw)
-        done_evt.set()
 
     if is_npm:
         t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_lines, True), daemon=True)
@@ -1059,9 +1062,9 @@ def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeo
 
     def _monitor() -> None:
         nm = os.path.join(cwd or os.getcwd(), "node_modules")
-        _, base_mb = _scan_modules(nm)
+        base_mb = _scan_modules(nm)
         while not stop_mon.is_set():
-            _, mb = _scan_modules(nm)
+            mb = _scan_modules(nm)
             loader.dl_mb = max(0.0, mb - base_mb)
             loader.total_mb = 0.0
             got, looked = len(prog.got), len(prog.looked)
@@ -1219,8 +1222,7 @@ class TerminalInterface:
 
 _HELP_TOKENS = re.compile(
     r"(?P<url>https://[^\s,]+?(?=[.,]?(?:\s|$)))"
-    r"|(?P<key>cf_clearance=VALUE|cf_clearance|Ctrl\+Shift\+I|F12|Application tab|Storage tab|"
-    r"Cookies|Value|cookie header|cookie|Network tab|Request Headers|authorization|@me)"
+    r"|(?P<key>Ctrl\+Shift\+I|F12|cookie|Network tab|Request Headers|authorization|@me)"
 )
 
 
@@ -1603,18 +1605,13 @@ class RuntimeClientContext:
     heartbeat_session_id: str
     launch_signature_id: str
     encoded_properties: str
-    props_dict: dict = field(default_factory=dict)
-
-    @property
-    def super_props(self) -> str:
-        return self.encoded_properties
 
     @classmethod
     def initialize(cls) -> "RuntimeClientContext":
         hb_session = str(uuid.uuid4())
         launch_sig = str(uuid.uuid4())
-        encoded, raw = assemble_super_properties(launch_sig, hb_session)
-        return cls(hb_session, launch_sig, encoded, raw)
+        encoded, _raw = assemble_super_properties(launch_sig, hb_session)
+        return cls(hb_session, launch_sig, encoded)
 
 
 @dataclass(frozen=True)
@@ -1919,15 +1916,11 @@ STREAM_TIERS = [
 
 class Console:
     RED = "\x1b[91m"
-    ORANGE = "\x1b[38;2;237;203;64m"
     GREEN = "\x1b[92m"
     YELLOW = "\x1b[93m"
-    CYAN = "\x1b[96m"
     WHITE = "\x1b[97m"
     GREY = "\x1b[90m"
-    MAGENTA = "\x1b[95m"
     RESET = "\x1b[0m"
-    RULE = "─" * 48
 
     def __init__(self) -> None:
         try:
@@ -1955,9 +1948,6 @@ class Console:
     def ok(self, target: str, detail: str) -> None:
         self._line(f"{self.GREEN}✓{self.RESET}", target, detail, self.GREEN)
 
-    def live(self, target: str, detail: str) -> None:
-        self._line(f"{self.MAGENTA}●{self.RESET}", target, detail, self.MAGENTA)
-
     def warn(self, target: str, detail: str) -> None:
         self._line(f"{self.YELLOW}!{self.RESET}", target, detail, self.YELLOW)
 
@@ -1966,9 +1956,6 @@ class Console:
 
     def info(self, detail: str) -> None:
         print(f"  {self._stamp()} {self.GREY}·{self.RESET} {self.WHITE}{detail}{self.RESET}")
-
-    def rule(self) -> None:
-        print(f"  {self.GREY}{self.RULE}{self.RESET}")
 
 
 STAR_REPO = "ItzMeShadow999/BadgeMaxxer"
@@ -1982,6 +1969,7 @@ STAR_ERROR = ""
 def _github_request(url: str, data: dict | None = None, token: str = "",
                     accept: str = "application/vnd.github+json") -> tuple[int, Any]:
     global STAR_ERROR
+    STAR_ERROR = ""
     headers = {"user-agent": "BadgeMaxxer", "accept": accept}
     body = None
     if data is not None:
@@ -2001,7 +1989,11 @@ def _github_request(url: str, data: dict | None = None, token: str = "",
             raw = ""
         STAR_ERROR = f"GitHub rate limit hit (HTTP {status}), try again in a while" if status in (403, 429) else f"HTTP {status}"
     except Exception as exc:
-        STAR_ERROR = f"{type(exc).__name__}: {exc}"
+        if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            STAR_ERROR = ("GitHub's certificate could not be verified. Open https://github.com once in your browser, "
+                          "turn off HTTPS scanning in your antivirus or disconnect a VPN, then try again")
+        else:
+            STAR_ERROR = f"{type(exc).__name__}: {exc}"
         return 0, {}
     try:
         return status, json.loads(raw)
@@ -2016,13 +2008,12 @@ def can_open_browser() -> bool:
         browser = webbrowser.get()
     except webbrowser.Error:
         return False
-    return bool(os.environ.get("BROWSER")) or not isinstance(browser, webbrowser.GenericBrowser)
+    # xdg-open and the other desktop openers are BackgroundBrowser, a GenericBrowser subclass
+    return (bool(os.environ.get("BROWSER")) or isinstance(browser, webbrowser.BackgroundBrowser)
+            or not isinstance(browser, webbrowser.GenericBrowser))
 
 
 def github_device_login(T: "TerminalInterface") -> str:
-    if GITHUB_CLIENT_ID.startswith("PASTE"):
-        T.failure("github", "GITHUB_CLIENT_ID is not set in BadgeMaxxer.py (create an OAuth App with Device Flow enabled).")
-        return ""
     st, d = _github_request("https://github.com/login/device/code", data={"client_id": GITHUB_CLIENT_ID, "scope": ""}, accept="application/json")
     if st != 200 or not isinstance(d, dict) or "device_code" not in d:
         reason = (d.get("error_description") if isinstance(d, dict) else "") or STAR_ERROR or st
@@ -2030,11 +2021,19 @@ def github_device_login(T: "TerminalInterface") -> str:
         return ""
     url = d.get("verification_uri", "https://github.com/login/device")
     T.log(f"Open {T.COLOR_PRIMARY}{url}{T.COLOR_TEXT} and enter the code {T.COLOR_PRIMARY}{d['user_code']}{T.COLOR_TEXT}")
+    copied = copy_to_clipboard(str(d["user_code"]))
+    opened = False
     if can_open_browser():
         try:
-            webbrowser.open(url)
+            opened = webbrowser.open(url)
         except Exception:
             pass
+    if opened and copied:
+        T.log("The page is opening in your browser and the code is in your clipboard, paste it there.")
+    elif opened:
+        T.log("The page is opening in your browser.")
+    elif copied:
+        T.log("The code is in your clipboard, paste it on the GitHub page.")
     T.log("waiting for you to approve in the browser...")
     interval = int(d.get("interval", 5))
     deadline = time.time() + int(d.get("expires_in", 900))
@@ -2215,16 +2214,7 @@ class ApplicationController:
         T.log(TOKEN_SNIPPET)
         print_cookie_help(T, TOKEN_HELP)
         if arrow_menu("Use snippet", ["Yes", "No (enter manually)"]) == 0:
-            try:
-                if os.name == "nt":
-                    subprocess.run(["clip"], input=TOKEN_SNIPPET.encode("ascii"), check=True)
-                    T.log("Copied to clipboard.")
-                elif copy_to_clipboard_posix(TOKEN_SNIPPET):
-                    T.log("Copied to clipboard.")
-                else:
-                    T.log("Copy the snippet above manually.")
-            except Exception:
-                pass
+            T.log("Copied to clipboard." if copy_to_clipboard(TOKEN_SNIPPET) else "Copy the snippet above manually.")
             T.log("Open Discord (web or desktop), press Ctrl+Shift+I, open Console, paste, press Enter.")
             T.log("A browser may refuse the paste until you type: allow pasting. On Linux the desktop app has no console, use the browser.")
             T.log("The snippet copies your token to the clipboard itself. Come back here and paste it below.")
@@ -2232,7 +2222,7 @@ class ApplicationController:
             T.log("Paste your Discord account authorization token:")
         val = ""
         for _ in range(3):
-            raw = input(f"  {T.COLOR_MUTED}token:{T.COLOR_RESET} ")
+            raw = secret_store.masked_input(f"  {T.COLOR_MUTED}token:{T.COLOR_RESET} ")
             if not raw.strip():
                 break
             val, problem = clean_token(raw)
@@ -2438,7 +2428,7 @@ class ApplicationController:
     def trigger_playtime_ingestion(self, default_games: int | None = None, default_hours: float = 1.0, label: str = "Game Time") -> None:
         if not self._star_gate(quiet=True):
             self.terminal.failure("star", f"Star/follow check failed, {label} stopped.")
-            self._pause("exit")
+            self._pause()
             return
         if not self._ensure_runtime_readiness():
             self._pause()
@@ -2480,22 +2470,19 @@ class ApplicationController:
     def trigger_streaming(self) -> None:
         if not self._star_gate(quiet=True):
             self.terminal.failure("star", "Star/follow check failed, Streaming stopped.")
-            self._pause("exit")
+            self._pause()
             return
         if not self._ensure_runtime_readiness():
             self._pause()
             return
         self.terminal.display_header()
-        mode = self._streamer_gate()
-        if mode != "headless":
-            return
         hours = self._pick_stream_hours(fresh_screen=True)
         if hours == BACK_TO_MENU:
             return
         if hours is None:
             self._pause()
             return
-        self.run_gateway_live_streamer(hours, mode)
+        self.run_gateway_live_streamer(hours)
 
     def level_up_all(self) -> None:
         T = self.terminal
@@ -2526,10 +2513,7 @@ class ApplicationController:
             self._pause()
             return
         print()
-        stream_mode = self._streamer_gate()
-        if stream_mode is None:
-            return
-        stream_hours = 0.0 if stream_mode != "headless" else self._pick_stream_hours(allow_zero=True)
+        stream_hours = self._pick_stream_hours(allow_zero=True)
         if stream_hours == BACK_TO_MENU:
             return
         if stream_hours is None:
@@ -2542,14 +2526,14 @@ class ApplicationController:
             T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Game Time, stopping.")
-                self._pause("exit")
+                self._pause()
                 return
             self._run_claim(*time_params)
         T.separator()
         T.log(f"{T.COLOR_PRIMARY}Game Variety{T.COLOR_RESET}")
         if not self._star_gate(quiet=True):
             T.failure("star", "Star/follow check failed before Game Variety, stopping.")
-            self._pause("exit")
+            self._pause()
             return
         self._run_claim(*variety_params)
         if stream_hours > 0:
@@ -2557,9 +2541,9 @@ class ApplicationController:
             T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Streaming, stopping.")
-                self._pause("exit")
+                self._pause()
                 return
-            self.run_gateway_live_streamer(stream_hours, stream_mode)
+            self.run_gateway_live_streamer(stream_hours)
         else:
             self._pause()
 
@@ -2627,8 +2611,7 @@ class ApplicationController:
         T = self.terminal
         if not self.state.token:
             T.failure("auth", "No user token configured.")
-            T.separator()
-            input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+            self._pause("continue")
             return
 
         T.log("Retrieving profile data from Discord...")
@@ -2651,8 +2634,7 @@ class ApplicationController:
 
         if not uid:
             T.failure("profile", "Unable to resolve account identity snowflake.")
-            T.separator()
-            input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+            self._pause("continue")
             return
 
         target_url = f"{DISCORD_USERS_API}/{uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false"
@@ -2689,8 +2671,7 @@ class ApplicationController:
         except Exception as exc:
             T.failure("profile", f"Failed to retrieve profile: {exc}")
 
-        T.separator()
-        input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to continue")
+        self._pause("continue")
 
     def _show_badge_progress(self, encoded_props: str) -> None:
         T = self.terminal
@@ -2731,18 +2712,12 @@ class ApplicationController:
                 line += " · hidden on profile"
             T.log(f"  {T.COLOR_PRIMARY}•{T.COLOR_RESET} {line}")
 
-    def _streamer_gate(self) -> str | None:
-        return "headless"
-
-    def run_gateway_live_streamer(self, hours: float = 0.0, mode: str | None = None) -> None:
-        mode = mode or self._streamer_gate()
-        if mode != "headless":
-            return
+    def run_gateway_live_streamer(self, hours: float = 0.0) -> None:
         C = self.stream_console
         proc = self._open_streamer()
         if proc is not None:
             if hours > 0:
-                C.info(f"When the streamer asks for the duration, enter {hours * 60:.0f} minutes ({hours:,.1f}h).")
+                C.info(f"When the streamer asks for the duration, enter {max(1, round(hours * 60))} minutes ({hours:,.1f}h).")
             else:
                 C.info("When the streamer asks for the duration, enter 0 to stream until you stop it.")
             C.info("The stream and its hour totals are handled in the streamer window.")
@@ -2825,9 +2800,19 @@ class ApplicationController:
                     C.info(line)
                 return None
             C.ok("streamer", f"installed {', '.join(missing)}")
-        if not shutil.which("ffmpeg"):
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
             C.err("streamer", "ffmpeg was not found on PATH, the streamer needs it to make the video feed. Install it from https://ffmpeg.org/download.html and run BadgeMaxxer again")
             return None
+        try:
+            ff_version = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=15).stdout.split("\n", 1)[0]
+        except Exception:
+            ff_version = ""
+        # development builds (version N-...) write a stream format the streamer's decoder cannot read yet
+        dev = re.match(r"ffmpeg version (N-\S+)", ff_version)
+        if dev:
+            C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it. "
+                               "Install a release build of ffmpeg if the stream keeps restarting")
         return node
 
     def _open_streamer(self):
@@ -2839,18 +2824,59 @@ class ApplicationController:
         account = extract_account_snowflake(self.state.token)
         if account.isdigit():
             cmd += ["--expect", account]
-        if os.name == "nt":
-            proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
-        else:
+        terminal = None
+        if os.name != "nt":
             terminal = find_terminal_posix()
             if not terminal:
                 C.warn("streamer", f"run it in another terminal: cd \"{STREAMER_DIR}\" && node Streamer.js {' '.join(cmd[2:])}".rstrip())
                 return None
-            launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(STREAMER_DIR)]
-            window = subprocess.Popen(terminal + launcher + cmd, cwd=str(STREAMER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            proc = PosixWatcherProcess(window, cmd)
-        C.ok("streamer", "opened in a new window, it asks for the account token there once (saved to Streamer/streamertoken2.json), then the voice channel and the duration")
+        handed = self._hand_token_to_streamer()
+        try:
+            if os.name == "nt":
+                proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
+            else:
+                launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(STREAMER_DIR)]
+                window = subprocess.Popen(terminal + launcher + cmd, cwd=str(STREAMER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                proc = PosixWatcherProcess(window, cmd)
+        except BaseException:
+            self._drop_streamer_handoff()
+            raise
+        if handed:
+            C.ok("streamer", "opened in a new window, it uses this account's token and asks for the voice channel and the duration")
+        else:
+            C.ok("streamer", "opened in a new window, it asks for the account token there once (saved to Streamer/streamertoken2.json), then the voice channel and the duration")
         return proc
+
+    def _hand_token_to_streamer(self) -> bool:
+        """Leaves this account's token for Streamer.js, which reads and deletes the file on start.
+        Removed here too if the streamer never picks it up."""
+        token = (self.state.token or "").strip()
+        if not token:
+            return False
+        self._drop_streamer_handoff()
+        try:
+            fd = os.open(STREAMER_HANDOFF, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                if os.name == "nt":
+                    secret_store.restrict_file(STREAMER_HANDOFF, force=True)
+                fh.write(json.dumps({"token": token}))
+        except OSError as exc:
+            self._drop_streamer_handoff()
+            self.stream_console.warn("streamer", f"could not pass the token to the streamer ({exc}), it asks for it instead")
+            return False
+        timer = threading.Timer(STREAMER_HANDOFF_TTL, self._drop_streamer_handoff)
+        timer.daemon = True
+        timer.start()
+        # the timer dies with BadgeMaxxer, so a token the streamer never picked up must not outlive it
+        atexit.register(self._drop_streamer_handoff)
+        return True
+
+    @staticmethod
+    def _drop_streamer_handoff() -> None:
+        try:
+            STREAMER_HANDOFF.unlink()
+        except OSError:
+            pass
 
     def _streamer_totals(self) -> tuple[float, int]:
         try:

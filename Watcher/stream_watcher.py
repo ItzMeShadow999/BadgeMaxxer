@@ -22,7 +22,7 @@ Built to keep going:
 
 Token handling: read from the DISCORD_ALT_TOKEN environment variable (the old
 DISCORD_MAIN_TOKEN name still works), else from watcher_session.json (saved on
-first run), else typed at a hidden prompt and saved there. A token from the
+first run), else typed at a prompt that shows * and saved there. A token from the
 environment variable is never saved. The
 token is never written to the debug log, and is deliberately NOT read from
 BadgeMaxxer's session.json (that file holds the other account's token). A
@@ -117,7 +117,6 @@ class StreamWatcher:
         self.history = []
         self.supervisor = None
         self.tasks = []
-        self.stream_ready = asyncio.Event()
 
         self.reset_attempt_state()
 
@@ -491,6 +490,10 @@ class StreamWatcher:
             if not self.target_loc:
                 self.live_event.clear()
                 continue
+            if not self.connected.is_set():
+                # the gateway loop reconnects and gives up after GATEWAY_OFFLINE_LIMIT on its own
+                await self.connected.wait()
+                continue
             attempts += 1
             guild_id, channel_id = self.target_loc
             started = time.time()
@@ -518,6 +521,11 @@ class StreamWatcher:
                 attempts = 0
                 if outcome[0] == "ended":
                     log("Stream ended. Waiting for the target to go live again.")
+                continue
+
+            if not self.connected.is_set():
+                attempts -= 1
+                log("Lost the connection to Discord, trying again once it is back.")
                 continue
 
             _, reason, which, code = outcome
@@ -618,7 +626,6 @@ class StreamWatcher:
                               f"[{strat['desc']}]".replace("  ", " "), "stream", code)
         if not slink.dave_ready.is_set():
             log("Stream encryption not confirmed yet, staying connected.")
-        self.stream_ready.set()
         log("Watching the stream. Press Ctrl+C to stop.")
 
         remaining = session_deadline - time.time()
