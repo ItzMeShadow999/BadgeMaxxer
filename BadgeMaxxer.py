@@ -15,6 +15,7 @@ import select
 import shlex
 import shutil
 import signal
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,13 @@ import webbrowser
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Sequence
+
+try:
+    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 try:
@@ -1981,7 +1989,11 @@ def _github_request(url: str, data: dict | None = None, token: str = "",
             raw = ""
         STAR_ERROR = f"GitHub rate limit hit (HTTP {status}), try again in a while" if status in (403, 429) else f"HTTP {status}"
     except Exception as exc:
-        STAR_ERROR = f"{type(exc).__name__}: {exc}"
+        if isinstance(getattr(exc, "reason", exc), ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            STAR_ERROR = ("GitHub's certificate could not be verified. Open https://github.com once in your browser, "
+                          "turn off HTTPS scanning in your antivirus or disconnect a VPN, then try again")
+        else:
+            STAR_ERROR = f"{type(exc).__name__}: {exc}"
         return 0, {}
     try:
         return status, json.loads(raw)

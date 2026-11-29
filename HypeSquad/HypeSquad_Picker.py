@@ -13,6 +13,13 @@ import urllib.error
 import urllib.request
 from typing import Sequence
 
+try:
+    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
+
 API_URL = "https://discord.com/api/v9/hypesquad/online"
 
 HOUSES = {1: "Bravery", 2: "Brilliance", 3: "Balance"}

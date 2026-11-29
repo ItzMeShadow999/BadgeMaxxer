@@ -99,6 +99,9 @@ function Install-BadgeMaxxer {
     }
     Write-Ok "Files saved to $Dir (your session.json is never touched)"
 
+    # truststore needs Python 3.10, BadgeMaxxer runs without it
+    & $py.Exe @($py.Pre) -c "import sys; sys.exit(sys.version_info < (3, 10))" 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) { $Packages += "truststore" }
     $Missing = @()
     foreach ($pkg in $Packages) {
         & $py.Exe @($py.Pre) -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$pkg') is None)" 2>&1 | Out-Null

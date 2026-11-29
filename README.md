@@ -47,6 +47,7 @@
 - Windows or Linux (the fingerprint option is Windows only)
 - On Linux: `curl` or `wget`, and Python with `venv` (on Debian and Ubuntu: `python3-venv`). `wl-copy`, `xclip` or `xsel` (on KDE Plasma the built-in Klipper also works) are optional, for copying the token snippet and the GitHub login code and for pasting with Ctrl+V in the token prompts. `secret-tool` is recommended so tokens go to the desktop keyring instead of a plaintext file (Debian and Ubuntu: `libsecret-tools`, Arch and Fedora: `libsecret`).
 - `websockets` and `davey` for the Watcher (voice and stream connection with DAVE encryption). The installers and BadgeMaxxer install them for you if missing.
+- `truststore` (Python 3.10 or newer, optional): certificates are checked through the system like in a browser. The installers add it.
 - For Streaming: Node.js 22.18 or newer with `npm`, and a release build of `ffmpeg` on PATH (development builds with a version like `N-129150` break the stream). BadgeMaxxer offers to install Node.js and ffmpeg if they are missing, and installs the two npm packages from `Streamer/package.json` into `Streamer/` on first use.
 
 ## Quick run
@@ -135,7 +136,7 @@ For stream time to count:
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
 | `Streamer/Streamer.js` | The Go Live streamer that Streaming opens in a new window |
 | `Streamer/package.json` | Node packages for the streamer, with exact versions |
-| `requirements.txt` | Python packages: `websockets`, `davey` |
+| `requirements.txt` | Python packages: `websockets`, `davey`, `truststore` |
 | `session.json` | Token, cookie, fingerprint and totals (created on first run) |
 | `Watcher/watcher_session.json` | Alt account token for the Watcher (created on first Watcher run) |
 | `Watcher/watcher_support.json` | Remembers that the Watcher's account already joined the help server |
@@ -151,6 +152,7 @@ For stream time to count:
 - `Watcher/watcher_session.json`, `Watcher/watcher_debug.log` and `Watcher/watcher_support.json` are git-ignored. Do not commit them.
 - `Streamer/streamertoken2.json` holds the streamer's token in plaintext (mode 0600 on Linux). Streaming from BadgeMaxxer does not create it: BadgeMaxxer leaves its token in `Streamer/streamertoken_handoff.json`, which `Streamer.js` reads and deletes on start (BadgeMaxxer removes it after two minutes, or when it exits, if the streamer never started). Both are git-ignored, never share or commit them.
 - After the first login, BadgeMaxxer and the Watcher each join the BadgeMaxxer help server once per account (a captcha may open in the browser). Both fetch current Discord client properties from `cordapi.dolfi.es`.
+- `CERTIFICATE_VERIFY_FAILED` on Windows: open https://github.com once in your browser so Windows downloads the missing root certificate, run the installer again to get `truststore`, or turn off HTTPS scanning in your antivirus.
 - If the stream keeps restarting or the streamer stops with "the stream ended within a minute 5 times in a row", check the `[ffmpeg]` lines and run `ffmpeg -version`: a development build (version `N-...`) is the usual cause, install a release build.
 - The Watcher needs all three files in `Watcher/`. `Streamer/Streamer.js` and `Streamer/package.json` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 
