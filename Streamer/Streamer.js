@@ -550,6 +550,28 @@ const saveStats = s => {
   const tmp = CONFIG.statsFile + ".tmp";
   try { fs.writeFileSync(tmp, JSON.stringify(s, null, 2)); fs.renameSync(tmp, CONFIG.statsFile); } catch {}
 };
+const CLIPBOARD_TOOLS = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"], 10000]]
+  : process.platform === "darwin" ? [["pbpaste", [], 3000]]
+  : [["wl-paste", ["-n"], 3000], ["xclip", ["-o", "-selection", "clipboard"], 3000], ["xsel", ["-b", "-o"], 3000],
+     ["gdbus", ["call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper",
+       "--method", "org.kde.klipper.klipper.getClipboardContents"], 3000],
+     ["termux-clipboard-get", [], 3000]];
+// first line of the clipboard text, null when no clipboard tool works
+const readClipboard = async () => {
+  for (const [cmd, args, timeout] of CLIPBOARD_TOOLS) {
+    let text = await new Promise(res => execFile(cmd, args, { timeout, windowsHide: true },
+      (err, stdout) => res(err ? null : String(stdout))));
+    if (text === null) continue;
+    if (cmd === "gdbus") {
+      // gdbus prints a GVariant tuple like ('text',) with C-style escapes
+      const m = /^\('(.*)',\)$/s.exec(text.trim());
+      if (!m) continue;
+      text = m[1].replace(/\\(.)/g, (_, c) => ({ n: "\n", t: "\t", r: "\r" })[c] ?? c);
+    }
+    return (text.split(/\r?\n/)[0] || "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+  }
+  return null;
+};
 let hangup = false, forceKill = null, closing = null;
 // the window closes together with this process, keep the last messages readable
 const waitForEnter = () => closing || (closing = new Promise(res => {
@@ -568,6 +590,21 @@ async function main() {
   let muted = false;
   const origWrite = rl._writeToOutput;
   rl._writeToOutput = function (s) { if (!muted) origWrite.call(rl, s); };
+  // most terminals only paste with Ctrl+Shift+V and send Ctrl+V as \x16, which readline drops
+  let rlOpen = true;
+  const onPasteKey = (_, key) => {
+    if (!key || !key.ctrl || key.meta || key.shift || key.name !== "v") return;
+    readClipboard().then(text => {
+      if (!rlOpen) return;
+      if (text) rl.write(text);
+      else if (text === null) {
+        console.log("\n  could not read the clipboard, paste with Ctrl+Shift+V or right-click");
+        rl.prompt(true);
+      }
+    });
+  };
+  process.stdin.on("keypress", onPasteKey);
+  rl.on("close", () => { rlOpen = false; process.stdin.off("keypress", onPasteKey); });
   const ask = (q, hidden = false) => new Promise(res => {
     rl.question(q, a => { muted = false; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     muted = hidden;
