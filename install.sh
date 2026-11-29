@@ -184,6 +184,10 @@ install_badgemaxxer() {
         bad "Could not create a virtual environment in $DIR/.venv. On Debian or Ubuntu install python3-venv, then run this again."
         return 1
     fi
+    # truststore needs Python 3.10, BadgeMaxxer runs without it
+    if "$DIR/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
+        PACKAGES="$PACKAGES truststore"
+    fi
     missing=""
     for pkg in $PACKAGES; do
         if ! "$DIR/.venv/bin/python" -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$pkg') is None)" >/dev/null 2>&1; then

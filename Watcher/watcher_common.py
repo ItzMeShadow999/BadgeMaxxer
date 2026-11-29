@@ -21,6 +21,13 @@ import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "lib"))
 try:
     import secret_store

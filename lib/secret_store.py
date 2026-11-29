@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import base64
 import codecs
 import hashlib
@@ -164,10 +165,11 @@ def read_clipboard() -> str | None:
             continue
         text = out.stdout
         if cmd[0] == "gdbus":
-            m = re.fullmatch(r"\('(.*)',\)\s*", text, re.S)
-            if not m:
+            # gdbus prints a GVariant tuple with escapes like \n, which Python's literal syntax reads the same way
+            try:
+                text = ast.literal_eval(text.strip())[0]
+            except (ValueError, SyntaxError, IndexError, TypeError):
                 continue
-            text = m.group(1)
         first = (text.splitlines() or [""])[0]
         return "".join(c for c in first if c.isprintable()).strip()
     return None
