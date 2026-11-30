@@ -4,12 +4,15 @@ from __future__ import annotations
 import atexit
 import base64
 import codecs
+import glob
+import hashlib
 import importlib
 import importlib.util
 import json
 import math
 import os
 import platform
+import random
 import re
 import select
 import shlex
@@ -67,6 +70,7 @@ def _install_package(name: str) -> bool:
 
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
+LIB_DIR = WORKSPACE_DIR / "lib"
 STATE_STORAGE_PATH = WORKSPACE_DIR / "session.json"
 WATCHER_DIR = WORKSPACE_DIR / "Watcher"
 WATCHER_SCRIPT = WATCHER_DIR / "stream_watcher.py"
@@ -98,8 +102,15 @@ DISCORD_CATALOG_URL = "https://cdn.discordapp.com/detectables/games.json"
 DISPATCH_BATCH_LIMIT = 50
 TIME_DEFAULT_GAMES = 3
 TIME_DEFAULT_HOURS = 10.0
-GAME_TIME_MENU = "Game Time (patched by Discord)"
+GAME_TIME_MENU = "Game Time"
 MAX_GAME_HOURS = 24.0
+GAME_TIME_LEVELS = (
+    (1, "Dabbler", 1.0),
+    (2, "Regular", 3.0),
+    (3, "Grinder", 10.0),
+    (4, "No-Lifer", 24.0),
+    (5, "Legend", 50.0),
+)
 VARIETY_DEFAULT_HOURS = 1.0
 STREAM_DEFAULT_HOURS = 1.0
 NETWORK_COOLDOWN_SEC = 0.3
@@ -329,6 +340,16 @@ BANNER_ART = r"""
 ANSI_RESET = "\x1b[0m"
 GOLD = "\x1b[38;2;237;203;64m"
 GOLD_BOLD = "\x1b[1;38;2;237;203;64m"
+
+INSPECT_MENU = "Inspect Discord Profile & Badges"
+FINGERPRINT_MENU = "Configure Executable Fingerprint"
+EXIT_MENU = "Exit"
+MENU_ITEM_COLORS = {
+    INSPECT_MENU: "38;2;88;101;242",      
+    CREDENTIALS_MENU: "38;2;255;159;67",  
+    FINGERPRINT_MENU: "38;2;46;196;182",  
+    EXIT_MENU: "91",                      
+}
 GOLD_DIM = "\x1b[38;2;201;164;14m"
 GOLD_STOPS = ((237, 203, 64), (201, 164, 14))
 SPIN_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -377,7 +398,7 @@ def hypesquad_text(text: str) -> str:
 
 class Banner:
 
-    SUBTITLE = "Discord badge leveling  ·  Game Time (patched)  ·  Game Variety  ·  Streaming"
+    SUBTITLE = "Discord badge leveling  ·  Game Time  ·  Game Variety  ·  Streaming"
     MIN_ROWS_FULL = 28
     MIN_ROWS_BODY = 10
 
@@ -442,6 +463,15 @@ class Banner:
             self.region_top = top
         sys.stdout.write(out)
         sys.stdout.flush()
+
+    def clear_screen(self) -> None:
+        """Wipe the banner and menu (and scrollback) and give the terminal back clean."""
+        if sys.stdout.isatty():
+            try:
+                sys.stdout.write("\x1b[r\x1b[2J\x1b[3J\x1b[H\x1b[?25h")
+                sys.stdout.flush()
+            except Exception:
+                pass
 
     def release(self) -> None:
         if sys.stdout.isatty():
@@ -767,8 +797,11 @@ def arrow_menu(title: str, options: Sequence[str], hint: str = "↑/↓ move · 
                     more = " \x1b[90m▲"
                 elif i == off + view - 1 and off + view < n:
                     more = " \x1b[90m▼"
+            item_color = MENU_ITEM_COLORS.get(raw)
             if i == sel and raw == HYPESQUAD_MENU:
                 buf.append(f"\r\x1b[2K   {hypesquad_text('› ' + opt)}{more}{ANSI_RESET}\n")
+            elif item_color and i == sel:
+                buf.append(f"\r\x1b[2K   \x1b[1;{item_color}m› {opt}{more}{ANSI_RESET}\n")
             elif i == sel:
                 buf.append(f"\r\x1b[2K   {GOLD_BOLD}› {opt}{more}{ANSI_RESET}\n")
             else:
@@ -1715,6 +1748,355 @@ def load_game_catalog() -> list[DetectableTitle]:
         return []
 
 
+def _stub_work_base() -> str | None:
+    """Folder where per-game stand-in exes are created: BadgeMaxxer/lib/stubs (Downloads only if that is not writable)."""
+    for base in (LIB_DIR / "stubs", Path.home() / "Downloads"):
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            return str(base)
+        except Exception:
+            continue
+    return None
+
+
+STUB_PREFIX = "badgemaxxer_stub_"
+LEGACY_STUB_NAME = "badgemaxxer_stub_v2.exe"
+GAME_TIME_STUB_SOURCE = r'''using System;
+using System.Drawing;
+using System.Windows.Forms;
+static class P {
+  static Icon MakeStarIcon() {
+    var bmp = new Bitmap(32, 32);
+    using (var g = Graphics.FromImage(bmp)) {
+      g.Clear(Color.Transparent);
+      g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+      PointF c = new PointF(16f, 16f);
+      float outerR = 15f, innerR = 6f;
+      PointF[] pts = new PointF[10];
+      for (int i = 0; i < 10; i++) {
+        double angle = Math.PI / 2 * 3 + i * Math.PI / 5;
+        float r = (i % 2 == 0) ? outerR : innerR;
+        pts[i] = new PointF(c.X + (float)(r * Math.Cos(angle)), c.Y + (float)(r * Math.Sin(angle)));
+      }
+      using (var brush = new SolidBrush(Color.Gold))
+        g.FillPolygon(brush, pts);
+    }
+    return Icon.FromHandle(bmp.GetHicon());
+  }
+  [STAThread] static void Main(string[] a) {
+    Application.EnableVisualStyles();
+    Form f = new Form();
+    f.Text = System.IO.Path.GetFileNameWithoutExtension(Application.ExecutablePath);
+    f.Icon = MakeStarIcon();
+    f.ClientSize = new Size(320, 90);
+    f.StartPosition = FormStartPosition.CenterScreen;
+    f.WindowState = FormWindowState.Minimized;
+    Label l = new Label(); l.Text = "Running"; l.Dock = DockStyle.Fill;
+    l.TextAlign = ContentAlignment.MiddleCenter; f.Controls.Add(l);
+    Application.Run(f);
+  }
+}
+'''
+OWN_STUB_NAME = f"{STUB_PREFIX}{hashlib.sha256(GAME_TIME_STUB_SOURCE.encode('utf-8')).hexdigest()[:10]}.exe"
+
+
+def _find_csc() -> str | None:
+    windir = os.environ.get("SystemRoot", r"C:\Windows")
+    for fw in ("Framework64", "Framework"):
+        path = os.path.join(windir, "Microsoft.NET", fw, "v4.0.30319", "csc.exe")
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def _drop_old_stubs(keep: Path) -> None:
+    """Remove compiled stubs from older versions (including the one that used to sit next to the script)."""
+    for old in list(LIB_DIR.glob(STUB_PREFIX + "*.exe")) + [WORKSPACE_DIR / LEGACY_STUB_NAME]:
+        if old != keep:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+
+
+def ensure_own_stub() -> Path | None:
+    """Compile the small star-icon window exe once into BadgeMaxxer/lib with the .NET compiler built into Windows."""
+    if os.name != "nt":
+        return None
+    out = LIB_DIR / OWN_STUB_NAME
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    csc = _find_csc()
+    if not csc:
+        return None
+    src = LIB_DIR / "badgemaxxer_stub.cs"
+    try:
+        LIB_DIR.mkdir(parents=True, exist_ok=True)
+        src.write_text(GAME_TIME_STUB_SOURCE, encoding="utf-8")
+        cmd = [csc, "/nologo", "/optimize+", "/target:winexe",
+               "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", f"/out:{out}", str(src)]
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=90,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0 or not out.exists():
+            return None
+        _drop_old_stubs(out)
+        return out
+    except Exception:
+        return None
+    finally:
+        try:
+            src.unlink()
+        except Exception:
+            pass
+
+
+def _stub_candidates(show_window: bool = True) -> list[tuple[str, list[str], bool]]:
+    """Return (binary to copy, args, needs_stdin_pipe) in order of preference."""
+    out: list[tuple[str, list[str], bool]] = []
+    if show_window:
+        own = ensure_own_stub()
+        if own:
+            out.append((str(own), [], False))
+    if os.name == "nt":
+        sys32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        for exe, args, pipe in (
+            ("ping.exe", ["-t", "127.0.0.1"], False),
+            ("findstr.exe", ["x"], True),
+            ("sort.exe", [], True),
+            ("find.exe", ["x"], True),
+        ):
+            path = os.path.join(sys32, exe)
+            if os.path.exists(path):
+                out.append((path, args, pipe))
+    else:
+        sleep = shutil.which("sleep")
+        if sleep:
+            out.append((sleep, ["infinity"], False))
+    out.append((sys.executable, ["-c", "import time; time.sleep(10**9)"], False))
+    return out
+
+
+class FakeGame:
+    """A stand-in process copied to a path Discord's local scanner reads as the game's own executable."""
+
+    def __init__(self, name: str, exe: str, show_window: bool = True) -> None:
+        self.name = name
+        self.exe = exe
+        self.show_window = show_window
+        self.root: Path | None = None
+        self.proc: subprocess.Popen | None = None
+        self.path = ""
+        self.stub = ""
+
+    def start(self) -> None:
+        errors: list[str] = []
+        for stub, args, pipe in _stub_candidates(self.show_window):
+            self.root = Path(tempfile.mkdtemp(prefix="bm_", dir=_stub_work_base()))
+            target = self.root / self.exe
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(stub, target)
+                if os.path.basename(stub).startswith(STUB_PREFIX):
+                    with open(target, "ab") as fh:
+                        fh.write(os.urandom(random.randint(256, 4096)))
+                if os.name != "nt":
+                    target.chmod(0o755)
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                si: subprocess.STARTUPINFO | None = None
+                if os.name == "nt" and not self.show_window:
+                    si = subprocess.STARTUPINFO()
+                    si.dwFlags = subprocess.STARTF_USESHOWWINDOW
+                    si.wShowWindow = 0  # SW_HIDE
+                self.proc = subprocess.Popen(
+                    [str(target), *args],
+                    cwd=str(target.parent),
+                    stdin=subprocess.PIPE if pipe else subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=flags,
+                    startupinfo=si,
+                )
+                time.sleep(1.0)
+                if self.proc.poll() is None:
+                    self.path = str(target)
+                    self.stub = os.path.basename(stub)
+                    return
+                errors.append(f"{os.path.basename(stub)} exited with code {self.proc.returncode}")
+            except Exception as exc:
+                errors.append(f"{os.path.basename(stub)}: {exc}")
+            self.stop()
+        raise RuntimeError("; ".join(errors) or "no stand-in binary available")
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            try:
+                if self.proc.stdin:
+                    self.proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait(timeout=3)
+            except Exception:
+                pass
+            self.proc = None
+        if self.root is not None:
+            for _ in range(10):
+                try:
+                    shutil.rmtree(self.root)
+                    break
+                except Exception:
+                    time.sleep(0.3)
+            else:
+                shutil.rmtree(self.root, ignore_errors=True)
+            self.root = None
+
+
+ACTIVE_STAND_INS: list[FakeGame] = []
+ACTIVE_STAND_INS_LOCK = threading.Lock()
+
+
+def _cleanup_stand_ins() -> None:
+    with ACTIVE_STAND_INS_LOCK:
+        items = list(ACTIVE_STAND_INS)
+        ACTIVE_STAND_INS.clear()
+    for item in items:
+        item.stop()
+
+
+atexit.register(_cleanup_stand_ins)
+
+
+def _purge_stale_stubs() -> None:
+    """Delete per-game stub folders left in lib/stubs by a run that was killed."""
+    with ACTIVE_STAND_INS_LOCK:
+        live = {str(f.root) for f in ACTIVE_STAND_INS if f.root is not None}
+    for folder in (LIB_DIR / "stubs").glob("bm_*"):
+        if str(folder) not in live:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+DISCORD_START_TIMEOUT = 120.0
+DISCORD_SETTLE_SECONDS = 8.0
+DISCORD_PROCESS_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
+
+
+def discord_running() -> bool:
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="ignore", timeout=20,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            ).stdout.lower()
+            return any(f'"{name}"' in out for name in DISCORD_PROCESS_NAMES)
+        res = subprocess.run(["pgrep", "-ix", "discord|discordptb|discordcanary|discord-ptb|discord-canary"],
+                             capture_output=True, timeout=10)
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def discord_ipc_ready() -> bool:
+    """The Discord client opens its local discord-ipc pipe/socket once it has finished loading."""
+    try:
+        if os.name == "nt":
+            try:
+                if any(n.lower().startswith("discord-ipc-") for n in os.listdir("\\\\.\\pipe\\")):
+                    return True
+            except OSError:
+                pass
+            return any(os.path.exists(f"\\\\.\\pipe\\discord-ipc-{i}") for i in range(10))
+        runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+        return any(glob.glob(os.path.join(runtime, *parts)) for parts in (
+            ("discord-ipc-*",), ("app", "com.discordapp.Discord", "discord-ipc-*"),
+        ))
+    except Exception:
+        return False
+
+
+def launch_discord() -> bool:
+    """Start the installed Discord app. Windows uses its Update.exe launcher, then the discord:// link."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    try:
+        if os.name == "nt":
+            local = os.environ.get("LOCALAPPDATA")
+            detached = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if local:
+                for folder, exe in (("Discord", "Discord.exe"), ("DiscordPTB", "DiscordPTB.exe"),
+                                    ("DiscordCanary", "DiscordCanary.exe")):
+                    updater = Path(local) / folder / "Update.exe"
+                    if updater.exists():
+                        subprocess.Popen([str(updater), "--processStart", exe], creationflags=detached, close_fds=True, **quiet)
+                        return True
+            os.startfile("discord://")  # type: ignore[attr-defined]
+            return True
+        for name in ("discord", "Discord", "discord-ptb", "discord-canary", "DiscordPTB", "DiscordCanary"):
+            path = shutil.which(name)
+            if path:
+                subprocess.Popen([path], start_new_session=True, **quiet)
+                return True
+        opener = shutil.which("xdg-open")
+        if opener:
+            subprocess.Popen([opener, "discord://"], start_new_session=True, **quiet)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def ensure_discord_ready(T: TerminalInterface) -> bool:
+    """Make sure the Discord app is open before the stand-in games start. If it is closed, start it and wait."""
+    if discord_running():
+        T.success("discord", "app is open")
+        return True
+    T.warning("discord", "app is not open, starting it")
+    if not launch_discord():
+        T.warning("discord", "could not find the app to start, open Discord yourself, waiting for it")
+    start = time.time()
+    try:
+        while not discord_running():
+            if time.time() - start > DISCORD_START_TIMEOUT:
+                T.failure("discord", f"Discord did not start within {DISCORD_START_TIMEOUT:g}s")
+                return False
+            time.sleep(1.0)
+        T.log("Discord started, waiting for it to finish loading")
+        last = time.time()
+        while not discord_ipc_ready():
+            waited = time.time() - start
+            if waited > DISCORD_START_TIMEOUT:
+                T.warning("discord", "it never reported ready, continuing anyway")
+                break
+            if time.time() - last >= 10:
+                T.log(f"{T.COLOR_MUTED}still loading... {waited:.0f}s{T.COLOR_RESET}")
+                last = time.time()
+            time.sleep(1.0)
+        time.sleep(DISCORD_SETTLE_SECONDS)
+    except KeyboardInterrupt:
+        T.warning("discord", "cancelled")
+        return False
+    T.success("discord", "app is ready")
+    return True
+
+
+def folder_variant(title: DetectableTitle) -> str | None:
+    """Path ending of the form 'Game Folder/exe', used by Discord for folder-name matching."""
+    folder = "".join(c for c in title.display_name if c not in '<>:"/\\|?*').strip().rstrip(".")
+    base = title.binary_name.split("/")[-1]
+    if not folder or not base:
+        return None
+    cand = f"{folder}/{base}"
+    return cand if cand.lower() != title.binary_name.lower() else None
+
+
 class TelemetryEventFabricator:
     def __init__(self, state: AccountSessionState, context: RuntimeClientContext) -> None:
         self.state = state
@@ -2418,13 +2800,6 @@ class ApplicationController:
         T.log(f"{T.COLOR_MUTED}note: discord badge progression updates every 24-48h on analytics sync.{T.COLOR_RESET}")
         return accepted
 
-    def _warn_game_time(self) -> None:
-        T = self.terminal
-        T.warning("game time", "Game Time progress will most likely not increase.")
-        T.warning("game time", "Discord has patched this server side, so scripts that claim to boost it no longer count.")
-        T.warning("game time", "It still runs, in case Discord starts counting it again.")
-        print()
-
     def trigger_playtime_ingestion(self, default_games: int | None = None, default_hours: float = 1.0, label: str = "Game Time") -> None:
         if not self._star_gate(quiet=True):
             self.terminal.failure("star", f"Star/follow check failed, {label} stopped.")
@@ -2434,14 +2809,254 @@ class ApplicationController:
             self._pause()
             return
         self.terminal.display_header()
-        if label == "Game Time":
-            self._warn_game_time()
         params = self._ask_claim_params(label, default_games, default_hours)
         if params == BACK_TO_MENU:
             return
         if params:
             self._run_claim(*params)
         self._pause()
+
+    def _select_games_for_time(self) -> list[DetectableTitle] | None:
+        T = self.terminal
+        chosen: list[DetectableTitle] = []
+        chosen_ids: set[str] = set()
+        term = ""
+        while True:
+            pool = [g for g in self.catalog if g.title_id not in chosen_ids]
+            if term:
+                needle = term.lower()
+                pool = [g for g in pool if needle in g.display_name.lower()]
+            pool = pool[: max(1, menu_capacity() - 3)]
+
+            options = [g.display_name for g in pool]
+            search_idx = len(options)
+            options.append(f"Search by name... (last: {term})" if term else "Search by name...")
+            done_idx = None
+            if chosen:
+                done_idx = len(options)
+                options.append(f"Done ({len(chosen)} selected)")
+            back_idx = len(options)
+            options.append("Back to Main menu")
+
+            heading = "Pick games for Game Time"
+            if chosen:
+                heading += f" · {len(chosen)} picked"
+            idx = arrow_menu(heading, options)
+            if idx is None or idx == back_idx:
+                return None
+            if done_idx is not None and idx == done_idx:
+                return chosen
+            if idx == search_idx:
+                term = input(f"  {T.COLOR_MUTED}search:{T.COLOR_RESET} ").strip()
+                continue
+            pick = pool[idx]
+            chosen.append(pick)
+            chosen_ids.add(pick.title_id)
+            T.success("added", pick.display_name)
+            term = ""
+
+    def _pick_game_time_level(self, label: str = "What level?") -> float | None:
+        T = self.terminal
+        presets = [hours for _, _, hours in GAME_TIME_LEVELS]
+        names = {hours: name for _, name, hours in GAME_TIME_LEVELS}
+        tiers = {hours: tier for tier, _, hours in GAME_TIME_LEVELS}
+
+        def custom() -> float | None:
+            value = self._ask_hours(f"Custom hours (max {MAX_GAME_HOURS:g})", TIME_DEFAULT_HOURS)
+            if value is not None and value > MAX_GAME_HOURS:
+                T.failure("input", f"Hours is capped at {MAX_GAME_HOURS:g}.")
+                return None
+            return value
+
+        return self._pick_number(
+            label, presets,
+            lambda v: f"Level {tiers[v]} · {names[v]} ({v:g}h)", presets[0], custom,
+        )
+
+    def _pick_game_time_plan(self, titles: Sequence[DetectableTitle]):
+        """Ask for one shared time, or a separate time for each picked game.
+
+        Returns a float (same hours for every game), a {title_id: hours} dict (per game),
+        BACK_TO_MENU, or None on bad input.
+        """
+        T = self.terminal
+        idx = arrow_menu("How much time per game?", [
+            "Same time for every game",
+            "Different time for each game",
+            "Back to Main menu",
+        ])
+        if idx is None or idx == 2:
+            return BACK_TO_MENU
+        if idx == 0:
+            return self._pick_game_time_level()
+        plan: dict[str, float] = {}
+        for n, title in enumerate(titles, 1):
+            T.log(f"{T.COLOR_PRIMARY}[{n}/{len(titles)}]{T.COLOR_RESET} {title.display_name}")
+            hours = self._pick_game_time_level(f"Time for {title.display_name}?")
+            if hours == BACK_TO_MENU:
+                return BACK_TO_MENU
+            if hours is None:
+                return None
+            plan[title.title_id] = hours
+        return plan
+
+    def _launch_real_stand_in(self, name: str, exe: str, show_window: bool = True) -> FakeGame | None:
+        T = self.terminal
+        fake = FakeGame(name, exe, show_window)
+        try:
+            fake.start()
+        except Exception as exc:
+            T.failure("game time", f"{name}: {exc}")
+            return None
+        with ACTIVE_STAND_INS_LOCK:
+            ACTIVE_STAND_INS.append(fake)
+        T.success("started", f"{name} via {fake.stub} pid={fake.proc.pid if fake.proc else '?'}")
+        return fake
+
+    def run_real_game_time(self, titles: Sequence[DetectableTitle], hours: float | dict[str, float]) -> list[DetectableTitle]:
+        """Run the picked titles ONE BY ONE (never two games at once).
+
+        hours is either one number used for every game, or {title_id: hours} for a different time per game.
+        """
+        T = self.terminal
+
+        def hours_for(title: DetectableTitle) -> float:
+            value = hours.get(title.title_id, TIME_DEFAULT_HOURS) if isinstance(hours, dict) else hours
+            if value > MAX_GAME_HOURS:
+                T.warning("cap", f"{title.display_name}: {value:g}h exceeds the {MAX_GAME_HOURS:g}h limit, using {MAX_GAME_HOURS:g}h.")
+                value = MAX_GAME_HOURS
+            return value
+
+        plan: list[tuple[DetectableTitle, float]] = []
+        seen_exes: set[str] = set()
+        for title in titles:
+            exe_key = title.binary_name.lower()
+            if exe_key in seen_exes:
+                T.warning("skip", f"{title.display_name} uses {title.binary_name}, already queued for another pick")
+                continue
+            seen_exes.add(exe_key)
+            plan.append((title, hours_for(title)))
+
+        T.display_header()
+        total_hours = sum(h for _, h in plan)
+        mode = "same time for each" if not isinstance(hours, dict) else "custom time per game"
+        T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET} · {len(plan)} title(s) one by one · {total_hours:,.1f}h total ({mode})")
+        T.separator()
+
+        if not ensure_discord_ready(T):
+            self._pause()
+            return []
+
+        _purge_stale_stubs()
+        launched_titles: list[DetectableTitle] = []
+        hours_done = 0.0
+        stopped = False
+        for number, (title, game_hours) in enumerate(plan, 1):
+            if stopped:
+                break
+            T.log(f"{T.COLOR_PRIMARY}[{number}/{len(plan)}]{T.COLOR_RESET} {title.display_name} · {game_hours:g}h")
+            running: list[FakeGame] = []
+            fake = self._launch_real_stand_in(title.display_name, title.binary_name)
+            if not fake:
+                continue
+            running.append(fake)
+            alt_exe = folder_variant(title)
+            if alt_exe:
+                alt = self._launch_real_stand_in(title.display_name, alt_exe, show_window=False)
+                if alt:
+                    running.append(alt)
+            launched_titles.append(title)
+
+            start = time.time()
+            end = start + game_hours * 3600
+            try:
+                while time.time() < end:
+                    left = end - time.time()
+                    alive = sum(f.alive() for f in running)
+                    T.log(f"{title.display_name}: {alive}/{len(running)} process(es) alive · {left / 3600:,.2f}h left · game {number}/{len(plan)} (Ctrl+C to stop)")
+                    time.sleep(min(30.0, max(1.0, left)))
+            except KeyboardInterrupt:
+                T.warning("game time", "stopped early")
+                stopped = True
+            finally:
+                for f in running:
+                    f.stop()
+                    with ACTIVE_STAND_INS_LOCK:
+                        if f in ACTIVE_STAND_INS:
+                            ACTIVE_STAND_INS.remove(f)
+            hours_done += min(game_hours, (time.time() - start) / 3600)
+            if not stopped:
+                T.success("done", f"{title.display_name} ran for {game_hours:g}h")
+
+        if not launched_titles:
+            T.failure("game time", "No stand-in process could be started for any selected title.")
+            self._pause()
+            return []
+
+        T.success("completed", f"{len(launched_titles)} title(s) ran one by one for about {hours_done:,.1f}h total")
+        self.state.total_games_claimed += len(launched_titles)
+        self.state.total_hours_claimed += hours_done
+        self.state.persist()
+        T.log(f"{T.COLOR_MUTED}note: discord badge progression updates every 24-48h on analytics sync.{T.COLOR_RESET}")
+        self._pause()
+        return launched_titles
+
+    def trigger_quick_game_time(self, default_games: int, default_hours: float) -> None:
+        """Quick Game Time: random titles run as real stand-in processes, same method as 'Pick games & level'."""
+        T = self.terminal
+        if not self._star_gate(quiet=True):
+            T.failure("star", "Star/follow check failed, Game Time stopped.")
+            self._pause()
+            return
+        T.display_header()
+        params = self._ask_claim_params("Game Time", default_games, default_hours)
+        if params == BACK_TO_MENU:
+            return
+        if not params:
+            self._pause()
+            return
+        count, hours = params
+        titles = self._filter_title_selection(count, shuffle=True)
+        if not titles:
+            T.failure("catalog", "No titles selected.")
+            self._pause()
+            return
+        started = self.run_real_game_time(titles, hours)
+        picked = {title.title_id for title in titles}
+        started_ids = {title.title_id for title in started}
+        self.state.used_games = [gid for gid in self.state.used_games if gid not in picked or gid in started_ids]
+        self.state.persist()
+
+    def game_time_menu(self) -> None:
+        T = self.terminal
+        if not self._ensure_runtime_readiness():
+            self._pause()
+            return
+        while True:
+            T.display_header()
+            idx = arrow_menu(GAME_TIME_MENU, [
+                "Pick games & level",
+                "Quick (random games, same hours each, one by one)",
+                "Back to Main menu",
+            ])
+            if idx is None or idx == 2:
+                return
+            if idx == 0:
+                titles = self._select_games_for_time()
+                if titles is None:
+                    continue
+                hours = self._pick_game_time_plan(titles)
+                if hours == BACK_TO_MENU or hours is None:
+                    continue
+                if not self._star_gate(quiet=True):
+                    T.failure("star", "Star/follow check failed, Game Time stopped.")
+                    self._pause()
+                    continue
+                self.run_real_game_time(titles, hours)
+                return
+            if idx == 1:
+                self.trigger_quick_game_time(TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
+                return
 
     def _pick_stream_hours(self, allow_zero: bool = False, fresh_screen: bool = False) -> float | None:
         T = self.terminal
@@ -2492,19 +3107,12 @@ class ApplicationController:
         T.display_header()
         T.log("Level up all: press enter to accept each default")
         print()
-        self._warn_game_time()
-        pick = arrow_menu("Game Time is patched, include it anyway?",
-                          ["Skip Game Time", "Include Game Time", "Back to Main menu"])
-        if pick is None or pick == 2:
+        time_params = self._ask_claim_params("Game Time", TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
+        if time_params == BACK_TO_MENU:
             return
-        time_params = None
-        if pick == 1:
-            time_params = self._ask_claim_params("Game Time", TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
-            if time_params == BACK_TO_MENU:
-                return
-            if not time_params:
-                self._pause()
-                return
+        if not time_params:
+            self._pause()
+            return
         print()
         variety_params = self._ask_claim_params("Game Variety", None, VARIETY_DEFAULT_HOURS)
         if variety_params == BACK_TO_MENU:
@@ -2547,10 +3155,12 @@ class ApplicationController:
         else:
             self._pause()
 
-    def _filter_title_selection(self, desired_amount: int) -> list[DetectableTitle]:
+    def _filter_title_selection(self, desired_amount: int, shuffle: bool = False) -> list[DetectableTitle]:
         existing_pool = {item.title_id for item in self.catalog}
         used = set(self.state.used_games)
         unprocessed = [item.title_id for item in self.catalog if item.title_id not in used]
+        if shuffle:
+            random.shuffle(unprocessed)
         processed = [gid for gid in self.state.used_games if gid in existing_pool]
 
         if len(unprocessed) >= desired_amount:
@@ -2963,10 +3573,10 @@ class ApplicationController:
             "Streaming",
             "Start Watcher",
             HYPESQUAD_MENU,
-            "Inspect Discord Profile & Badges",
+            INSPECT_MENU,
             CREDENTIALS_MENU,
-            "Configure Executable Fingerprint",
-            "Exit",
+            FINGERPRINT_MENU,
+            EXIT_MENU,
         ]
         while True:
             T.display_header()
@@ -2979,11 +3589,12 @@ class ApplicationController:
             choice = arrow_menu("Select what badge to level", options)
             print()
             if choice is None or choice == 9:
+                BANNER.clear_screen()
                 break
             if choice == 0:
                 self.level_up_all()
             elif choice == 1:
-                self.trigger_playtime_ingestion(TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS, "Game Time")
+                self.game_time_menu()
             elif choice == 2:
                 self.trigger_playtime_ingestion(None, VARIETY_DEFAULT_HOURS, "Game Variety")
             elif choice == 3:
@@ -3004,7 +3615,7 @@ def execute_entrypoint() -> None:
     try:
         ApplicationController().start()
     except KeyboardInterrupt:
-        print()
+        BANNER.clear_screen()
         TerminalInterface().warning("exit", "Execution halted by user.")
     except EOFError:
         print()
