@@ -186,7 +186,8 @@ def ensure_packages() -> None:
     import importlib
     import importlib.util
 
-    need = [pkg for module, pkg in (("PIL", "pillow"), ("truststore", "truststore")) if not importlib.util.find_spec(module)]
+    wanted = [("PIL", "pillow")] + ([("truststore", "truststore")] if sys.version_info >= (3, 10) else [])
+    need = [pkg for module, pkg in wanted if not importlib.util.find_spec(module)]
     if not need:
         return
     loader = Loader("Installing " + ", ".join(need))
