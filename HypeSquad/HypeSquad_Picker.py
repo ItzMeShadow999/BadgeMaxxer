@@ -4,7 +4,9 @@ from __future__ import annotations
 import atexit
 import getpass
 import json
+import math
 import os
+import random
 import select
 import shutil
 import sys
@@ -47,6 +49,7 @@ GRAD_STOPS = ((144, 121, 222), (225, 113, 95), (63, 203, 179))
 HOUSE_RGB = {1: GRAD_STOPS[0], 2: GRAD_STOPS[1], 3: GRAD_STOPS[2]}
 
 ANSI_RESET = "\x1b[0m"
+CLASSIC = sys.platform == "win32" and not (os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"))
 MUTED = "\x1b[38;2;178;178;188m"
 TEXT = "\x1b[38;2;200;200;206m"
 
@@ -59,6 +62,13 @@ ACCENT_BOLD = fg(GRAD_STOPS[1], True)
 ACCENT_DIM = fg((205, 178, 195))
 OK_COLOR = fg(GRAD_STOPS[2])
 ERR_COLOR = fg(GRAD_STOPS[1])
+
+
+def block(rgb: tuple[int, int, int]) -> str:
+    # classic conhost leaves hairline seams between full blocks, painting the cell bg the same colour hides them
+    if CLASSIC:
+        return f"\x1b[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m█"
+    return "█"
 
 
 def grad_at(t: float) -> tuple[int, int, int]:
@@ -290,12 +300,12 @@ def cell_to_ansi(img, cols: int, rows: int, gy: int) -> list[str]:
                     if e + 300 < best:
                         best, mask = e, m
             if mask == full:
-                row.append(f"{fg(avg(on))}█{ANSI_RESET}")
+                row.append(f"{fg(avg(on))}{block(avg(on))}{ANSI_RESET}")
             else:
                 a = [i for i in range(2 * gy) if mask >> i & 1]
                 bg = avg([i for i in range(2 * gy) if not mask >> i & 1])
                 row.append(f"{fg(avg(a))}\x1b[48;2;{bg[0]};{bg[1]};{bg[2]}m{cell_glyph(mask, gy)}{ANSI_RESET}")
-        lines.append("".join(row) + " " * (cols - cw))
+        lines.append("\x00".join(row + [" "] * (cols - cw)))
     return lines
 
 
@@ -387,6 +397,330 @@ def load_icons(rows: int) -> tuple[dict[int, list[str]], str]:
     return icons, err
 
 
+MORPH_TIME = 0.8
+MORPH_RES = 96
+CYBER_CYAN = (0, 240, 255)
+CYBER_PINK = (255, 40, 190)
+
+LEAVE_ID = 4
+LEAVE_NAMES = ("Leave", "leave")
+LEAVE_FRAMES = 36
+LEAVE_DELAY = 0.09
+LEAVE_LO = (6, 6, 10)
+LEAVE_HI = (150, 153, 170)
+LEAVE_TEXT = (98, 98, 106)
+LEAVE_RIM = (118, 122, 142)
+LEAVE_SCAN = (150, 156, 178)
+LEAVE_GLOW = ((92, 96, 112), (58, 60, 72))
+LEAVE_SWEEP = (120, 124, 140)
+
+EXIT_ID = 5
+EXIT_NAMES = ("Exit", "exit")
+EXIT_FRAMES = 150
+EXIT_DELAY = 0.08
+EXIT_LO = (6, 2, 3)
+EXIT_HI = (170, 50, 55)
+EXIT_TEXT = (225, 60, 60)
+EXIT_FLICKER = {100: 0.35, 102: 0.7, 103: 0.15, 106: 0.9, 107: 0.5, 108: 0.85, 109: 0.1, 111: 0.45, 112: 0.2}
+
+
+def fit_square(img, size: int):
+    from PIL import Image
+
+    w, h = img.size
+    sc = size / max(w, h)
+    small = img.resize((max(1, round(w * sc)), max(1, round(h * sc))), Image.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.paste(small, (0, 0))
+    return canvas
+
+
+def icon_frames(hid: int):
+    from PIL import Image, ImageSequence
+
+    name = ICON_NAMES[hid]
+    gif_path = os.path.join(ICONS_DIR, name + "_spin.gif")
+    if os.path.isfile(gif_path):
+        raws, delays = [], []
+        with Image.open(gif_path) as g:
+            for f in ImageSequence.Iterator(g):
+                delays.append(max(0.02, f.info.get("duration", 100) / 1000.0))
+                raws.append(f.convert("RGBA"))
+        if raws:
+            boxes = [bb for bb in (f.getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox() for f in raws) if bb]
+            if boxes:
+                crop = (min(bb[0] for bb in boxes), min(bb[1] for bb in boxes), max(bb[2] for bb in boxes), max(bb[3] for bb in boxes))
+                raws = [f.crop(crop) for f in raws]
+            return [fit_square(f, MORPH_RES) for f in raws], delays
+    for ext in ICON_EXTS:
+        path = os.path.join(ICONS_DIR, name + ext)
+        if os.path.isfile(path):
+            with Image.open(path) as im:
+                return [fit_square(im.convert("RGBA"), MORPH_RES)], [1.0]
+    return None
+
+
+def find_leave(names: Sequence[str] = LEAVE_NAMES) -> str | None:
+    for name in names:
+        for ext in ICON_EXTS:
+            path = os.path.join(ICONS_DIR, name + ext)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def leave_base(size: int = MORPH_RES, names: Sequence[str] = LEAVE_NAMES, lo=LEAVE_LO, hi=LEAVE_HI):
+    from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
+
+    path = find_leave(names)
+    if not path:
+        return None
+    with Image.open(path) as im:
+        im = im.convert("RGBA")
+    box = im.getchannel("A").point(lambda v: 255 if v >= 8 else 0).getbbox()
+    if box:
+        im = im.crop(box)
+    inner = size - 12
+    sc = inner / max(im.size)
+    im = im.resize((max(1, round(im.width * sc)), max(1, round(im.height * sc))), Image.LANCZOS)
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    canvas.paste(im, ((size - im.width) // 2, (size - im.height) // 2))
+    alpha = canvas.getchannel("A")
+    lum = ImageOps.grayscale(Image.composite(canvas.convert("RGB"), Image.new("RGB", canvas.size, 0), alpha))
+    if ImageStat.Stat(lum, mask=alpha.point(lambda v: 255 if v >= 128 else 0)).mean[0] < 60:
+        lum = ImageOps.invert(lum)
+    lum = ImageOps.autocontrast(lum, cutoff=1).point(lambda v: int(255 * (v / 255) ** 1.5))
+    rgb = ImageOps.colorize(lum, lo, hi)
+    edge = ImageChops.subtract(alpha, alpha.filter(ImageFilter.MinFilter(5)))
+    return rgb, alpha, edge
+
+
+def leave_frame(parts, t: float):
+    from PIL import Image, ImageChops, ImageFilter
+
+    rgb, alpha, edge = parts
+    size = rgb.size[0]
+    breath = 0.5 - 0.5 * math.cos(2 * math.pi * t)
+    k = 0.6 + 0.4 * breath
+    img = rgb.point(lambda v: int(v * k))
+
+    rk = 0.15 + 0.55 * breath
+    rim = ImageChops.multiply(Image.new("RGB", rgb.size, LEAVE_RIM), edge.convert("RGB")).point(lambda v: int(v * rk))
+    img = ImageChops.add(img, rim)
+
+    y = int(t * (size + 40)) - 20
+    band = Image.new("L", rgb.size, 0)
+    band.paste(255, (0, y - 3, size, y + 3))
+    band = ImageChops.multiply(band.filter(ImageFilter.GaussianBlur(3)), alpha).point(lambda v: int(v * 0.55))
+    img = ImageChops.add(img, ImageChops.multiply(Image.new("RGB", rgb.size, LEAVE_SCAN), band.convert("RGB")))
+
+    out = img.convert("RGBA")
+    out.putalpha(alpha)
+    out = ImageChops.offset(out, 0, round(2 * math.sin(2 * math.pi * t)))
+
+    f = int(t * LEAVE_FRAMES)
+    if f in (24, 25):
+        y0, h = int(size * (0.34 if f == 24 else 0.58)), 9
+        out.paste(ImageChops.offset(out.crop((0, y0, size, y0 + h)), 5 if f == 24 else -5, 0), (0, y0))
+    return out
+
+
+def leave_frames():
+    parts = leave_base()
+    if not parts:
+        return None
+    return [leave_frame(parts, f / LEAVE_FRAMES) for f in range(LEAVE_FRAMES)], [LEAVE_DELAY] * LEAVE_FRAMES
+
+
+def exit_frame(parts, f: int):
+    from PIL import Image, ImageChops
+
+    rgb, alpha, edge = parts
+    k = EXIT_FLICKER.get(f, 0.0)
+    if k < 0.03:
+        return Image.new("RGBA", rgb.size, (0, 0, 0, 0))
+    img = rgb.point(lambda v: int(v * k))
+    rim = ImageChops.multiply(Image.new("RGB", rgb.size, EXIT_HI), edge.convert("RGB")).point(lambda v: int(v * k * 0.25))
+    out = ImageChops.add(img, rim).convert("RGBA")
+    out.putalpha(alpha)
+    return out
+
+
+def exit_frames():
+    parts = leave_base(MORPH_RES, EXIT_NAMES, EXIT_LO, EXIT_HI)
+    if not parts:
+        return None
+    return [exit_frame(parts, f) for f in range(EXIT_FRAMES)], [EXIT_DELAY] * EXIT_FRAMES
+
+
+def load_exit_icon() -> list[str]:
+    try:
+        parts = leave_base(MORPH_RES, EXIT_NAMES, EXIT_LO, EXIT_HI)
+        return pil_to_ansi(exit_frame(parts, 0), ICON_COLS, ICON_ROWS) if parts else []
+    except Exception:
+        return []
+
+
+def load_leave_icon() -> list[str]:
+    try:
+        parts = leave_base()
+        return pil_to_ansi(leave_frame(parts, 0.5), ICON_COLS, ICON_ROWS) if parts else []
+    except Exception:
+        return []
+
+
+def start_morph_assets(spins: dict | None = None) -> dict:
+    assets: dict = {}
+
+    def work() -> None:
+        for hid, build in ((LEAVE_ID, leave_frames), (EXIT_ID, exit_frames)):
+            try:
+                got = build()
+                if got:
+                    assets[hid] = got
+                    if spins is not None:
+                        spins[hid] = ([pil_to_ansi(f, ICON_COLS, ICON_ROWS) for f in got[0]], got[1])
+            except Exception:
+                pass
+        try:
+            for hid in ICON_NAMES:
+                got = icon_frames(hid)
+                if got:
+                    assets[hid] = got
+        except Exception:
+            pass
+
+    threading.Thread(target=work, daemon=True).start()
+    return assets
+
+
+def frame_at(delays: Sequence[float], ph: float) -> int:
+    t = (ph % 1.0) * sum(delays)
+    for k, d in enumerate(delays):
+        if t < d:
+            return k
+        t -= d
+    return len(delays) - 1
+
+
+def _shift_x(img, dx: int):
+    from PIL import Image
+
+    out = Image.new(img.mode, img.size, 0)
+    out.paste(img, (dx, 0))
+    return out
+
+
+def make_tmap(seed: int, size: int = MORPH_RES):
+    from PIL import Image, ImageOps
+
+    rng = random.Random(seed)
+    nb = size // 8
+    noise = Image.new("L", (nb, nb))
+    noise.putdata([rng.randrange(256) for _ in range(nb * nb)])
+    noise = noise.resize((size, size), Image.NEAREST)
+    grad = Image.linear_gradient("L").resize((size, size))
+    if seed % 2:
+        grad = ImageOps.flip(grad)
+    return Image.blend(grad, noise, 0.4)
+
+
+def morph_frame(a, b, x: float, tmap, dst_rgb: tuple[int, int, int], rng: random.Random, dark: bool = False):
+    from PIL import Image, ImageChops, ImageFilter
+
+    size = a.size[0]
+    p = math.sin(math.pi * x)
+    aa, ba = a.getchannel("A"), b.getchannel("A")
+    if p > 0.02:
+        r = p * 4.5
+        aa, ba = aa.filter(ImageFilter.GaussianBlur(r)), ba.filter(ImageFilter.GaussianBlur(r))
+    thr = 128 - 46 * p
+    gain = 1 + 1.6 * p
+    alpha = Image.blend(aa, ba, x).point(lambda v: max(0, min(255, int((v - thr) * gain + 128))))
+
+    a_fill = Image.alpha_composite(b, a).convert("RGB")
+    b_fill = Image.alpha_composite(a, b).convert("RGB")
+    wipe = int(x * 295)
+    soft = tmap.point(lambda v: 255 if v < wipe else 0)
+    soft = soft.filter(ImageFilter.GaussianBlur(1.2))
+    out = Image.composite(b_fill, a_fill, soft).convert("RGBA")
+    out.putalpha(alpha)
+
+    edge_a = ImageChops.subtract(alpha, alpha.filter(ImageFilter.MinFilter(5)))
+    front = tmap.point(lambda v: 255 if wipe - 36 <= v < wipe else 0).filter(ImageFilter.GaussianBlur(1.5))
+    glow_mask = ImageChops.lighter(edge_a.point(lambda v: int(v * p)), ImageChops.multiply(front, alpha).point(lambda v: int(v * 0.85)))
+    c0, c1 = LEAVE_GLOW if dark else (CYBER_CYAN, CYBER_PINK)
+    glow_col = (int(c0[0] * (1 - x) + c1[0] * x), int(c0[1] * (1 - x) + c1[1] * x), int(c0[2] * (1 - x) + c1[2] * x))
+    glow = Image.new("RGBA", (size, size), glow_col + (255,))
+    glow.putalpha(glow_mask)
+    out = Image.alpha_composite(out, glow)
+
+    bar = Image.new("L", (size, size), 0)
+    y = int(x * (size + 16)) - 8
+    bar.paste(255, (0, y - 2, size, y + 2))
+    bar = ImageChops.multiply(bar.filter(ImageFilter.GaussianBlur(2.5)), alpha).point(lambda v: int(v * 0.9))
+    sweep = Image.new("RGBA", (size, size), (LEAVE_SWEEP if dark else (200, 255, 255)) + (255,))
+    sweep.putalpha(bar)
+    out = Image.alpha_composite(out, sweep)
+
+    d = int(p * size * 0.03)
+    if d >= 1:
+        rr, g, bl, al = out.split()
+        al = ImageChops.lighter(ImageChops.lighter(_shift_x(al, -d), _shift_x(al, d)), al)
+        out = Image.merge("RGBA", (_shift_x(rr, -d), g, _shift_x(bl, d), al))
+    return out
+
+
+class IconAnimator:
+    def __init__(self, icons: dict, spins: dict, assets: dict) -> None:
+        self.icons, self.spins, self.assets = icons, spins, assets
+        self.lock = threading.Lock()
+        self.cur: int | None = None
+        self.last: float | None = None
+        self.ph = 0.0
+        self.period = 1.0
+        self.run: dict | None = None
+        self.last_img = None
+
+    def _period(self, hid: int) -> float:
+        spin = self.spins.get(hid)
+        return max(0.05, sum(spin[1])) if spin else 1.0
+
+    def side(self, i: int) -> Sequence[str]:
+        now = time.monotonic()
+        with self.lock:
+            if self.last is not None:
+                self.ph = (self.ph + (now - self.last) / self.period) % 1.0
+            self.last = now
+            self.period = self._period(i + 1)
+            if i != self.cur:
+                prev, self.cur = self.cur, i
+                old, self.run = self.run, None
+                if prev is not None and prev < 5 and i < 5 and (prev + 1) in self.assets and (i + 1) in self.assets:
+                    frozen = self.last_img if old is not None and now - old["t0"] < MORPH_TIME else None
+                    seed = prev * 3 + i
+                    self.run = {"frozen": frozen, "src": prev + 1, "dst": i + 1, "t0": now, "seed": seed, "tmap": make_tmap(seed)}
+            run = self.run
+            if run:
+                el = now - run["t0"]
+                if el < MORPH_TIME:
+                    x = el / MORPH_TIME
+                    x = x * x * (3 - 2 * x)
+                    sf, sd = self.assets[run["src"]]
+                    df, dd = self.assets[run["dst"]]
+                    a = run["frozen"] if run["frozen"] is not None else sf[frame_at(sd, self.ph)]
+                    b = df[frame_at(dd, self.ph)]
+                    img = morph_frame(a, b, x, run["tmap"], HOUSE_RGB.get(run["dst"], LEAVE_HI), random.Random(run["seed"] * 1000 + int(el * 24)), dark=bool({LEAVE_ID, EXIT_ID} & {run["src"], run["dst"]}))
+                    self.last_img = img
+                    return pil_to_ansi(img, ICON_COLS, ICON_ROWS)
+                self.run = None
+                self.last_img = None
+            spin = self.spins.get(i + 1)
+            if spin:
+                return spin[0][frame_at(spin[1], self.ph)]
+            return self.icons.get(i + 1, [])
+
+
 class Banner:
 
     SUBTITLE = "Discord HypeSquad house picker  ·  Bravery  ·  Brilliance  ·  Balance"
@@ -432,7 +766,10 @@ class Banner:
                     if q != last:
                         out.append(fg(grad_at(q / 24)))
                         last = q
-                    out.append(ch)
+                    if ch == "█" and CLASSIC:
+                        out.append(block(grad_at(q / 24)) + ANSI_RESET + fg(grad_at(q / 24)))
+                    else:
+                        out.append(ch)
                 out.append(ANSI_RESET)
                 if with_credit:
                     out.append(self.credit_link())
@@ -477,6 +814,29 @@ BANNER = Banner()
 atexit.register(BANNER.release)
 
 
+BG_SET = "\x1b]11;#000000\x1b\\"
+BG_RESET = "\x1b]111\x1b\\"
+
+
+def restore_bg() -> None:
+    if sys.stdout.isatty():
+        try:
+            sys.stdout.write(BG_RESET)
+            sys.stdout.flush()
+        except Exception:
+            pass
+
+
+def force_black_bg() -> None:
+    if sys.stdout.isatty():
+        try:
+            sys.stdout.write(BG_SET)
+            sys.stdout.flush()
+            atexit.register(restore_bg)
+        except Exception:
+            pass
+
+
 def prepare_terminal() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -492,6 +852,81 @@ def prepare_terminal() -> None:
                 kernel.SetConsoleMode(handle, flags.value | 0x0004)
         except Exception:
             pass
+    force_black_bg()
+
+
+def _font_file(face: str) -> str | None:
+    import winreg
+
+    dirs = [os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
+    sub = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        try:
+            with winreg.OpenKey(hive, sub) as key:
+                i = 0
+                while True:
+                    try:
+                        name, val, _ = winreg.EnumValue(key, i)
+                    except OSError:
+                        break
+                    i += 1
+                    if name.lower().startswith(face.lower()) and str(val).lower().endswith((".ttf", ".otf")):
+                        if os.path.isabs(val) and os.path.isfile(val):
+                            return val
+                        for d in dirs:
+                            if os.path.isfile(os.path.join(d, val)):
+                                return os.path.join(d, val)
+        except OSError:
+            pass
+    return None
+
+
+def font_has_quadrants(path: str) -> bool:
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.truetype(path, 40)
+
+    def mask(ch: str) -> bytes:
+        im = Image.new("L", (64, 64), 0)
+        ImageDraw.Draw(im).text((8, 4), ch, font=font, fill=255)
+        return im.tobytes()
+
+    missing = mask("\uffff")
+    return all(mask(c) != missing for c in "\u2598\u259d\u2596\u2597\u259a\u259e\u259b\u259c\u2599\u259f")
+
+
+def pick_cell_rows() -> int:
+    if sys.platform != "win32" or os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
+        return 3
+    try:
+        import ctypes
+
+        class COORD(ctypes.Structure):
+            _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+        class FONTINFO(ctypes.Structure):
+            _fields_ = [("cbSize", ctypes.c_ulong), ("nFont", ctypes.c_ulong), ("dwFontSize", COORD), ("FontFamily", ctypes.c_uint), ("FontWeight", ctypes.c_uint), ("FaceName", ctypes.c_wchar * 32)]
+
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)
+        info = FONTINFO()
+        info.cbSize = ctypes.sizeof(FONTINFO)
+        if not k.GetCurrentConsoleFontEx(h, False, ctypes.byref(info)):
+            return 0
+        cur = info.FaceName
+        for face in dict.fromkeys(["Cascadia Mono", "Cascadia Code", "Consolas", cur]):
+            path = _font_file(face)
+            if not path or not font_has_quadrants(path):
+                continue
+            if face != cur or info.dwFontSize.Y % 2:
+                info.FaceName, info.FontFamily, info.FontWeight = face, 54, 400
+                info.dwFontSize = COORD(0, max(16, info.dwFontSize.Y + info.dwFontSize.Y % 2))
+                if not k.SetCurrentConsoleFontEx(h, False, ctypes.byref(info)):
+                    continue
+            return 2
+    except Exception:
+        pass
+    return 0
 
 
 def read_key() -> str:
@@ -576,14 +1011,35 @@ def arrow_menu(
 
     lock = threading.Lock()
 
-    def draw_side() -> list[str]:
-        art = side(sel) if side else []
+    prev_cells: list[list[str]] | None = None
+
+    def draw_side(art: Sequence[str]) -> list[str]:
+        nonlocal prev_cells
         col = 5 + label_w + ICON_GAP
         if not art or col + ICON_COLS >= shutil.get_terminal_size((120, 30)).columns:
+            prev_cells = None
             return []
-        out = [f"\x1b[{box}A"]
-        for r in range(box):
-            out.append(f"\r\x1b[{col}G{art[r] if r < len(art) else ''}{ANSI_RESET}\x1b[B")
+        blank = [" "] * ICON_COLS
+        rows = [art[r].split("\x00") if r < len(art) else blank for r in range(box)]
+        out = ["\x1b[?2026h", f"\x1b[{box}A"]
+        for r, cells in enumerate(rows):
+            old = prev_cells[r] if prev_cells is not None else None
+            if old is None or len(old) != len(cells):
+                out.append(f"\r\x1b[{col}G{''.join(cells)}{ANSI_RESET}")
+            else:
+                c, n = 0, len(cells)
+                while c < n:
+                    if cells[c] == old[c]:
+                        c += 1
+                        continue
+                    j = c
+                    while j < n and cells[j] != old[j]:
+                        j += 1
+                    out.append(f"\r\x1b[{col + c}G{''.join(cells[c:j])}{ANSI_RESET}")
+                    c = j
+            out.append("\x1b[B")
+        out.append("\x1b[?2026l")
+        prev_cells = rows
         return out
 
     def paint(first: bool) -> None:
@@ -608,8 +1064,11 @@ def arrow_menu(
                 buf.append(f"\r\x1b[2K     {TEXT}{opt}{more}{ANSI_RESET}\n")
             buf.append("\r\x1b[2K\n" * (step - 1 - step // 2))
         buf.append("\r\x1b[2K\n" * (box - view * step))
+        art = side(sel) if side else []
         with lock:
-            buf.extend(draw_side())
+            nonlocal prev_cells
+            prev_cells = None
+            buf.extend(draw_side(art))
             sys.stdout.write("".join(buf))
             sys.stdout.flush()
 
@@ -626,14 +1085,14 @@ def arrow_menu(
                 if art is shown:
                     continue
                 shown = art
-                seq = draw_side()
-                if seq:
-                    try:
-                        with lock:
+                try:
+                    with lock:
+                        seq = draw_side(art)
+                        if seq:
                             sys.stdout.write("".join(seq))
                             sys.stdout.flush()
-                    except Exception:
-                        return
+                except Exception:
+                    return
 
         spinner = threading.Thread(target=spin, daemon=True)
         spinner.start()
@@ -879,7 +1338,9 @@ def ask_token() -> str:
 
 
 def main() -> None:
+    global CELL_ROWS
     prepare_terminal()
+    CELL_ROWS = pick_cell_rows()
     BANNER.draw()
     token = ""
     saved, _path, note = load_session_token()
@@ -912,7 +1373,7 @@ def main() -> None:
         print()
 
     options = [HOUSES[1], HOUSES[2], HOUSES[3], "Leave house", "Exit"]
-    colors = [HOUSE_RGB[1], HOUSE_RGB[2], HOUSE_RGB[3], None, None]
+    colors = [HOUSE_RGB[1], HOUSE_RGB[2], HOUSE_RGB[3], LEAVE_TEXT, EXIT_TEXT]
     last = ""
     start = 0
     icons, icon_err = load_icons(ICON_ROWS)
@@ -920,19 +1381,20 @@ def main() -> None:
     if icon_err or spin_err:
         last = f"  {ERR_COLOR}▪ icons: {icon_err or spin_err}{ANSI_RESET}"
 
-    def side(i: int) -> Sequence[str]:
-        spin = spins.get(i + 1)
-        if spin:
-            frames, delays = spin
-            t = time.monotonic() % sum(delays)
-            for frame, delay in zip(frames, delays):
-                if t < delay:
-                    return frame
-                t -= delay
-            return frames[-1]
-        return icons.get(i + 1, [])
+    leave_art = load_leave_icon()
+    if leave_art:
+        icons[LEAVE_ID] = leave_art
+    exit_art = load_exit_icon()
+    if exit_art:
+        icons[EXIT_ID] = exit_art
+    show_side = bool(icons or spins)
+
+    animator = IconAnimator(icons, spins, start_morph_assets(spins) if show_side else {})
+    side = animator.side
 
     anim = min(min(d) for _f, d in spins.values()) if spins else 0.0
+    if show_side:
+        anim = min(anim, 0.05) if anim else 0.05
     while True:
         BANNER.draw()
         if last:
@@ -940,7 +1402,7 @@ def main() -> None:
             print()
         choice = arrow_menu(
             "HypeSquad", options, start=start, colors=colors,
-            side=side if (icons or spins) else None,
+            side=side if show_side else None,
             anim=anim, side_rows=ICON_ROWS,
         )
         if choice is None or choice == 4:
