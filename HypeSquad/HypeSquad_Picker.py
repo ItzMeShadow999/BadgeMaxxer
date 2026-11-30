@@ -8,17 +8,11 @@ import os
 import select
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Sequence
-
-try:
-    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
-    import truststore
-    truststore.inject_into_ssl()
-except Exception:
-    pass
+from typing import Callable, Sequence
 
 API_URL = "https://discord.com/api/v9/hypesquad/online"
 
@@ -91,6 +85,306 @@ def grad_text(text: str) -> str:
         out.append(ch)
     out.append(ANSI_RESET)
     return "".join(out)
+
+
+class Loader:
+    FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+    WIDTH = 28
+
+    def __init__(self, title: str) -> None:
+        self.title = title
+        self.pct = 0.0
+        self.shown = 0.0
+        self.sub = ""
+        self.indeterminate = True
+        self.tail: list[str] = []
+        self.tty = sys.stdout.isatty()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def bar(self, tick: int) -> str:
+        w = self.WIDTH
+        out: list[str] = []
+        if self.indeterminate:
+            head = tick % (w + 8) - 4
+            for i in range(w):
+                d = i - head
+                out.append(f"{fg(grad_at(i / (w - 1)))}━" if 0 <= d < 5 else f"{MUTED}─")
+        else:
+            fill = int(self.shown * w)
+            for i in range(w):
+                out.append(f"{fg(grad_at(i / (w - 1)))}█" if i < fill else f"{MUTED}░")
+        return "".join(out) + ANSI_RESET
+
+    def line(self, tick: int) -> str:
+        spin = f"{fg(grad_at((tick % 30) / 29))}{self.FRAMES[tick % len(self.FRAMES)]}{ANSI_RESET}"
+        pct = "" if self.indeterminate else f" {TEXT}{int(self.shown * 100):3d}%{ANSI_RESET}"
+        room = max(0, shutil.get_terminal_size((100, 30)).columns - (self.WIDTH + 24 + len(self.title)))
+        sub = f" {MUTED}{self.sub[:room]}{ANSI_RESET}" if self.sub and room > 8 else ""
+        return f"  {spin} {ACCENT_BOLD}{self.title}{ANSI_RESET} {self.bar(tick)}{pct}{sub}"
+
+    def _run(self) -> None:
+        tick = 0
+        while not self._stop.wait(0.08):
+            self.shown = min(self.pct, self.shown + 0.03)
+            sys.stdout.write(f"\r\x1b[2K{self.line(tick)}")
+            sys.stdout.flush()
+            tick += 1
+
+    def start(self) -> None:
+        if self.tty:
+            sys.stdout.write("\x1b[?25l")
+            self._thread = threading.Thread(target=self._run, daemon=True)
+            self._thread.start()
+        else:
+            print(f"{self.title}...")
+
+    def stop(self, ok: bool, msg: str) -> None:
+        if ok and self._thread:
+            self.indeterminate = False
+            self.pct = 1.0
+            for _ in range(100):
+                if self.shown >= 1.0:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+        self._stop.set()
+        if self._thread:
+            self._thread.join(1.0)
+        mark = f"{OK_COLOR}▪ {msg}" if ok else f"{ERR_COLOR}▪ {msg}"
+        sys.stdout.write(f"\r\x1b[2K  {mark}{ANSI_RESET}\n" + ("\x1b[?25h" if self.tty else ""))
+        sys.stdout.flush()
+
+
+def run_with_loader(loader: Loader, cmd: list[str], parser: Callable[[str, Loader], None] | None = None) -> int:
+    import subprocess
+
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
+    except OSError as err:
+        loader.tail.append(str(err))
+        return 1
+    for raw in proc.stdout or []:
+        line = raw.rstrip()
+        if line:
+            loader.tail = (loader.tail + [line])[-20:]
+            if parser:
+                parser(line, loader)
+    return proc.wait()
+
+
+def parse_pip(line: str, loader: Loader) -> None:
+    for key, frac in (("Collecting", 0.15), ("Downloading", 0.4), ("Installing collected", 0.75), ("Successfully installed", 0.99)):
+        if line.startswith(key):
+            loader.indeterminate = False
+            loader.pct = max(loader.pct, frac)
+            loader.sub = line[:60]
+            return
+
+
+def ensure_packages() -> None:
+    import importlib
+    import importlib.util
+
+    need = [pkg for module, pkg in (("PIL", "pillow"), ("truststore", "truststore")) if not importlib.util.find_spec(module)]
+    if not need:
+        return
+    loader = Loader("Installing " + ", ".join(need))
+    loader.start()
+    if not importlib.util.find_spec("pip"):
+        loader.sub = "pip is missing, setting it up"
+        if run_with_loader(loader, [sys.executable, "-m", "ensurepip", "--upgrade"]) != 0:
+            hint = "sudo apt install python3-pip" if sys.platform.startswith("linux") else "reinstall Python with pip included"
+            loader.stop(False, f"pip is not installed and could not be set up ({hint}), then run: pip install {' '.join(need)}")
+            time.sleep(2.5)
+            return
+        importlib.invalidate_caches()
+        loader.sub = ""
+    cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *need]
+    code = run_with_loader(loader, cmd, parse_pip)
+    if code != 0 and any("externally-managed" in ln for ln in loader.tail):
+        loader.pct, loader.indeterminate = 0.0, True
+        code = run_with_loader(loader, cmd + ["--break-system-packages"], parse_pip)
+    importlib.invalidate_caches()
+    if code == 0:
+        loader.pct = 1.0
+        loader.stop(True, "Installed " + ", ".join(need))
+        time.sleep(1.0)
+    else:
+        loader.stop(False, f"Could not install {', '.join(need)}, the picker still runs without it. Try: pip install {' '.join(need)}")
+        time.sleep(1.5)
+
+
+ensure_packages()
+
+try:
+    import truststore
+    truststore.inject_into_ssl()
+except Exception:
+    pass
+
+
+ICONS_DIR = os.path.join(PICKER_DIR, "icons")
+ICON_NAMES = {1: "bravery", 2: "brilliance", 3: "balance"}
+ICON_EXTS = (".png", ".webp", ".gif", ".jpg", ".jpeg")
+ICON_COLS = 20
+ICON_ROWS = 10
+ICON_GAP = 6
+CELL_ROWS = 3
+
+
+QUAD = "▘▝▀▖▌▞▛▗▚▐▜▄▙▟█"
+
+
+def cell_glyph(mask: int, gy: int) -> str:
+    if gy == 2:
+        return QUAD[mask - 1]
+    if mask == 21:
+        return "▌"
+    if mask == 42:
+        return "▐"
+    if mask == 63:
+        return "█"
+    return chr(0x1FB00 + mask - 1 - (mask > 21) - (mask > 42))
+
+
+def cell_to_ansi(img, cols: int, rows: int, gy: int) -> list[str]:
+    from PIL import Image
+
+    img = img.convert("RGBA")
+    w, h = img.size
+    sc = min(cols / w, rows * 2 / h)
+    cw = max(1, round(w * sc))
+    cr = max(1, round(h * sc / 2))
+    px = img.resize((cw * 2, cr * gy), Image.LANCZOS).load()
+    full = (1 << (2 * gy)) - 1
+    lines: list[str] = []
+    for y in range(cr):
+        row: list[str] = []
+        for x in range(cw):
+            col = []
+            for i in range(2 * gy):
+                c = px[2 * x + i % 2, y * gy + i // 2]
+                col.append((c[0] * c[3] // 255, c[1] * c[3] // 255, c[2] * c[3] // 255) if c[3] >= 64 else None)
+            on = [i for i in range(2 * gy) if col[i]]
+            if not on:
+                row.append(" ")
+                continue
+
+            def avg(idx):
+                return tuple(sum(col[i][k] for i in idx) // len(idx) for k in range(3))
+
+            def err(idx):
+                m = avg(idx)
+                return sum((col[i][k] - m[k]) ** 2 for i in idx for k in range(3))
+
+            if len(on) < 2 * gy:
+                row.append(f"{fg(avg(on))}{cell_glyph(sum(1 << i for i in on), gy)}{ANSI_RESET}")
+                continue
+            best, mask = err(on), full
+            if best > 300:
+                for m in range(1, full, 2):
+                    a = [i for i in range(2 * gy) if m >> i & 1]
+                    b = [i for i in range(2 * gy) if not m >> i & 1]
+                    e = err(a) + err(b)
+                    if e + 300 < best:
+                        best, mask = e, m
+            if mask == full:
+                row.append(f"{fg(avg(on))}█{ANSI_RESET}")
+            else:
+                a = [i for i in range(2 * gy) if mask >> i & 1]
+                bg = avg([i for i in range(2 * gy) if not mask >> i & 1])
+                row.append(f"{fg(avg(a))}\x1b[48;2;{bg[0]};{bg[1]};{bg[2]}m{cell_glyph(mask, gy)}{ANSI_RESET}")
+        lines.append("".join(row) + " " * (cols - cw))
+    return lines
+
+
+def pil_to_ansi(img, cols: int, rows: int) -> list[str]:
+    if CELL_ROWS:
+        return cell_to_ansi(img, cols, rows, CELL_ROWS)
+    from PIL import Image
+
+    img = img.convert("RGBA")
+    w, h = img.size
+    scale = min(cols / w, rows * 2 / h)
+    cw = max(1, round(w * scale))
+    ch = max(2, round(h * scale))
+    ch += ch % 2
+    px = img.resize((cw, ch), Image.LANCZOS).load()
+    lines: list[str] = []
+    for y in range(0, ch, 2):
+        row: list[str] = []
+        for x in range(cw):
+            t, b = px[x, y], px[x, y + 1]
+            top, bot = t[3] >= 128, b[3] >= 128
+            if top and bot:
+                row.append(f"{fg(t[:3])}\x1b[48;2;{b[0]};{b[1]};{b[2]}m▀{ANSI_RESET}")
+            elif top:
+                row.append(f"{fg(t[:3])}▀{ANSI_RESET}")
+            elif bot:
+                row.append(f"{fg(b[:3])}▄{ANSI_RESET}")
+            else:
+                row.append(" ")
+        lines.append("".join(row) + " " * (cols - cw))
+    return lines
+
+
+def image_to_ansi(path: str, cols: int, rows: int) -> list[str]:
+    from PIL import Image
+
+    return pil_to_ansi(Image.open(path), cols, rows)
+
+
+def gif_to_ansi(path: str, cols: int, rows: int) -> tuple[list[list[str]], list[float]]:
+    from PIL import Image, ImageSequence
+
+    raws = []
+    delays: list[float] = []
+    with Image.open(path) as img:
+        for fr in ImageSequence.Iterator(img):
+            delays.append(max(0.02, fr.info.get("duration", 100) / 1000.0))
+            raws.append(fr.convert("RGBA"))
+    if not raws:
+        raise ValueError("no frames")
+    boxes = [b for b in (f.getchannel("A").point(lambda v: 255 if v >= 128 else 0).getbbox() for f in raws) if b]
+    if boxes:
+        crop = (min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes))
+        raws = [f.crop(crop) for f in raws]
+    frames = [pil_to_ansi(f, cols, rows) for f in raws]
+    return frames, delays
+
+
+def load_spins(rows: int) -> tuple[dict[int, tuple[list[list[str]], list[float]]], str]:
+    spins: dict[int, tuple[list[list[str]], list[float]]] = {}
+    err = ""
+    for hid, name in ICON_NAMES.items():
+        gif_path = os.path.join(ICONS_DIR, name + "_spin.gif")
+        try:
+            if os.path.isfile(gif_path):
+                spins[hid] = gif_to_ansi(gif_path, ICON_COLS, rows)
+        except ImportError:
+            return {}, "found icons but Pillow is missing, run: pip install pillow"
+        except Exception as e:
+            err = f"{name}_spin: {e}"
+    return spins, err
+
+
+def load_icons(rows: int) -> tuple[dict[int, list[str]], str]:
+    icons: dict[int, list[str]] = {}
+    err = ""
+    for hid, name in ICON_NAMES.items():
+        for ext in ICON_EXTS:
+            path = os.path.join(ICONS_DIR, name + ext)
+            if not os.path.isfile(path):
+                continue
+            try:
+                icons[hid] = image_to_ansi(path, ICON_COLS, rows)
+            except ImportError:
+                return {}, "found icons but Pillow is missing, run: pip install pillow"
+            except Exception as e:
+                err = f"{name}{ext}: {e}"
+            break
+    return icons, err
 
 
 class Banner:
@@ -260,6 +554,9 @@ def arrow_menu(
     hint: str = "↑/↓ move · enter select · esc exit",
     start: int = 0,
     colors: Sequence[tuple[int, int, int] | None] | None = None,
+    side: Callable[[int], Sequence[str]] | None = None,
+    anim: float = 0.0,
+    side_rows: int = 0,
 ) -> int | None:
     n = len(options)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -272,11 +569,27 @@ def arrow_menu(
     sel = start if 0 <= start < n else 0
     view = min(n, menu_capacity())
     off = max(0, min(sel - view // 2, n - view))
+    room_rows = min(side_rows, menu_capacity())
+    step = max(1, room_rows // n) if view == n else 1
+    box = max(view * step, room_rows)
+    label_w = max(len(o) for o in options)
+
+    lock = threading.Lock()
+
+    def draw_side() -> list[str]:
+        art = side(sel) if side else []
+        col = 5 + label_w + ICON_GAP
+        if not art or col + ICON_COLS >= shutil.get_terminal_size((120, 30)).columns:
+            return []
+        out = [f"\x1b[{box}A"]
+        for r in range(box):
+            out.append(f"\r\x1b[{col}G{art[r] if r < len(art) else ''}{ANSI_RESET}\x1b[B")
+        return out
 
     def paint(first: bool) -> None:
         buf: list[str] = []
         if not first:
-            buf.append(f"\x1b[{view}A")
+            buf.append(f"\x1b[{box}A")
         room = max(20, shutil.get_terminal_size((120, 30)).columns - 8)
         for i in range(off, off + view):
             raw = options[i]
@@ -288,16 +601,42 @@ def arrow_menu(
                     more = f" {MUTED}▲"
                 elif i == off + view - 1 and off + view < n:
                     more = f" {MUTED}▼"
+            buf.append("\r\x1b[2K\n" * (step // 2))
             if i == sel:
                 buf.append(f"\r\x1b[2K   {fg(rgb, True)}› {opt}{more}{ANSI_RESET}\n")
             else:
                 buf.append(f"\r\x1b[2K     {TEXT}{opt}{more}{ANSI_RESET}\n")
-        sys.stdout.write("".join(buf))
-        sys.stdout.flush()
+            buf.append("\r\x1b[2K\n" * (step - 1 - step // 2))
+        buf.append("\r\x1b[2K\n" * (box - view * step))
+        with lock:
+            buf.extend(draw_side())
+            sys.stdout.write("".join(buf))
+            sys.stdout.flush()
 
     sys.stdout.write("\x1b[?25l")
     sys.stdout.write(f"  {ACCENT_BOLD}{title}{ANSI_RESET}  {MUTED}{hint}{ANSI_RESET}\n")
     paint(True)
+    stop = threading.Event()
+    spinner = None
+    if side and anim > 0:
+        def spin() -> None:
+            shown = None
+            while not stop.wait(anim / 3):
+                art = side(sel)
+                if art is shown:
+                    continue
+                shown = art
+                seq = draw_side()
+                if seq:
+                    try:
+                        with lock:
+                            sys.stdout.write("".join(seq))
+                            sys.stdout.flush()
+                    except Exception:
+                        return
+
+        spinner = threading.Thread(target=spin, daemon=True)
+        spinner.start()
     try:
         while True:
             key = read_key()
@@ -317,7 +656,10 @@ def arrow_menu(
                 off = sel - view + 1
             paint(False)
     finally:
-        sys.stdout.write(f"\x1b[{view + 1}A\r\x1b[J\x1b[?25h")
+        stop.set()
+        if spinner:
+            spinner.join(1.0)
+        sys.stdout.write(f"\x1b[{box + 1}A\r\x1b[J\x1b[?25h")
         sys.stdout.flush()
 
 
@@ -573,12 +915,34 @@ def main() -> None:
     colors = [HOUSE_RGB[1], HOUSE_RGB[2], HOUSE_RGB[3], None, None]
     last = ""
     start = 0
+    icons, icon_err = load_icons(ICON_ROWS)
+    spins, spin_err = load_spins(ICON_ROWS)
+    if icon_err or spin_err:
+        last = f"  {ERR_COLOR}▪ icons: {icon_err or spin_err}{ANSI_RESET}"
+
+    def side(i: int) -> Sequence[str]:
+        spin = spins.get(i + 1)
+        if spin:
+            frames, delays = spin
+            t = time.monotonic() % sum(delays)
+            for frame, delay in zip(frames, delays):
+                if t < delay:
+                    return frame
+                t -= delay
+            return frames[-1]
+        return icons.get(i + 1, [])
+
+    anim = min(min(d) for _f, d in spins.values()) if spins else 0.0
     while True:
         BANNER.draw()
         if last:
             print(last)
             print()
-        choice = arrow_menu("HypeSquad", options, start=start, colors=colors)
+        choice = arrow_menu(
+            "HypeSquad", options, start=start, colors=colors,
+            side=side if (icons or spins) else None,
+            anim=anim, side_rows=ICON_ROWS,
+        )
         if choice is None or choice == 4:
             return
         start = choice
