@@ -1,8 +1,8 @@
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
-const readline = require("readline");
-const { spawn, execFile } = require("child_process");
+const crypto = require("crypto");                                const readline = require("readline");
+const { spawn, execFile, execFileSync } = require("child_process");
+const tcp = require("net");
 
 const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
@@ -21,7 +21,7 @@ const CONFIG = {
   defaultDurationMin: 0,
   settleMs: 30000,
   joinTimeoutMs: 60000,
-  joinTries: 5,
+  joinTries: 0,
   preFeedMs: 5000,
   endWaitMs: 12000,
   statusEverySec: 10,
@@ -42,6 +42,34 @@ const CONFIG = {
   viewerGraceMs: 3000,
   checkConsent: true,
   grantConsent: false,
+  maxSessionHours: 10,
+  modes: [
+    { name: "Very Quick Mode", capHours: 1, breakMin: 15 },
+    { name: "Quick Mode", capHours: 2, breakMin: 15 },
+    { name: "Rotation Mode", capHours: 10, breakMin: 30 },
+  ],
+  capBreakMin: 60,
+  minRunSec: 120,
+  badgePollMs: 3600000,
+  ledgerCheckpointSec: 20,
+  watchdog: true,
+  netTargets: [
+    { url: "https://discord.com/api/v9/gateway", expect: '"url"' },
+    { url: "https://www.cloudflare.com/cdn-cgi/trace", expect: "ip=" },
+  ],
+  netProbeMs: 2000, netProbeDownMs: 1000, netProbeTimeoutMs: 4000,
+  netFailsToDown: 3,
+  netFailsHardToDown: 2,
+  netStallLagMs: 250,
+  netGatewayFreshMs: 10000,
+  netFlapWindowMs: 300000, netFlapLimit: 3, netStableProbes: 3,
+  gatewayDownMs: 20000,
+  freezeMs: 12000,
+  firstFrameMs: 30000,
+  countFrameFreshMs: 4000,
+  requireSciAck: true,
+  abortGraceMs: 4000,
+  rejoinBackoffMaxMs: 30000,
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -531,49 +559,172 @@ function patchGateway(client) {
   ws.__tokerPatched = true;
 }
 
+const hrs = s => (s / 3600).toFixed(2);
+const capSec = () => CONFIG.maxSessionHours * 3600;
+
+async function readBadge(token, ident) {
+  const r = await fetch("https://discord.com/api/v9/users/@me/badges", {
+    headers: { authorization: token, "user-agent": UA, "x-super-properties": ident.superProps },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const data = await r.json();
+  for (const b of (data && data.badges) || []) {
+    if (b && b.name === "Streaming") {
+      const raw = b.progress && b.progress[0] && b.progress[0].current;
+      const cur = raw === null || raw === undefined || raw === "" ? NaN : Number(raw);
+      if (!Number.isFinite(cur)) throw new Error("Streaming badge has no numeric progress");
+      return { current: cur, label: b.info_label || null };
+    }
+  }
+  throw new Error("no Streaming badge in the response");
+}
+
+const newLedger = saved => ({ countedSec: 0, inflightSec: 0, lastBadge: null, holdBadge: null, capHold: false, ...(saved || {}) });
+const commitLive = (L, sec) => { if (sec > 0) { const c = Math.min(sec, L.carrySec || 0); L.carrySec = (L.carrySec || 0) - c; L.countedSec += sec - c; } L.inflightSec = 0; };
+const budgetSec = L => capSec() - L.countedSec;
+function badgeSeen(L, cur) {
+  if (!Number.isFinite(cur)) return false;
+  const changed = L.lastBadge !== null && cur !== L.lastBadge;
+  L.lastBadge = cur;
+  return changed;
+}
+function releaseHold(L) { L.countedSec = 0; L.inflightSec = 0; L.capHold = false; L.holdBadge = null; }
+
+const https = require("https");
+const HARD_ERR = /^err (ENETUNREACH|EHOSTUNREACH|ENETDOWN|EAI_AGAIN|ENOTFOUND)$/;
+function probeUrl(tg) {
+  return new Promise(res => {
+    let done = false, req = null, t = null;
+    const t0 = Date.now();
+    const fin = r => { if (done) return; done = true; clearTimeout(t); try { req && req.destroy(); } catch {} res(r); };
+    const late = () => Date.now() - t0 > CONFIG.netProbeTimeoutMs + 400;
+    const bad = e => fin(late() ? "stall" : "err " + ((e && e.code) || "?"));
+    t = setTimeout(() => fin(late() ? "stall" : "timeout"), CONFIG.netProbeTimeoutMs);
+    try {
+      req = https.get(tg.url, { agent: false, family: 4, headers: { "user-agent": UA, "cache-control": "no-cache" } }, r => {
+        let body = "";
+        r.setEncoding("utf8");
+        r.on("data", d => { if (body.length < 4000) body += d; });
+        r.on("end", () => fin((r.statusCode === 200 && body.includes(tg.expect)) || r.statusCode === 429 ? "ok" : "bad " + r.statusCode));
+        r.on("error", bad);
+      });
+      req.on("error", bad);
+    } catch (e) { bad(e); }
+  });
+}
+function makeLink() {
+  const S = { up: true, suspect: false, fails: 0, oks: 0, downSince: 0, drops: [], stopped: false, why: "" };
+  const waiters = [];
+  let wake = null;
+  let lagMax = 0, lagLast = Date.now();
+  const lagTimer = setInterval(() => { const n = Date.now(); lagMax = Math.max(lagMax, n - lagLast - 100); lagLast = n; }, 100);
+  if (lagTimer.unref) lagTimer.unref();
+  const round = () => new Promise(res => {
+    let left = CONFIG.netTargets.length, hit = false, stall = false;
+    const why = [];
+    if (!left) return res({ ok: true });
+    for (const tg of CONFIG.netTargets) probeUrl(tg).then(v => {
+      if (v === "ok" && !hit) { hit = true; res({ ok: true }); }
+      if (v === "stall") stall = true;
+      why.push(new URL(tg.url).hostname + " " + v);
+      if (--left === 0 && !hit) res({ ok: false, stall, hard: why.every(x => HARD_ERR.test(x.split(" ").slice(1).join(" "))), why: why.join(", ") });
+    });
+  });
+  const needOks = () => (S.drops.filter(x => Date.now() - x < CONFIG.netFlapWindowMs).length >= CONFIG.netFlapLimit ? CONFIG.netStableProbes : 1);
+  const pause = ms => new Promise(r => { const t = setTimeout(done, ms); wake = done; function done() { clearTimeout(t); wake = null; r(); } });
+  const api = {
+    onDown: () => {}, onUp: () => {}, onSuppress: () => {}, corroborate: () => false,
+    isUp: () => S.up,
+    isSuspect: () => S.suspect,
+    why: () => S.why,
+    downFor: () => (S.up ? 0 : Date.now() - S.downSince),
+    kick: () => { if (wake) wake(); },
+    stop: () => { S.stopped = true; clearInterval(lagTimer); if (wake) wake(); },
+    nextDown: () => new Promise(r => waiters.push(r)),
+    start: async () => {
+      while (!S.stopped) {
+        let r = { ok: false, why: "probe error" };
+        lagMax = 0;
+        try { r = await round(); } catch {}
+        if (S.stopped) break;
+        if (!r.ok && lagMax > CONFIG.netStallLagMs) r.stall = true;
+        if (!r.ok && r.stall) { await pause(CONFIG.netProbeDownMs); continue; }
+        if (r.ok) {
+          S.fails = 0; S.suspect = false; S.oks++;
+          if (!S.up && S.oks >= needOks()) { const ms = Date.now() - S.downSince; S.up = true; S.oks = 0; try { api.onUp(ms); } catch {} }
+        } else {
+          S.oks = 0; S.fails++; S.suspect = true; S.why = r.why || "";
+          const need = r.hard ? CONFIG.netFailsHardToDown : CONFIG.netFailsToDown;
+          if (S.up && S.fails >= need && api.corroborate()) { S.fails = need - 1; api.onSuppress(S.why); }
+          else if (S.up && S.fails >= need) {
+            S.up = false; S.downSince = Date.now(); S.drops.push(S.downSince); S.drops = S.drops.slice(-20);
+            waiters.splice(0).forEach(r => r());
+            try { api.onDown(); } catch {}
+          }
+        }
+        await pause(S.up && !S.suspect ? CONFIG.netProbeMs : CONFIG.netProbeDownMs);
+      }
+    },
+  };
+  return api;
+}
+
 const loadToken = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.tokenFile, "utf8")).token || null; } catch { return null; }
-};
-// BadgeMaxxer leaves its account token here when it opens the streamer, read it once and delete it
-const takeHandoff = () => {
-  try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
-  finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
 };
 const saveToken = t => {
   fs.writeFileSync(CONFIG.tokenFile, JSON.stringify({ token: t }, null, 2), { mode: 0o600 });
   try { fs.chmodSync(CONFIG.tokenFile, 0o600); } catch {}
 };
 const loadStats = () => {
-  try { return JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8")); } catch { return { totalHours: 0, sessions: 0 }; }
+  try { return JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8")); } catch {
+    try { if (fs.existsSync(CONFIG.statsFile)) { fs.copyFileSync(CONFIG.statsFile, CONFIG.statsFile + ".bad"); log("stats", "stats file was unreadable, copy kept as .bad, starting clean"); } } catch {}
+    return { totalHours: 0, sessions: 0 };
+  }
 };
+let statBase = null;
 const saveStats = s => {
-  const tmp = CONFIG.statsFile + ".tmp";
-  try { fs.writeFileSync(tmp, JSON.stringify(s, null, 2)); fs.renameSync(tmp, CONFIG.statsFile); } catch {}
-};
-const CLIPBOARD_TOOLS = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"], 10000]]
-  : process.platform === "darwin" ? [["pbpaste", [], 3000]]
-  : [["wl-paste", ["-n"], 3000], ["xclip", ["-o", "-selection", "clipboard"], 3000], ["xsel", ["-b", "-o"], 3000],
-     ["gdbus", ["call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper",
-       "--method", "org.kde.klipper.klipper.getClipboardContents"], 3000],
-     ["termux-clipboard-get", [], 3000]];
-// first line of the clipboard text, null when no clipboard tool works
-const readClipboard = async () => {
-  for (const [cmd, args, timeout] of CLIPBOARD_TOOLS) {
-    let text = await new Promise(res => execFile(cmd, args, { timeout, windowsHide: true },
-      (err, stdout) => res(err ? null : String(stdout))));
-    if (text === null) continue;
-    if (cmd === "gdbus") {
-      // gdbus prints a GVariant tuple like ('text',) with C-style escapes
-      const m = /^\('(.*)',\)$/s.exec(text.trim());
-      if (!m) continue;
-      text = m[1].replace(/\\(.)/g, (_, c) => ({ n: "\n", t: "\t", r: "\r" })[c] ?? c);
+  try {
+    if (statBase) {
+      let cur = null;
+      try { cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8")); } catch {}
+      if (cur) {
+        s.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
+        s.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
+      }
+      statBase = { hours: s.totalHours || 0, sessions: s.sessions || 0 };
     }
-    return (text.split(/\r?\n/)[0] || "").replace(/[\x00-\x1f\x7f]/g, "").trim();
+    const tmp = CONFIG.statsFile + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+    fs.renameSync(tmp, CONFIG.statsFile);
+  } catch {}
+};
+let clipHinted = false;
+function readClipboard() {
+  const tries = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"]]]
+    : process.platform === "darwin" ? [["pbpaste", []]]
+    : [["termux-clipboard-get", []], ["wl-paste", ["-n"]], ["xclip", ["-o", "-selection", "clipboard"]], ["xsel", ["-b", "-o"]],
+      ["gdbus", ["call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper", "--method", "org.kde.klipper.klipper.getClipboardContents"]],
+      ["powershell.exe", ["-NoProfile", "-Command", "Get-Clipboard"]]];
+  for (const [c, args] of tries) {
+    try {
+      let out = String(execFileSync(c, args, { encoding: "utf8", timeout: 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+      if (c === "gdbus") {
+        const m = /^\('(.*)',\)$/s.exec(out.trim());
+        if (!m) continue;
+        out = m[1].replace(/\\(.)/g, (_, ch) => ({ n: "\n", t: "\t", r: "\r" })[ch] ?? ch);
+      }
+      return out.split(/\r?\n/)[0].replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 4000);
+    } catch {}
   }
   return null;
+}
+const takeHandoff = () => {
+  try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
+  finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
 };
 let hangup = false, forceKill = null, closing = null;
-// the window closes together with this process, keep the last messages readable
 const waitForEnter = () => closing || (closing = new Promise(res => {
   clearTimeout(forceKill);
   if (hangup || !process.stdin.isTTY || process.stdin.readableEnded) return res();
@@ -582,32 +733,36 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
   readline.createInterface({ input: process.stdin }).once("line", res).once("close", res);
   console.log("  press enter to close this window");
 }));
+
 async function main() {
   if (process.argv.includes("--reset")) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => { console.log(); process.exit(0); });
-  let muted = false;
+  let muted = false, starN = 0;
+  const sink = new (require("stream").Writable)({ write(c, e, cb) { cb(); } });
   const origWrite = rl._writeToOutput;
   rl._writeToOutput = function (s) { if (!muted) origWrite.call(rl, s); };
-  // most terminals only paste with Ctrl+Shift+V and send Ctrl+V as \x16, which readline drops
   let rlOpen = true;
-  const onPasteKey = (_, key) => {
-    if (!key || !key.ctrl || key.meta || key.shift || key.name !== "v") return;
-    readClipboard().then(text => {
-      if (!rlOpen) return;
-      if (text) rl.write(text);
-      else if (text === null) {
-        console.log("\n  could not read the clipboard, paste with Ctrl+Shift+V or right-click");
-        rl.prompt(true);
+  rl.on("close", () => { rlOpen = false; });
+  process.stdin.on("keypress", (s, key) => {
+    if (!rlOpen) return;
+    if (key && key.ctrl && !key.shift && key.name === "v") {
+      const text = readClipboard();
+      if (text) { rl.write(text); if (muted) { process.stdout.write("*".repeat(text.length)); starN += text.length; } }
+      else if (text === null && !clipHinted) {
+        clipHinted = true;
+        process.stdout.write("\nctrl+v needs a clipboard tool (Termux: pkg install termux-api + the Termux:API app, Linux: xclip or wl-clipboard). long-press paste and Ctrl+Shift+V still work\n" + rl.getPrompt() + (muted ? "*".repeat(starN) : rl.line));
       }
-    });
-  };
-  process.stdin.on("keypress", onPasteKey);
-  rl.on("close", () => { rlOpen = false; process.stdin.off("keypress", onPasteKey); });
+      return;
+    }
+    if (!muted || !key) return;
+    if (key.name === "backspace") { if (starN > 0) { starN--; process.stdout.write("\b \b"); } }
+    else if (key.name !== "return" && key.name !== "enter" && !key.ctrl && !key.meta && s && s.length === 1 && s >= " ") { starN++; process.stdout.write("*"); }
+  });
   const ask = (q, hidden = false) => new Promise(res => {
-    rl.question(q, a => { muted = false; if (hidden) process.stdout.write("\n"); res(a.trim()); });
-    muted = hidden;
+    rl.question(q, a => { muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
+    muted = hidden; starN = 0; if (hidden) rl.output = sink;
   });
   const pick = async (label, items, fmt) => {
     items.forEach((it, i) => console.log(`  [${i + 1}] ${fmt(it)}`));
@@ -621,26 +776,24 @@ async function main() {
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
   const { Streamer, prepareStream, playStream, Utils, Encoders } = await import("@dank074/discord-video-stream");
 
-  // BadgeMaxxer passes the id of the account it is logged in with
   const ex = process.argv.indexOf("--expect");
   const expectId = ex > 0 && /^\d+$/.test(process.argv[ex + 1] || "") ? process.argv[ex + 1] : "";
   let client = new Client();
+  const link = makeLink();
+  const sendGw = payload => { try { client.ws.broadcast(payload); return true; } catch { return false; } };
+
   let handed = takeHandoff();
   let token = handed || loadToken(), saved = !handed && !!token;
   for (;;) {
     while (!token) { token = await ask("token: ", true); saved = false; }
     try {
       await client.login(token);
-      if (handed) {
-        handed = null;
-        break;
-      }
+      if (handed) { handed = null; break; }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
         console.log("enter the token of the account BadgeMaxxer is logged in with");
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
         try { client.destroy(); } catch {}
-        // a client keeps the first account's user and caches after destroy, so start with a new one
         client = new Client();
         token = null;
         continue;
@@ -663,7 +816,40 @@ async function main() {
   console.log(`logged in as ${client.user.username}`);
   const streamer = new Streamer(client);
   patchGateway(client);
-  const sendGw = payload => { try { client.ws.broadcast(payload); return true; } catch { return false; } };
+  console.log("\nmodes:");
+  let fixedMode = (await pick("mode #", [
+    { fixed: null, name: "Custom duration mode (you pick the duration, commands: duration, release)" },
+    ...CONFIG.modes.map(m => ({ fixed: m, name: `${m.name} (${m.capHours}h sessions, ${m.breakMin} min breaks, only end works)` })),
+    { fixed: "custom", name: "Custom Rotation Mode (you pick hours per round and break length, only end works)" },
+  ], m => m.name)).fixed;
+  if (fixedMode === "custom") {
+    let capH, brk;
+    for (;;) {
+      const a = await ask("hours per round (0.25 to 10): ");
+      const n = Number(a.replace(/\s*h(ours?)?$/i, ""));
+      if (a !== "" && Number.isFinite(n) && n >= 0.25 && n <= 10) { capH = n; break; }
+      console.log("enter a number from 0.25 to 10");
+    }
+    for (;;) {
+      const a = await ask("break length in minutes (minimum 15): ");
+      const n = Number(a.replace(/\s*(mins?|m)$/i, ""));
+      if (a !== "" && Number.isFinite(n) && n >= 15) { brk = n; break; }
+      console.log("enter a number of 15 or more");
+    }
+    fixedMode = { name: "Custom Rotation Mode", capHours: capH, breakMin: brk };
+  }
+  const quickMode = !!fixedMode;
+  if (fixedMode) { CONFIG.maxSessionHours = fixedMode.capHours; CONFIG.capBreakMin = fixedMode.breakMin; }
+  else {
+    const MIN_BREAK = 15;
+    for (;;) {
+      const a = await ask(`break length in minutes after ${CONFIG.maxSessionHours}h counted (minimum ${MIN_BREAK}): `);
+      const n = a === "" ? NaN : Number(a.replace(/\s*(mins?|m)$/i, ""));
+      if (Number.isFinite(n) && n >= MIN_BREAK) { CONFIG.capBreakMin = n; break; }
+      console.log(`enter a number of ${MIN_BREAK} or more`);
+    }
+  }
+  log("mode", quickMode ? `${fixedMode.name} · ${fixedMode.capHours}h sessions · ${fixedMode.breakMin} min breaks` : `Custom duration mode · ${CONFIG.capBreakMin} min breaks`);
 
   const ident = await makeIdentity();
   const science = CONFIG.science ? makeScience(token, ident) : null;
@@ -690,6 +876,59 @@ async function main() {
     };
     if (client.isReady && client.isReady()) sendInit(); else client.once("ready", sendInit);
   }
+
+  const stats = loadStats();
+  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0 };
+  const ledgerKey = quickMode ? "ledgerQuick" : "ledger";
+  const ledger = stats[ledgerKey] = newLedger(stats[ledgerKey]);
+  ledger.capHold = false; ledger.holdBadge = null;
+  if (!Number.isFinite(ledger.breakUntil)) ledger.breakUntil = 0;
+  if (ledger.inflightSec > 0) {
+    log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
+    ledger.countedSec += ledger.inflightSec;
+    stats.totalHours = (stats.totalHours || 0) + ledger.inflightSec / 3600;
+    ledger.inflightSec = 0;
+  }
+  if (ledger.carrySec > 0) { ledger.countedSec = Math.max(0, ledger.countedSec - ledger.carrySec); ledger.carrySec = 0; }
+  if (quickMode) { ledger.countedSec = 0; ledger.inflightSec = 0; ledger.carrySec = 0; }
+  let badgeBusy = false, badgeLogged = null;
+  const pollBadge = async () => {
+    if (badgeBusy) return false;
+    badgeBusy = true;
+    try {
+      const b = await readBadge(token, ident);
+      const prev = ledger.lastBadge;
+      const changed = badgeSeen(ledger, b.current);
+      if (!Number.isInteger(b.current)) ledger.sawFrac = true;
+      if (b.current !== badgeLogged) {
+        log("badge", `streaming hours: ${b.current} | ${b.label}`);
+        badgeLogged = b.current;
+      }
+      if (ledger.capHold && ledger.holdBadge === null) ledger.holdBadge = b.current;
+      if (ledger.capHold && ledger.holdBadge !== null && b.current !== ledger.holdBadge) {
+        log("ledger", `badge moved ${ledger.holdBadge} -> ${b.current}, hold released, new session`);
+        releaseHold(ledger);
+      } else if (changed && !ledger.capHold && !quickMode && b.current > prev && (ledger.countedSec > 0 || ledger.inflightSec > 0)) {
+        const rise = (b.current - prev) * 3600, before = ledger.countedSec;
+        const take = Math.min(before, rise);
+        ledger.countedSec = before - take;
+        const room = Math.max(0, ledger.inflightSec - (ledger.carrySec || 0));
+        ledger.carrySec = (ledger.carrySec || 0) + Math.min(rise - take, room);
+        if (ledger.countedSec < (ledger.sawFrac ? 300 : 3600)) ledger.countedSec = 0;
+        log("ledger", `badge rose ${prev} -> ${b.current} (+${hrs(rise)}h): stored ${hrs(before)}h -> ${hrs(ledger.countedSec)}h${ledger.carrySec > 0 ? `, ${hrs(ledger.carrySec)}h of the running session already shows` : ""}`);
+      } else if (changed && !ledger.capHold) {
+        log("ledger", "badge number changed");
+      }
+      saveStats(stats);
+      return true;
+    } catch (e) { log("badge", "poll error: " + causeOf(e)); return false; }
+    finally { badgeBusy = false; }
+  };
+  let gotBadge = false;
+  for (let i = 1; i <= 6 && !gotBadge; i++) { gotBadge = await pollBadge(); if (!gotBadge && i < 6) await sleep(5000); }
+  if (!gotBadge && ledger.lastBadge === null) { console.log("cannot read the badge progress, so there is no baseline. check the token and the network, then start again"); await waitForEnter(); process.exit(1); }
+  if (!gotBadge) log("badge", "no fresh reading, going on with the last saved one");
+  log("ledger", `counted this round ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge ${ledger.lastBadge}${ledger.capHold ? " · holding for a badge change" : ""}`);
 
   const isVoice = c => c && (c.type === "GUILD_VOICE" || c.type === "GUILD_STAGE_VOICE");
   let channel = null;
@@ -725,30 +964,31 @@ async function main() {
   }
   const guild = channel.guild;
 
-  let durationMin = CONFIG.defaultDurationMin;
-  for (;;) {
-    const durIn = (await ask(`duration in minutes (0 = until end or Ctrl+C) [${CONFIG.defaultDurationMin}]: `)).replace(/[\s,_]/g, "");
+  let durationMin = quickMode ? 0 : CONFIG.defaultDurationMin;
+  while (!quickMode) {
+    const durIn = (await ask(`duration in streaming minutes (0 = until Ctrl+C) [${CONFIG.defaultDurationMin}]: `)).replace(/[\s,_]/g, "");
     if (durIn === "") break;
     const n = Number(durIn);
     if (Number.isFinite(n) && n >= 0) { durationMin = n; break; }
     console.log("invalid duration, enter a number of minutes like 90 or 1200");
   }
+  if (!quickMode && durationMin > 0) {
+    const capH = CONFIG.maxSessionHours, fh = x => String(Math.round(x * 100) / 100) + "h";
+    const stored = ledger.countedSec / 3600;
+    let left = durationMin / 60, room = capH - stored;
+    if (room < CONFIG.minRunSec / 3600) room = capH;
+    const parts = [];
+    while (left > 1e-9) { const t = Math.min(left, room); parts.push(t); left -= t; room = capH; }
+    if (parts.length > 1) {
+      const names = parts.map(fh);
+      const list = names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+      console.log(`${fh(durationMin / 60)} will be divided into ${list} sessions, with ${CONFIG.capBreakMin} min breaks in between${parts[0] < capH - 1e-9 ? ` (the first one is shorter because ${fh(stored)} are already stored)` : ""}`);
+    }
+  }
   rl.close();
 
   const controller = new AbortController();
-  let deadline = null;
-  // starts once the account is in voice, so settling and joining do not eat into a short duration
-  const startDeadline = () => {
-    if (durationMin <= 0) return;
-    deadline = Date.now() + durationMin * 60000;
-    // setTimeout overflows above 2**31-1 ms (~24.8 days), so wait in chunks
-    const arm = () => {
-      const left = deadline - Date.now();
-      if (left <= 0) controller.abort();
-      else setTimeout(arm, Math.min(left, 2 ** 31 - 1));
-    };
-    arm();
-  };
+  let durationSec = durationMin * 60;
 
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
   log("feed", haveFile ? `looping ${CONFIG.videoFile}` : "no video file, using the animated test pattern");
@@ -756,30 +996,39 @@ async function main() {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
-    streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0, voiceDropped: false,
-    leftAt: 0,
+    streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
+    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0,
+  };
+  const viewers = () => countViewers(client, channel, state.viewerIds);
+  patchVoiceSockets(state);
+  let stopping = false;
+  let hookTimer = null, liveTimer = null, tickTimer = null, statusTimer = null, qosTimer = null, wdTimer = null, badgeTimer = null;
+
+  const nap = ms => new Promise(r => {
+    if (controller.signal.aborted) return r();
+    const t = setTimeout(done, ms);
+    controller.signal.addEventListener("abort", done, { once: true });
+    function done() { clearTimeout(t); controller.signal.removeEventListener("abort", done); r(); }
+  });
+  const gatewayReady = () => {
+    try { const sh = client.ws.shards && client.ws.shards.first && client.ws.shards.first(); return sh ? sh.status === 0 : client.ws.status === 0; } catch { return false; }
+  };
+  const failCycle = (cyc, kind, detail) => {
+    if (!cyc || cyc.reason) return;
+    cyc.reason = kind;
+    log("watchdog", kind + (detail ? " · " + detail : ""));
+    try { cyc.ctl.abort(); } catch {}
   };
   const leaveVoice = () => {
     state.leftAt = Date.now();
     try { streamer.leaveVoice(); } catch {}
   };
-  // add only what was counted since the last save to the file as it is now, so a second streamer window
-  // never overwrites the hours of the other one
-  let savedCounted = 0, sessionSaved = false;
-  const flushStats = () => {
-    const cur = loadStats();
-    cur.totalHours = (cur.totalHours || 0) + (state.counted - savedCounted) / 3600;
-    if (!sessionSaved) cur.sessions = (cur.sessions || 0) + 1;
-    saveStats(cur);
-    savedCounted = state.counted;
-    sessionSaved = true;
-    return cur;
+  const leaveNow = () => {
+    state.inVoice = false;
+    state.msid.voice = "";
+    try { streamer.stopStream(); } catch {}
+    leaveVoice();
   };
-  const viewers = () => countViewers(client, channel, state.viewerIds);
-  patchVoiceSockets(state);
-  let stopping = false;
-  let cycle = null;
-  let hookTimer = null, liveTimer = null, tickTimer = null, statusTimer = null, qosTimer = null, statsTimer = null;
 
   const markLive = async () => {
     if (state.live) return;
@@ -799,7 +1048,7 @@ async function main() {
     state.sciActive = true;
     state.sciEver = true;
     state.sciSince = Date.now();
-    const ctx = state.ctx = {
+    const ctx0 = state.ctx = {
       guildId: guild.id, channelId: channel.id, userId: client.user.id,
       voiceMsid: state.msid.voice || "", streamMsid: state.msid.stream || "",
       voiceHost: state.voiceHost, streamHost: state.streamHost,
@@ -811,12 +1060,15 @@ async function main() {
     };
     state.maxViewers = 0;
     state.zeroRecv = 0;
-    try { ctx.sfuAddress = (await require("dns").promises.lookup(state.streamHost)).address; } catch {}
-    // the cycle may have ended while the lookup ran
-    if (state.ctx !== ctx) return;
-    if (!state.ctx.voiceMsid || !state.ctx.streamMsid) log("science", "media session ids not captured (socket hook missed), sending without them");
-    const [, info] = await science.post(buildStartedEvents(state.ctx));
-    log("science", `stream started events (${state.ctx.voiceStates} in channel) -> ${info}`);
+    try { ctx0.sfuAddress = (await require("dns").promises.lookup(state.streamHost)).address; } catch {}
+    if (state.ctx !== ctx0) return;
+    if (!ctx0.voiceMsid || !ctx0.streamMsid) log("science", "media session ids not captured (socket hook missed), sending without them");
+    state.sciOk = false;
+    state.sciBusy = true;
+    let ok = false, info = "";
+    try { [ok, info] = await science.post(buildStartedEvents(ctx0)); } finally { state.sciBusy = false; }
+    if (state.sciActive && state.ctx === ctx0) state.sciOk = ok;
+    log("science", `stream started events (${ctx0.voiceStates} in channel) -> ${info}`);
     if (CONFIG.extraEvents) {
       const since = state.sciSince;
       setTimeout(async () => {
@@ -827,40 +1079,65 @@ async function main() {
       }, rnd(8500, 10500));
     }
   };
+  const outbox = [];
+  const flushOutbox = async () => {
+    if (!science || !outbox.length || !link.isUp()) return;
+    const batch = outbox.splice(0);
+    const [ok, info] = await science.post(batch.map(([ty, p, at]) => [ty, p, Date.now() - at]));
+    if (ok) log("science", `sent ${batch.length} queued stream ended event(s) -> ${info}`);
+    else if (!/^\d+$/.test(info)) outbox.unshift(...batch);
+    else log("science", `queued ended event rejected: ${info}`);
+  };
+  const commitCounted = () => {
+    const secs = state.counted;
+    state.counted = 0;
+    if (secs > 0) { commitLive(ledger, secs); stats.totalHours = (stats.totalHours || 0) + secs / 3600; }
+    ledger.inflightSec = 0;
+    saveStats(stats);
+  };
   const endCycle = () => {
     const wasLive = state.live;
     state.live = false;
+    commitCounted();
     const c = state.ctx;
     state.ctx = null;
     const since = state.sciSince;
     state.sciActive = false;
+    state.sciOk = false;
     state.presentSince = 0;
     if (!wasLive || !science) return Promise.resolve();
     if (!c) { log("science", "no science events were sent for this cycle (nobody else was in the channel)"); return Promise.resolve(); }
     c.maxViewers = state.maxViewers;
     c.zeroRecvSec = Math.round(state.zeroRecv);
-    return science.post([buildEndedEvent(c, (Date.now() - since) / 1000)])
-      .then(([, info]) => log("science", `stream ended event -> ${info}`));
+    const ev = buildEndedEvent(c, (Date.now() - since) / 1000);
+    const queue = () => { if (outbox.length < 5) outbox.push([ev[0], ev[1], Date.now()]); };
+    if (!link.isUp()) { queue(); log("science", "network is down, stream ended event queued"); return Promise.resolve(); }
+    return science.post([ev]).then(([ok, info]) => {
+      if (!ok && !/^\d+$/.test(info)) { queue(); log("science", `stream ended event queued (${info})`); }
+      else log("science", `stream ended event -> ${info}`);
+    });
   };
 
   const shutdown = async (code = 0) => {
     if (stopping) return;
     stopping = true;
     controller.abort();
-    [tickTimer, statusTimer, hookTimer, liveTimer, statsTimer].forEach(t => t && clearInterval(t));
+    [tickTimer, statusTimer, hookTimer, liveTimer, wdTimer, badgeTimer].forEach(t => t && clearInterval(t));
     if (qosTimer) clearTimeout(qosTimer);
-    const pending = [endCycle()];
+    link.stop();
+    const pending = [endCycle(), flushOutbox().catch(() => {})];
     if (state.streamKey) sendGw({ op: 19, d: { stream_key: state.streamKey } });
     try { streamer.stopStream(); } catch {}
     leaveVoice();
-    const hours = state.counted / 3600;
-    if (state.counted >= 10) {
-      const t = flushStats();
-      log("stream", `ended · ${fmtTimer(state.counted)} (${hours.toFixed(2)}h) counted streaming hours`);
-      log("stream", `total claimed ${t.totalHours.toFixed(2)}h over ${t.sessions} sessions · badge progression typically syncs within 24-48 hours`);
+    const secs = state.runCounted;
+    if (secs >= 10) {
+      stats.sessions = (stats.sessions || 0) + 1;
+      saveStats(stats);
+      log("stream", `ended · ${fmtTimer(secs)} (${hrs(secs)}h) counted streaming hours this run`);
+      log("stream", `total claimed ${(stats.totalHours || 0).toFixed(2)}h over ${stats.sessions} sessions · round counter ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge progression typically syncs within 24-48 hours`);
     } else if (state.everLive && science && !state.sciEver) {
       log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
+      log("hint", "run watch.py first or alongside so the alt is in the channel before you go live");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -868,6 +1145,7 @@ async function main() {
       log("stream", "session ended");
     }
     await Promise.race([Promise.all(pending), sleep(CONFIG.endWaitMs)]);
+    saveStats(stats);
     try { client.destroy(); } catch {}
     await waitForEnter();
     process.exit(code);
@@ -883,25 +1161,41 @@ async function main() {
   process.on("SIGTERM", () => { hangup = true; shutdown(); });
   process.on("SIGHUP", () => {
     hangup = true;
-    // the terminal is gone, writes to it fail and would loop through the uncaughtException handler
     for (const s of [process.stdout, process.stderr]) s.on("error", () => {});
     shutdown();
   });
+  const NET_ERR = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|EPIPE|EADDRNOTAVAIL|socket hang up|WebSocket was closed|network socket disconnected/i;
   process.on("uncaughtException", e => {
-    const msg = String(e && e.message || e);
+    const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return console.log("[warn] track not open yet, ignoring frame");
-    // non-fatal stream/codec/pipe noise — log and keep going
-    if (/EPIPE|ERR_STREAM|write after end|Cannot read propert/i.test(msg)) {
-      log("error", `non-fatal uncaught exception (continuing): ${msg}`);
-      return;
-    }
-    console.error("[fatal] uncaught exception:", e);
+    if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
+    if (/ERR_STREAM|write after end|Cannot read propert/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
+    console.error(e);
     shutdown(1);
   });
   process.on("unhandledRejection", e => log("error", String((e && e.message) || e)));
   const cmd = readline.createInterface({ input: process.stdin });
-  cmd.on("line", l => { if (l.trim().toLowerCase() === "end") { log("stream", "end typed, stopping"); shutdown(); } });
-  log("stream", "type end and press enter to stop streaming (ctrl+c also works)");
+  cmd.on("line", l => {
+    const w = l.trim().toLowerCase();
+    if (w === "end") { log("stream", "end typed, stopping"); shutdown(); }
+    else if (quickMode && /^(duration|release)\b/.test(w)) {
+      log("stream", "commands are only for the custom duration mode. in the fixed modes only end works");
+    }
+    else if (/^duration\b/.test(w)) {
+      const arg = w.replace(/^duration\s*/, "");
+      const num = parseFloat(arg.replace("+", ""));
+      if (!arg || !Number.isFinite(num) || num < 0) log("stream", `duration is ${durationMin ? durationMin + " min" : "unlimited"} · streamed ${(state.activeSec / 60).toFixed(1)} min · usage: duration 90 | duration +30 | duration 0`);
+      else {
+        durationMin = arg.startsWith("+") ? durationMin + num : num;
+        durationSec = durationMin * 60;
+        log("stream", `duration now ${durationMin ? durationMin + " min" : "unlimited"} · streamed ${(state.activeSec / 60).toFixed(1)} min so far`);
+      }
+    }
+    else if (w === "release") { releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
+  });
+  log("stream", quickMode
+    ? `${fixedMode.name} · ${fixedMode.capHours}h sessions, ${fixedMode.breakMin} min breaks · type end to stop (the other commands are for the custom duration mode) · ctrl+c also works`
+    : "type end to stop · duration 90 / +30 / 0 · release zeroes the counter · ctrl+c also works");
 
   const mine = k => String(k || "").endsWith(":" + client.user.id);
   client.on("raw", p => {
@@ -920,18 +1214,11 @@ async function main() {
       }
     } else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && !d.channel_id
                && state.playing && Date.now() - state.leftAt > 5000) {
-      // own leaves (restarts, failed joins) also send this, only a drop while streaming is a kick
-      // account was kicked or moved out of voice — trigger a rejoin via the watchdog
-      log("voice", "dropped from voice channel (VOICE_STATE_UPDATE channel_id null) — watchdog will rejoin");
-      state.voiceDropped = true;
-      if (cycle && !cycle.signal.aborted) cycle.abort();
+      state.inVoice = false;
+      failCycle(state.cycle, "voice-dropped", "VOICE_STATE_UPDATE channel_id null");
     } else if (p.t === "STREAM_DELETE" && mine(d.stream_key)) {
       state.streamKey = "";
-      const why = d.reason ? ` reason: ${d.reason}` : " (no reason given)";
-      if (cycle && !cycle.signal.aborted) {
-        log("stream", `discord ended the stream${why}`);
-        cycle.abort();
-      }
+      failCycle(state.cycle, "stream-deleted", d.reason ? `reason: ${d.reason}` : "no reason given");
     }
     if (CONFIG.debug) {
       if (p.t === "VOICE_SERVER_UPDATE") console.log("[raw]", p.t, hostOf(d.endpoint));
@@ -943,6 +1230,14 @@ async function main() {
     const t0 = Date.now();
     client.on("debug", m => { m = String(m); if (/VOICE|acknowledged|zombie|\[CLOSE\]/.test(m)) console.log("[+" + (Date.now() - t0) + "ms]", m.slice(0, 140)); });
   }
+
+  for (const ev of ["shardDisconnect", "shardError", "shardReconnecting"]) client.on(ev, () => link.kick());
+  state.gwAt = 0;
+  client.on("raw", () => { state.gwAt = Date.now(); });
+  client.on("debug", m => { if (typeof m === "string" && /Heartbeat acknowledged/.test(m)) state.gwAt = Date.now(); });
+  let suppressLogAt = 0;
+  link.corroborate = () => Date.now() - state.gwAt < CONFIG.netGatewayFreshMs;
+  link.onSuppress = why => { if (Date.now() - suppressLogAt > 60000) { suppressLogAt = Date.now(); log("net", `checks failing (${why}) but the gateway is still talking, staying in voice`); } };
 
   const __tokerFind = o => {
     if (!o) return null;
@@ -979,61 +1274,77 @@ async function main() {
     };
     qosTimer = setTimeout(qos, CONFIG.qosEveryMs);
   }
-  let lastTick = performance.now();
+  const watchdog = () => {
+    const cyc = state.cycle;
+    if (!cyc || cyc.reason || !state.playing || stopping || !link.isUp()) return;
+    const now = Date.now();
+    const base = state.live ? Math.max(cyc.frameAt, state.liveSince) : cyc.frameAt;
+    const idle = now - base;
+    if (idle > (state.live ? CONFIG.freezeMs : CONFIG.firstFrameMs)) return failCycle(cyc, "frozen", `frame ${cyc.frame}, no new frame for ${Math.round(idle / 1000)}s`);
+    if (!streamer.voiceConnection && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", "voice connection is gone");
+    if (!gatewayReady()) {
+      if (!state.gwDownSince) state.gwDownSince = now;
+      if (now - state.gwDownSince > CONFIG.gatewayDownMs) { state.gwDownSince = 0; failCycle(cyc, "gateway-down", `gateway not ready for ${CONFIG.gatewayDownMs / 1000}s`); }
+    } else state.gwDownSince = 0;
+  };
+  link.onDown = () => {
+    log("net", `connection lost (${link.why()}), leaving voice now`);
+    failCycle(state.cycle, "net-down");
+    leaveNow();
+  };
+  link.onUp = ms => {
+    log("net", `internet back after ${Math.round(ms / 1000)}s (https check passed), rejoining once the gateway is ready`);
+    flushOutbox().catch(() => {});
+    pollBadge();
+  };
+  if (CONFIG.watchdog) { link.start().catch(() => {}); wdTimer = setInterval(watchdog, 1000); }
+  badgeTimer = setInterval(() => { if (link.isUp()) pollBadge(); }, CONFIG.badgePollMs);
+
+  let lastTick = Date.now(), lastCk = Date.now();
   tickTimer = setInterval(() => {
-    const now = performance.now();
-    // capped so sleep, a stalled process or clock changes do not count as streamed time
-    const dt = Math.min(Math.max(now - lastTick, 0), 5000) / 1000;
+    const now = Date.now();
+    const dt = (now - lastTick) / 1000;
     lastTick = now;
-    if (state.live && (!CONFIG.onlyCountWithViewers || viewers() > 0)) state.counted += dt;
+    const gap = dt > 3;
+    const cyc = state.cycle;
+    if (state.playing && !gap) state.activeSec += dt;
+    const counting = !gap && state.live && cyc && !cyc.reason && streamer.voiceConnection && link.isUp() && !link.isSuspect() && gatewayReady()
+      && now - cyc.frameAt < CONFIG.countFrameFreshMs
+      && (!science || !CONFIG.requireSciAck || state.sciOk)
+      && (!CONFIG.onlyCountWithViewers || viewers() > 0);
+    if (counting) { state.counted += dt; state.runCounted += dt; }
     if (state.sciActive) {
       const w = state.viewerIds.size;
       if (w > state.maxViewers) state.maxViewers = w;
-      if (w === 0) state.zeroRecv += dt;
+      if (w === 0 && !gap) state.zeroRecv += dt;
+      if (!state.sciOk && !state.sciBusy && now - state.sciSince > 30000) { state.sciActive = false; state.presentSince = 0; log("science", "started events were not accepted, trying again"); }
     }
-    if (state.live && science && !state.sciActive) {
+    if (state.live && science && !state.sciActive && link.isUp()) {
       if (!CONFIG.startSciWithViewer || viewers() > 0) {
         if (!state.presentSince) state.presentSince = now;
         if (now - state.presentSince >= (CONFIG.startSciWithViewer ? CONFIG.viewerGraceMs : 0)) startScience().catch(e => log("science", causeOf(e)));
       } else state.presentSince = 0;
     }
+    if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
+    if (durationSec > 0 && state.activeSec >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} min of streaming done`); controller.abort(); }
+    if (state.counted > 0 && now - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = now; ledger.inflightSec = state.counted; saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
-    const t = `${fmtTimer(state.counted)} (${(state.counted / 3600).toFixed(2)}h) counted`;
-    const sci = science ? ` · science ${state.sciActive ? "on" : "waiting"} · watching ${state.viewerIds.size}` : "";
-    if (state.live && n > 0) log("stream", `LIVE (${n} viewer${n === 1 ? "" : "s"}) · ${t}${sci}`);
-    else if (state.live) log("stream", `LIVE (0 viewers, hours paused) · ${t} · waiting for a viewer${sci}`);
-    else if (streamer.voiceConnection) log("stream", `starting stream · ${t}`);
-    else log("stream", `reconnecting · ${t}`);
-  }, CONFIG.statusEverySec * 1000);
-  statsTimer = setInterval(() => { if (state.counted >= 10) flushStats(); }, 60000);
-
-  log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
-  await sleep(CONFIG.settleMs);
-  const joinVoice = () => {
-    let timer;
-    return Promise.race([
-      streamer.joinVoice(guild.id, channel.id),
-      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`joinVoice timed out after ${CONFIG.joinTimeoutMs / 1000}s`)), CONFIG.joinTimeoutMs); }),
-    ]).finally(() => clearTimeout(timer));
-  };
-  log("voice", "joining...");
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await joinVoice();
-      break;
-    } catch (e) {
-      log("voice", `join attempt ${attempt} failed: ${e.message || e}`);
-      leaveVoice();
-      if (attempt >= CONFIG.joinTries) { log("voice", `giving up after ${CONFIG.joinTries} attempts`); return shutdown(1); }
-      await sleep(10000);
+    const t = `${fmtTimer(state.counted)} (${hrs(state.counted)}h) counted`;
+    const lim = ` · round ${hrs(ledger.countedSec + state.counted)}/${CONFIG.maxSessionHours}h`;
+    const sci = science ? ` · science ${state.sciActive ? (state.sciOk ? "on" : "sending") : "waiting"} · watching ${state.viewerIds.size}` : "";
+    if (ledger.breakUntil > Date.now() && !state.live && !state.inVoice) {
+      if (Date.now() - state.holdLogAt > 300000) { state.holdLogAt = Date.now(); log("stream", `break · back in ${Math.ceil((ledger.breakUntil - Date.now()) / 60000)} min`); }
     }
-  }
-  startDeadline();
-  console.log(`joined ${guild.name} / ${channel.name}, going live${deadline ? ` for ${durationMin} min` : ""}`);
+    else if (!link.isUp()) log("net", `down ${Math.round(link.downFor() / 1000)}s · left voice, rejoining when it is back · ${t}${lim}`);
+    else if (state.live && n > 0) log("stream", `LIVE (${n} viewer${n === 1 ? "" : "s"}) · ${t}${lim}${sci}`);
+    else if (state.live) log("stream", `LIVE (0 viewers, hours paused) · ${t}${lim} · waiting for a viewer${sci}`);
+    else if (streamer.voiceConnection) log("stream", `starting stream · ${t}${lim}`);
+    else log("stream", `reconnecting · ${t}${lim}`);
+  }, CONFIG.statusEverySec * 1000);
 
-  const spawnFeed = () => {
+  const spawnFeed = cyc => {
     const out = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"];
     const args = haveFile
       ? ["-re", "-stream_loop", "-1", "-i", CONFIG.videoFile, "-map", "0:v:0", ...(CONFIG.withAudio ? ["-map", "0:a:0?"] : []),
@@ -1042,40 +1353,42 @@ async function main() {
       : ["-re", "-f", "lavfi", "-i", `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=${CONFIG.fps}`,
         ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...out,
         ...(CONFIG.withAudio ? ["-af", "volume=0.001", "-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"];
-    const ff = spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let killed = false;
-    const kill = () => { killed = true; ff.kill("SIGKILL"); };
-    controller.signal.addEventListener("abort", kill, { once: true });
-    ff.once("close", (code, signal) => {
-      controller.signal.removeEventListener("abort", kill);
-      if (!killed && code !== 0) console.log(`[ffmpeg] exited with ${code === null ? signal : `code ${code}`}`);
-    });
-    ff.on("error", e => console.log("[ffmpeg] could not start:", e.message || e));
-    ff.stop = kill;
-    let last = 0;
+    const ff = process.platform === "win32"
+      ? spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
+      : spawn("nice", ["-n", "15", CONFIG.ffmpeg, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    cyc.ctl.signal.addEventListener("abort", () => ff.kill("SIGKILL"), { once: true });
+    ff.on("error", e => { log("ffmpeg", "spawn error: " + (e.message || e)); failCycle(cyc, "ffmpeg-error"); });
+    ff.on("close", (code, sig) => { if (!cyc.reason) failCycle(cyc, "ffmpeg-exit", `code ${code} ${sig || ""}`.trim()); });
+    ff.stdout.on("error", () => {});
+    let last = 0, buf = "";
     ff.stderr.on("data", d => {
       const t = String(d);
-      const m = t.match(/frame=\s*(\d+)/);
-      if (m && Date.now() - last > 10000) { last = Date.now(); console.log("[ffmpeg] frame", m[1]); }
+      buf = (buf + t).slice(-300);
+      let n = -1;
+      for (const m of buf.matchAll(/frame=\s*(\d+)/g)) n = Number(m[1]);
+      if (n > cyc.frame) { cyc.frame = n; cyc.frameAt = Date.now(); state.lastFrameAt = cyc.frameAt; }
+      if (n >= 0 && Date.now() - last > 10000) { last = Date.now(); console.log("[ffmpeg] frame", n); }
       else if (/error|invalid/i.test(t)) console.log("[ffmpeg]", t.slice(0, 160));
     });
     return ff;
   };
+  const afterAbort = (signal, ms) => new Promise(r => { const go = () => setTimeout(r, ms); if (signal.aborted) go(); else signal.addEventListener("abort", go, { once: true }); });
+  const withTimeout = (p, ms, msg) => { let t; return Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error(msg)), ms); })]).finally(() => clearTimeout(t)); };
 
-  const stopped = new Promise(r => controller.signal.addEventListener("abort", r, { once: true }));
-  await sleep(CONFIG.preFeedMs);
-  let quickEnds = 0;
-  while (!controller.signal.aborted) {
-    const cycleStart = Date.now();
+  const runCycle = async () => {
+    const ctl = new AbortController();
+    const cyc = { ctl, ff: null, spawnAt: Date.now(), frame: 0, frameAt: Date.now(), reason: "" };
+    const onStop = () => failCycle(cyc, "stopping");
+    controller.signal.addEventListener("abort", onStop, { once: true });
+    state.cycle = cyc;
     state.msid.stream = "";
     state.streamKey = "";
-    const run = new AbortController();
-    const stopRun = () => run.abort();
-    controller.signal.addEventListener("abort", stopRun, { once: true });
-    cycle = run;
-    const ff = spawnFeed();
+    state.viewerIds = new Set();
+    state.maxViewers = 0;
+    state.zeroRecv = 0;
+    cyc.ff = spawnFeed(cyc);
     try {
-      const { command, output } = prepareStream(ff.stdout, {
+      const { command, output } = prepareStream(cyc.ff.stdout, {
         width: CONFIG.width,
         height: CONFIG.height,
         frameRate: CONFIG.fps,
@@ -1084,79 +1397,111 @@ async function main() {
         videoCodec: Utils.normalizeVideoCodec("H264"),
         encoder: Encoders.software({ x264: { preset: "ultrafast" }, x265: { preset: "ultrafast" } }),
         includeAudio: CONFIG.withAudio,
-        // newer ffmpeg tags Opus in NUT as 0x704F, which the bundled demuxer does not know yet
         customFfmpegFlags: CONFIG.withAudio ? ["-tag:a", "Opus"] : [],
-      }, run.signal);
+      }, ctl.signal);
       if (command && command.on) command.on("error", e => console.log("ffmpeg:", e.message || e));
-      state.playing = true;
-      state.playStart = Date.now();
-      // playStream only watches the signal once Discord sent STREAM_CREATE, which may never happen
-      await Promise.race([
-        playStream(output, streamer, { type: "go-live" }, run.signal),
-        new Promise(r => run.signal.addEventListener("abort", r, { once: true })),
-      ]);
+      if (!cyc.reason) {
+        state.playing = true;
+        state.playStart = Date.now();
+        const playing = playStream(output, streamer, { type: "go-live" }, ctl.signal);
+        playing.catch(() => {});
+        await Promise.race([playing, afterAbort(ctl.signal, CONFIG.abortGraceMs)]);
+      }
     } catch (e) {
-      if (!run.signal.aborted) console.log("stream error:", e.message || e);
+      if (!cyc.reason) { cyc.reason = "error"; log("stream", "stream error: " + (e.message || e)); }
     }
-    cycle = null;
-    controller.signal.removeEventListener("abort", stopRun);
     state.playing = false;
-    await endCycle();
-    try { streamer.stopStream(); } catch {}
-    ff.stop();
-    if (controller.signal.aborted || !CONFIG.autoRestart) break;
-    quickEnds = Date.now() - cycleStart < 60000 ? quickEnds + 1 : 0;
-    if (quickEnds >= 5) {
-      log("stream", "the stream ended within a minute 5 times in a row, stopping");
-      log("hint", "check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
-      return shutdown(1);
-    }
+    try { cyc.ff.kill("SIGKILL"); } catch {}
+    controller.signal.removeEventListener("abort", onStop);
+    if (!cyc.reason) cyc.reason = "ended";
+    state.cycle = null;
+    return cyc.reason;
+  };
 
-    const wasDropped = state.voiceDropped;
-    state.voiceDropped = false;
-    if (wasDropped) {
-      // watchdog path: account was removed from voice, need a full rejoin before resuming
-      log("voice", `kicked from voice, waiting ${CONFIG.restartDelayMs / 1000}s before rejoining`);
-      leaveVoice();
-      await sleep(CONFIG.restartDelayMs);
-      if (controller.signal.aborted) break;
-      log("voice", "watchdog: rejoining after drop...");
-      let rejoined = false;
-      for (let attempt = 1; attempt <= CONFIG.joinTries; attempt++) {
-        try {
-          await Promise.race([joinVoice(), stopped]);
-          rejoined = true;
-          log("voice", `watchdog: rejoin succeeded (attempt ${attempt})`);
-          break;
-        } catch (e) {
-          log("voice", `watchdog: rejoin attempt ${attempt} failed: ${e.message || e}`);
-          leaveVoice();
-          if (controller.signal.aborted) break;
-          if (attempt < CONFIG.joinTries) await sleep(10000);
-        }
-      }
-      if (!rejoined) {
-        log("voice", "watchdog: gave up rejoining after all attempts, shutting down");
-        return shutdown(1);
-      }
-    } else {
-      // normal stream-end path: voice connection is still live, just restart the feed
-      console.log(`stream ended, restarting in ${CONFIG.restartDelayMs / 1000}s`);
-      // the old voice connection object stays set even when it is dead, so always rejoin
-      leaveVoice();
-      await sleep(CONFIG.restartDelayMs);
-      if (controller.signal.aborted) break;
-      log("voice", "rejoining...");
+  const waitOnline = async () => {
+    let told = false;
+    while (!controller.signal.aborted) {
+      if (link.isUp() && gatewayReady()) return true;
+      if (link.isUp() && !told) { told = true; log("net", "internet is up, waiting for the discord gateway to reconnect"); }
+      await nap(250);
+    }
+    return false;
+  };
+  const ensureVoice = async firstJoin => {
+    let fails = 0;
+    for (let attempt = 1; !controller.signal.aborted; attempt++) {
+      if (!(await waitOnline())) return false;
+      log("voice", firstJoin && attempt === 1 ? "joining..." : "joining again...");
       try {
-        await Promise.race([joinVoice(), stopped]);
+        await Promise.race([
+          withTimeout(streamer.joinVoice(guild.id, channel.id), CONFIG.joinTimeoutMs, `joinVoice timed out after ${CONFIG.joinTimeoutMs / 1000}s`),
+          link.nextDown().then(() => { throw new Error("network went down during the join"); }),
+        ]);
+        state.inVoice = true;
+        return true;
       } catch (e) {
-        log("voice", `rejoin failed: ${e.message || e}`);
+        log("voice", `join attempt ${attempt} failed: ${e.message || e}`);
         leaveVoice();
+        if (link.isUp()) fails++;
+        if (firstJoin && CONFIG.joinTries > 0 && fails >= CONFIG.joinTries) { log("voice", `giving up after ${CONFIG.joinTries} attempts`); shutdown(1); return false; }
+        await nap(Math.min(CONFIG.rejoinBackoffMaxMs, 3000 * attempt));
       }
     }
+    return false;
+  };
+
+  const startBreak = () => {
+    ledger.countedSec = 0;
+    ledger.breakUntil = Date.now() + CONFIG.capBreakMin * 60000;
+    saveStats(stats);
+    log("ledger", `${CONFIG.maxSessionHours}h counted, leaving voice. back at ${new Date(ledger.breakUntil).toTimeString().slice(0, 8)} (${CONFIG.capBreakMin} min break), next round starts from 0`);
+  };
+  const onBreak = () => Number(ledger.breakUntil) > Date.now();
+  const budgetGate = async () => {
+    if (!onBreak() && budgetSec(ledger) < CONFIG.minRunSec) startBreak();
+    if (!onBreak()) return true;
+    leaveNow();
+    while (onBreak() && !controller.signal.aborted) await nap(Math.min(1000, Number(ledger.breakUntil) - Date.now()));
+    if (controller.signal.aborted) return false;
+    log("ledger", "break over, rejoining");
+    return true;
+  };
+
+  log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
+  await nap(CONFIG.settleMs);
+  let firstJoin = true;
+  while (!controller.signal.aborted) {
+    if (!(await budgetGate())) break;
+    if (!state.inVoice || !streamer.voiceConnection) {
+      if (!(await ensureVoice(firstJoin))) break;
+      if (firstJoin) console.log(`joined ${guild.name} / ${channel.name}, going live${durationMin ? ` for ${durationMin} min` : ""}`);
+      else log("voice", "joined again");
+      firstJoin = false;
+      await nap(CONFIG.preFeedMs);
+      if (controller.signal.aborted) break;
+    }
+    const started = Date.now();
+    const reason = await runCycle();
+    endCycle().catch(() => {});
+    try { streamer.stopStream(); } catch {}
+    const lived = Date.now() - started;
+    state.badStreak = lived < 60000 && !["cap", "net-down", "stopping"].includes(reason) ? state.badStreak + 1 : 0;
+    log("stream", `cycle ended (${reason}) after ${Math.round(lived / 1000)}s · round ${hrs(ledger.countedSec)}/${CONFIG.maxSessionHours}h`);
+    if (controller.signal.aborted || !CONFIG.autoRestart) break;
+    if (reason === "cap") { startBreak(); continue; }
+    if (reason === "net-down") continue;
+    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak >= 3) {
+      leaveNow();
+      if (state.badStreak >= 3) {
+        log("hint", "the stream keeps ending within a minute, check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
+        state.badStreak = 0;
+      }
+    }
+    console.log(`stream ended, restarting in ${Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)) / 1000}s`);
+    await nap(Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)));
   }
 
-  console.log("done");
+  if (!stopping) console.log("done");
   await shutdown();
 }
 
