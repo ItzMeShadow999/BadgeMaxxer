@@ -67,7 +67,7 @@ Linux:
 curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | sh
 ```
 
-This downloads BadgeMaxxer, the Watcher, the streamer and the HypeSquad picker into `~/BadgeMaxxer`, installs the Python packages that are missing into a virtual environment at `~/BadgeMaxxer/.venv` (packages already there are skipped), and starts it. Your `session.json` is never overwritten. On Debian and Ubuntu it first installs missing system packages (`python3-venv`, `curl`, `nodejs`, `npm`, `ffmpeg`) with `sudo apt-get`. The Watcher opens in your desktop's terminal, set `TERMINAL` to use another one.
+This downloads BadgeMaxxer, the Watcher, the streamer and the HypeSquad picker into `~/BadgeMaxxer`, installs the Python packages that are missing into a virtual environment at `~/BadgeMaxxer/.venv` (packages already there are skipped), and starts it. Your `session.json` is never overwritten. On Debian and Ubuntu it first installs missing system packages (`python3-venv`, `curl`, `nodejs`, `npm`, `ffmpeg`) with `sudo apt-get`. The Watcher and the streamer open in a new tab of the terminal BadgeMaxxer runs in (tmux, Konsole, GNOME Terminal, Ptyxis, WezTerm, kitty with remote control), otherwise in a new window of your desktop's terminal. Set `TERMINAL` to always use a new window of that terminal.
 
 ### Verified installs
 

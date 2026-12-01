@@ -692,6 +692,49 @@ class PosixWatcherProcess:
             self.terminal.terminate()
 
 
+def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
+    """Runs argv in a new tab of the terminal BadgeMaxxer runs in. None when that terminal is unknown,
+    $TERMINAL is set or the tab could not be opened."""
+    env = os.environ
+    if not sys.platform.startswith("linux") or env.get("TERMINAL", "").strip():
+        return None
+    if env.get("TMUX"):
+        tab, where = ["tmux", "new-window", "-c", cwd, "-n", title], "tmux window"
+    elif env.get("KONSOLE_VERSION") or env.get("KONSOLE_DBUS_SERVICE"):
+        tab, where = ["konsole", "--new-tab", "--workdir", cwd, "-e"], "Konsole tab"
+    elif env.get("GNOME_TERMINAL_SCREEN") or env.get("GNOME_TERMINAL_SERVICE"):
+        tab, where = ["gnome-terminal", "--tab", f"--working-directory={cwd}", "--"], "GNOME Terminal tab"
+    elif env.get("PTYXIS_VERSION"):
+        tab, where = ["ptyxis", "--tab", f"--working-directory={cwd}", "--"], "Ptyxis tab"
+    elif env.get("WEZTERM_PANE"):
+        tab, where = ["wezterm", "cli", "spawn", "--cwd", cwd, "--"], "WezTerm tab"
+    elif env.get("KITTY_WINDOW_ID"):
+        tab, where = ["kitty", "@", "launch", "--type=tab", f"--cwd={cwd}", f"--tab-title={title}"], "kitty tab"
+    else:
+        return None
+    path = shutil.which(tab[0])
+    if not path:
+        return None
+    try:
+        proc = subprocess.Popen([path, *tab[1:], *argv], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        code = proc.wait(timeout=3)
+    except OSError:
+        return None
+    except subprocess.TimeoutExpired:
+        # Konsole without "Run all Konsole windows in a single process" opens its own window and keeps running
+        return proc, "window"
+    return (proc, where) if code == 0 else None
+
+
+def open_terminal_posix(terminal: list[str], cmd: list[str], cwd: str, title: str) -> tuple[PosixWatcherProcess, str]:
+    argv = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, *cmd]
+    tab = open_tab_posix(argv, cwd, title)
+    if tab:
+        return PosixWatcherProcess(tab[0], cmd), f"a new {tab[1]}"
+    window = subprocess.Popen(terminal + argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return PosixWatcherProcess(window, cmd), "a new window"
+
+
 def copy_to_clipboard_posix(text: str) -> bool:
     commands = []
     if sys.platform == "darwin":
@@ -3929,20 +3972,19 @@ class ApplicationController:
                 C.warn("streamer", f"run it in another terminal: cd \"{STREAMER_DIR}\" && node Streamer.js {' '.join(cmd[2:])}".rstrip())
                 return None
         handed = self._hand_token_to_streamer()
+        where = "a new window"
         try:
             if os.name == "nt":
                 proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
-                launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(STREAMER_DIR)]
-                window = subprocess.Popen(terminal + launcher + cmd, cwd=str(STREAMER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                proc = PosixWatcherProcess(window, cmd)
+                proc, where = open_terminal_posix(terminal, cmd, str(STREAMER_DIR), "streamer")
         except BaseException:
             self._drop_streamer_handoff()
             raise
         if handed:
-            C.ok("streamer", "opened in a new window with this account's token")
+            C.ok("streamer", f"opened in {where} with this account's token")
         else:
-            C.ok("streamer", "opened in a new window, it asks for the account token there once (saved to Streamer/streamertoken2.json)")
+            C.ok("streamer", f"opened in {where}, it asks for the account token there once (saved to Streamer/streamertoken2.json)")
         return proc
 
     def _hand_token_to_streamer(self) -> bool:
@@ -4018,13 +4060,12 @@ class ApplicationController:
         cmd = [sys.executable, str(WATCHER_SCRIPT), target]
         if guild_id and channel_id:
             cmd += ["--guild", guild_id, "--channel", channel_id]
+        where = "a new window"
         if os.name == "nt":
             proc = subprocess.Popen(cmd, cwd=str(WATCHER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
         else:
-            launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(WATCHER_DIR)]
-            window = subprocess.Popen(terminal + launcher + cmd, cwd=str(WATCHER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            proc = PosixWatcherProcess(window, cmd)
-        C.ok("watcher", "opened in a new window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
+            proc, where = open_terminal_posix(terminal, cmd, str(WATCHER_DIR), "watcher")
+        C.ok("watcher", f"opened in {where}, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
         return proc
 
     def start_watcher(self) -> None:
