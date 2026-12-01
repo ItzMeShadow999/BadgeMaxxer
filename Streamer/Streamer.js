@@ -589,7 +589,7 @@ async function readBadge(token, ident) {
   if (!r.ok) throw new Error("HTTP " + r.status);
   const data = await r.json();
   for (const b of (data && data.badges) || []) {
-    if (b && b.name === "Streaming") {
+    if (b && (b.badge_id === 19 || b.name === "Streaming")) {
       const raw = b.progress && b.progress[0] && b.progress[0].current;
       const cur = raw === null || raw === undefined || raw === "" ? NaN : Number(raw);
       if (!Number.isFinite(cur)) throw new Error("Streaming badge has no numeric progress");
@@ -693,6 +693,14 @@ const loadToken = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.tokenFile, "utf8")).token || null; } catch { return null; }
 };
 const saveToken = t => {
+  fs.writeFileSync(CONFIG.tokenFile, "", { mode: 0o600 });
+  // Windows ignores mode, so lock the file to this user before the token goes in, like restrict_file in lib/secret_store.py
+  const { USERNAME: user, USERDOMAIN: domain } = process.env;
+  if (process.platform === "win32" && user) {
+    try {
+      execFileSync("icacls", [CONFIG.tokenFile, "/inheritance:r", "/grant:r", `${domain ? domain + "\\" : ""}${user}:F`], { windowsHide: true, stdio: "ignore", timeout: 15000 });
+    } catch { console.log("could not restrict streamertoken2.json to your Windows user"); }
+  }
   fs.writeFileSync(CONFIG.tokenFile, JSON.stringify({ token: t }, null, 2), { mode: 0o600 });
   try { fs.chmodSync(CONFIG.tokenFile, 0o600); } catch {}
 };
@@ -704,21 +712,24 @@ const loadStats = () => {
 };
 let statBase = null;
 const saveStats = s => {
+  const out = { ...s }, tmp = CONFIG.statsFile + "." + process.pid + ".tmp";
   try {
     if (statBase) {
       let cur = null;
       try { cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8")); } catch {}
       if (cur) {
-        s.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
-        s.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
+        out.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
+        out.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
+        for (const k of Object.keys(out)) if (/^ledger/.test(k) && k !== statBase.key) delete out[k];
+        for (const k of Object.keys(cur)) if (/^ledger/.test(k) && k !== statBase.key && k !== statBase.took) out[k] = cur[k];
       }
-      statBase = { hours: s.totalHours || 0, sessions: s.sessions || 0 };
     }
-    const tmp = CONFIG.statsFile + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
     fs.renameSync(tmp, CONFIG.statsFile);
-  } catch {}
+    if (statBase) { s.totalHours = out.totalHours; s.sessions = out.sessions; statBase = { ...statBase, hours: out.totalHours || 0, sessions: out.sessions || 0 }; }
+  } catch { try { fs.unlinkSync(tmp); } catch {} }
 };
+const running = pid => { try { return pid !== process.pid && process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; } };
 let clipHinted = false;
 function readClipboard() {
   const tries = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"]]]
@@ -752,8 +763,10 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
   readline.createInterface({ input: process.stdin }).once("line", res).once("close", res);
   console.log("  press enter to close this window");
 }));
+const early = e => { console.error(e); waitForEnter().then(() => process.exit(1)); };
 
 async function main() {
+  process.on("uncaughtException", early).on("unhandledRejection", early);
   if (process.argv.includes("--reset")) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
   const ffProblem = checkFfmpeg();
   if (ffProblem) { console.log(ffProblem); await waitForEnter(); process.exit(1); }
@@ -764,8 +777,9 @@ async function main() {
   const sink = new (require("stream").Writable)({ write(c, e, cb) { cb(); } });
   const origWrite = rl._writeToOutput;
   rl._writeToOutput = function (s) { if (!muted) origWrite.call(rl, s); };
-  let rlOpen = true;
-  rl.on("close", () => { rlOpen = false; });
+  let rlOpen = true, asking = false;
+  const inputGone = () => { console.log("\ninput closed, quitting"); process.exit(0); };
+  rl.on("close", () => { rlOpen = false; if (asking) inputGone(); });
   process.stdin.on("keypress", (s, key) => {
     if (!rlOpen) return;
     if (key && key.ctrl && !key.shift && key.name === "v") {
@@ -782,8 +796,9 @@ async function main() {
     else if (key.name !== "return" && key.name !== "enter" && !key.ctrl && !key.meta && s && s.length === 1 && s >= " ") { starN++; process.stdout.write("*"); }
   });
   const ask = (q, hidden = false) => new Promise(res => {
-    rl.question(q, a => { muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
-    muted = hidden; starN = 0; if (hidden) rl.output = sink;
+    if (!rlOpen) return inputGone();
+    rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
+    asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
   });
   const pick = async (label, items, fmt) => {
     items.forEach((it, i) => console.log(`  [${i + 1}] ${fmt(it)}`));
@@ -805,11 +820,21 @@ async function main() {
   const sendGw = payload => { try { client.ws.broadcast(payload); return true; } catch { return false; } };
 
   let handed = takeHandoff();
-  let token = handed || loadToken(), saved = !handed && !!token;
+  let token = handed || loadToken(), saved = !handed && !!token, loginFails = 0;
   for (;;) {
-    while (!token) { token = await ask("token: ", true); saved = false; }
+    while (!token) { token = (await ask("token: ", true)).replace(/^["'`]+|["'`]+$/g, ""); saved = false; }
+    // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
+    let slow, stuck, reached = false;
+    const opened = m => { if (/\[CONNECTED\]/.test(String(m))) reached = true; };
+    client.on("debug", opened);
     try {
-      await client.login(token);
+      slow = setTimeout(() => console.log("still connecting to discord... (ctrl+c quits)"), 15000);
+      const t0 = Date.now();
+      await Promise.race([client.login(token), new Promise((_, rej) => {
+        stuck = setInterval(() => {
+          if (Date.now() - t0 > (reached ? 300000 : 120000)) rej(Object.assign(new Error(reached ? "discord did not finish the login within 5 minutes" : "no connection to discord within 2 minutes"), { code: "LOGIN_TIMEOUT" }));
+        }, 1000);
+      })]);
       if (handed) { handed = null; break; }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
@@ -829,11 +854,16 @@ async function main() {
         handed = null;
         token = null;
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
+      } else if (e.code === "LOGIN_TIMEOUT" || ++loginFails >= 5) {
+        console.log("giving up. check the internet connection, then open discord in a browser and check this account (locked, needs a verification, rate limited)");
+        try { client.destroy(); } catch {}
+        await waitForEnter();
+        process.exit(1);
       } else {
         console.log("not a token problem, keeping saved token, retrying in 5s");
         await sleep(5000);
       }
-    }
+    } finally { clearTimeout(slow); clearInterval(stuck); client.off("debug", opened); }
   }
   console.log(`logged in as ${client.user.username}`);
   const streamer = new Streamer(client);
@@ -900,11 +930,41 @@ async function main() {
   }
 
   const stats = loadStats();
-  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0 };
-  const ledgerKey = quickMode ? "ledgerQuick" : "ledger";
+  const oldKey = quickMode ? "ledgerQuick" : "ledger", ledgerKey = `${oldKey}_${client.user.id}`;
+  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, key: ledgerKey };
+  if (stats[oldKey] && !stats[ledgerKey]) {
+    // the ledger had no account id before, the lock keeps two windows from both taking it over
+    const lock = CONFIG.statsFile + ".lock";
+    try {
+      fs.writeFileSync(lock, "", { flag: "wx" });
+      try {
+        const cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8"));
+        if (cur[oldKey] && !cur[ledgerKey]) {
+          stats[ledgerKey] = cur[oldKey];
+          delete stats[oldKey];
+          statBase.took = oldKey;
+          saveStats(stats);
+          log("ledger", `took over the ledger saved before the update for @${client.user.username}`);
+        }
+      } finally { fs.unlinkSync(lock); }
+    } catch {}
+  }
   const ledger = stats[ledgerKey] = newLedger(stats[ledgerKey]);
   ledger.capHold = false; ledger.holdBadge = null;
   if (!Number.isFinite(ledger.breakUntil)) ledger.breakUntil = 0;
+  const staleMs = 3 * CONFIG.ledgerCheckpointSec * 1000;
+  if (ledger.inflightSec > 0 && Date.now() - (ledger.inflightAt || 0) < staleMs && running(ledger.inflightPid)) {
+    // the pid can belong to another program by now, a window that is still streaming saves a newer checkpoint in this time
+    const seen = ledger.inflightAt;
+    log("ledger", "another streamer window may be streaming this account, checking for up to a minute");
+    await sleep(Math.min(staleMs, seen + staleMs - Date.now()));
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8"))[ledgerKey]; } catch {}
+    if (!cur || !(cur.inflightSec > 0) || cur.inflightAt !== seen) {
+      log("ledger", "another streamer window is streaming this account, its hours are not counted here");
+      ledger.inflightSec = 0;
+    }
+  }
   if (ledger.inflightSec > 0) {
     log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
     ledger.countedSec += ledger.inflightSec;
@@ -948,8 +1008,8 @@ async function main() {
   };
   let gotBadge = false;
   for (let i = 1; i <= 6 && !gotBadge; i++) { gotBadge = await pollBadge(); if (!gotBadge && i < 6) await sleep(5000); }
-  if (!gotBadge && ledger.lastBadge === null) { console.log("cannot read the badge progress, so there is no baseline. check the token and the network, then start again"); await waitForEnter(); process.exit(1); }
-  if (!gotBadge) log("badge", "no fresh reading, going on with the last saved one");
+  if (!gotBadge && ledger.lastBadge === null && !quickMode) { console.log("cannot read the badge progress, so there is no baseline. check the token and the network, or pick one of the fixed modes, they do not need it"); await waitForEnter(); process.exit(1); }
+  if (!gotBadge) log("badge", ledger.lastBadge === null ? "no reading, the fixed modes go on without it" : "no fresh reading, going on with the last saved one");
   log("ledger", `counted this round ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge ${ledger.lastBadge}${ledger.capHold ? " · holding for a badge change" : ""}`);
 
   const isVoice = c => c && (c.type === "GUILD_VOICE" || c.type === "GUILD_STAGE_VOICE");
@@ -1187,6 +1247,7 @@ async function main() {
     shutdown();
   });
   const NET_ERR = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|EPIPE|EADDRNOTAVAIL|socket hang up|WebSocket was closed|network socket disconnected/i;
+  process.off("uncaughtException", early).off("unhandledRejection", early);
   process.on("uncaughtException", e => {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return console.log("[warn] track not open yet, ignoring frame");
@@ -1357,7 +1418,7 @@ async function main() {
     }
     if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
     if (durationSec > 0 && state.activeSec >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} min of streaming done`); controller.abort(); }
-    if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; saveStats(stats); }
+    if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; ledger.inflightPid = process.pid; ledger.inflightAt = Date.now(); saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
