@@ -95,6 +95,7 @@ REST_IDENTITY_URL = "https://discord.com/api/v9/users/@me?with_analytics_token=t
 DISCORD_USERS_API = "https://discord.com/api/v9/users"
 DISCORD_INVITES_API = "https://discord.com/api/v9/invites"
 SUPPORT_INVITE_CODE = "GB5uSAKRq9"
+SUPPORT_GUILD_ID = "1573044682051551262"
 SUPPORT_INVITE_URL = f"https://discord.gg/{SUPPORT_INVITE_CODE}"
 TELEMETRY_INGEST_URL = "https://discord.com/api/v9/science"
 UPSTREAM_METRICS_URL = "https://cordapi.dolfi.es/api/v2/properties/windows"
@@ -1348,7 +1349,6 @@ class AccountSessionState:
     last_channel_id: str = ""
     github_user: str = ""
     github_token: str = ""
-    support_join_for: str = ""
 
     @classmethod
     def restore(cls) -> "AccountSessionState":
@@ -1572,9 +1572,38 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
     return result.get("token", "")
 
 
+def in_support_server(state: AccountSessionState, super_props: str) -> bool | None:
+    """None when Discord's server list could not be read."""
+    query = "limit=200"
+    for _ in range(5):
+        request = urllib.request.Request(
+            f"{DISCORD_USERS_API}/@me/guilds?{query}",
+            headers={
+                "authorization": state.token,
+                "user-agent": USER_AGENT_IDENTIFIER,
+                "x-super-properties": super_props,
+                "x-discord-locale": CLIENT_LOCALE,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as resp:
+                ids = [str(guild["id"]) for guild in json.loads(resp.read().decode("utf-8"))]
+            if SUPPORT_GUILD_ID in ids:
+                return True
+            if len(ids) < 200:
+                return False
+            query = f"limit=200&after={max(ids, key=int)}"
+        except Exception:
+            return None
+    return None
+
+
 def join_support_server(state: AccountSessionState, super_props: str, terminal) -> None:
-    uid = extract_account_snowflake(state.token)
-    if not uid or state.support_join_for == uid:
+    member = in_support_server(state, super_props)
+    if member is None:
+        terminal.log(f"{terminal.COLOR_MUTED}Help server check skipped, your server list did not load.{terminal.COLOR_RESET}")
+        return
+    if member:
         return
     terminal.log(f"Joining the BadgeMaxxer help server ({SUPPORT_INVITE_URL}) ...")
 
@@ -1624,8 +1653,6 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
     if "captcha_key" in body and body.get("captcha_sitekey"):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             terminal.warning("support", f"unsupported captcha type, join manually: {SUPPORT_INVITE_URL}")
-            state.support_join_for = uid
-            state.persist()
             return
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         token = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
@@ -1643,16 +1670,12 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
         terminal.success("support", "Joined the BadgeMaxxer help server")
     elif status in (401, 429):
         terminal.warning("support", f"join skipped (HTTP {status}), will try again next start")
-        return
     elif "captcha_key" in body:
         terminal.warning("support", f"captcha rejected by Discord, join manually: {SUPPORT_INVITE_URL}")
     elif status == 403 or status == 0:
         terminal.warning("support", f"blocked (HTTP {status}) {detail}, check your cookie in the credentials menu, will try again next start. Manual: {SUPPORT_INVITE_URL}")
-        return
     else:
         terminal.warning("support", f"could not join (HTTP {status}) {detail}, join manually: {SUPPORT_INVITE_URL}")
-    state.support_join_for = uid
-    state.persist()
 
 
 @dataclass(frozen=True)
