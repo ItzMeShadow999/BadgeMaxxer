@@ -3,7 +3,7 @@ const path = require("path");
 const crypto = require("crypto");                                const readline = require("readline");
 const { spawn, execFile, execFileSync } = require("child_process");
 const tcp = require("net");
-const { format } = require("util");
+const { format, inspect } = require("util");
 
 const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
 
@@ -92,19 +92,20 @@ const TAG_COLOR = { stream: 80, feed: 80, preview: 80, ffmpeg: 80, science: 141,
   net: 75, gateway: 75, voice: 75, premium: 75, consent: 75 };
 const BAD = /\b(failed|error|could not|cannot|giving up|rejected|not count(ed)?)\b|connection lost/i;
 const GOOD = /^(live:|LIVE \(\d+ viewers?\)|joined|recovered|internet back)/;
-const log = (tag, msg) => {
+const logLine = (tag, msg) => {
   const time = new Date().toTimeString().slice(0, 8);
-  if (!pretty) return console.log(`  ${time} ${tag} · ${msg}`);
+  if (!pretty) return `  ${time} ${tag} · ${msg}`;
   const c = tag === "hint" ? 33 : tag === "error" || (tag === "watchdog" && !/^(cap|stopping)\b/.test(msg)) || BAD.test(msg) ? 31 : GOOD.test(msg) ? 32 : 0;
-  console.log(`  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} · ${paint(c, msg)}`);
+  return `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} · ${paint(c, msg)}`;
 };
+const log = (tag, msg) => console.log(logLine(tag, msg));
 
 const fmtTimer = s => {
   s = Math.max(0, Math.floor(s));
   const p = n => String(n).padStart(2, "0");
   return `${p(Math.floor(s / 3600))}h:${p(Math.floor((s % 3600) / 60))}m:${p(s % 60)}s`;
 };
-const hostOf = ep => String(ep || "").replace(/^wss?:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
+const hostOf = ep => String(ep || "").replace(/^[a-z]+:\/\//, "").replace(/\/.*$/, "").replace(/:\d+$/, "");
 const regionOf = host => {
   const h = String(host || "").split(".")[0];
   const m = h.match(/^((?:c-)?[a-z]+)\d/);
@@ -572,13 +573,12 @@ function hookWs(kind, ws, state) {
 }
 
 function patchVoiceSockets(state) {
-  const feed = (sock, url, text) => {
-    const host = hostOf(url);
-    const kind = host && host === state.streamHost ? "stream"
-      : host && host === state.voiceHost ? "voice"
-      : (state.msid.voice ? "stream" : "voice");
+  const kindOf = host => host && host === state.streamHost ? "stream"
+    : host && host === state.voiceHost ? "voice"
+    : (state.msid.voice ? "stream" : "voice");
+  const feed = (sock, url, msg) => {
     if (!state.hookSaid) { state.hookSaid = true; log("hook", "voice socket messages are being read"); }
-    handleVoiceMessage(kind, sock, JSON.parse(text), state);
+    handleVoiceMessage(kindOf(hostOf(url)), sock, msg, state);
   };
   const patch = WS => {
     if (!WS || !WS.prototype || typeof WS.prototype.emit !== "function" || WS.prototype.__tokerEmit) return false;
@@ -589,7 +589,7 @@ function patchVoiceSockets(state) {
           const url = String(this.url || this._url || "");
           if (/discord\.media/.test(url)) {
             const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
-            if (text && text[0] === "{") feed(this, url, text);
+            if (text && text[0] === "{") feed(this, url, JSON.parse(text));
           }
         } catch {}
       }
@@ -605,16 +605,50 @@ function patchVoiceSockets(state) {
   }
   const NW = globalThis.WebSocket;
   if (typeof NW === "function" && !NW.__tokerWs) {
+    // the error event of node's WebSocket has no reason in it, undici reports why a connection failed only here
+    const failed = new Map(), dc = require("diagnostics_channel");
+    const media = r => { const h = hostOf(r && r.origin); return /discord\.media/.test(h) ? h : ""; };
+    dc.subscribe("undici:request:headers", m => { const h = media(m.request); if (h && m.response.statusCode !== 101) failed.set(h, `HTTP ${m.response.statusCode}`); });
+    dc.subscribe("undici:request:error", m => { const h = media(m.request); if (h) failed.set(h, (m.error && m.error.code) || causeOf(m.error)); });
     class W extends NW {
       constructor(...a) {
         super(...a);
         try {
-          const url = String(a[0]);
-          if (/discord\.media/.test(url)) this.addEventListener("message", ev => {
-            try { if (typeof ev.data === "string" && ev.data[0] === "{") feed(this, url, ev.data); } catch {}
+          const url = String(a[0]), host = hostOf(url), ops = [];
+          if (!/discord\.media/.test(url)) return;
+          let opened = false;
+          failed.delete(host);
+          // "<" received, ">" sent, "b" binary (DAVE), heartbeats left out
+          this.__op = op => { ops.push(op); if (ops.length > 8) ops.shift(); };
+          this.__host = host;
+          const last = () => (ops.length ? ` · last ops ${ops.join(" ")}` : "");
+          this.addEventListener("open", () => { opened = true; });
+          this.addEventListener("message", ev => {
+            try {
+              if (typeof ev.data !== "string") return this.__op("<b" + new Uint8Array(ev.data)[2]);
+              const msg = JSON.parse(ev.data);
+              if (msg.op !== 6) this.__op("<" + msg.op);
+              feed(this, url, msg);
+            } catch {}
           });
+          this.addEventListener("error", ev => {
+            const why = failed.get(host) || (this.__byUs ? "closed here before it was open" : opened ? "the connection dropped" : "could not connect");
+            failed.delete(host);
+            // the library prints this event with console.error, which on its own shows none of this
+            ev[inspect.custom] = () => logLine(kindOf(host), `connection error (${host}: ${why})${last()}`);
+          });
+          this.addEventListener("close", ev => log(kindOf(host), `socket closed: code ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${this.__byUs ? " (closed here)" : last()}`));
         } catch {}
       }
+      send(data) {
+        try {
+          const bin = typeof data !== "string", op = bin ? data[0] : JSON.parse(data).op;
+          if (this.__op && op !== 3) this.__op((bin ? ">b" : ">") + op);
+          if (this.__op && !bin && op === 31) log(kindOf(this.__host), "dave: the library could not use a commit or welcome from the server and asked for a new one");
+        } catch {}
+        return super.send(data);
+      }
+      close(...a) { this.__byUs = true; return super.close(...a); }
     }
     W.__tokerWs = true;
     globalThis.WebSocket = W;
@@ -1547,7 +1581,7 @@ async function main() {
   liveTimer = setInterval(() => {
     if (state.live || !state.playing || controller.signal.aborted) return;
     const sc = streamer.voiceConnection && streamer.voiceConnection.streamConnection;
-    if (!sc) return;
+    if (!sc || sc._closed) return;
     if (state.msid.stream || (state.streamKey && Date.now() - state.playStart > 25000)) markLive().catch(() => {});
   }, 500);
   if (CONFIG.qos) {
@@ -1567,7 +1601,9 @@ async function main() {
     const idle = now - base;
     // the library gives up on the stream connection after a close it cannot resume, and nothing is sent from then on
     const sc = streamer.voiceConnection && streamer.voiceConnection.streamConnection;
-    if (!state.live || (sc && !sc._closed && !(sc.ws && sc.ws.readyState > 1))) state.streamDownSince = 0;
+    // before going live only a connection the library gave up on counts, until then it may still be setting up
+    const down = sc ? sc._closed || (state.live && sc.ws && sc.ws.readyState > 1) : state.live;
+    if (!down) state.streamDownSince = 0;
     else if (!state.streamDownSince) state.streamDownSince = now;
     else if (now - state.streamDownSince > CONFIG.streamLostMs) {
       state.streamDownSince = 0;
@@ -1814,8 +1850,10 @@ async function main() {
     }
     if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3) leaveNow();
     if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
-    console.log(`stream ended, restarting in ${Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)) / 1000}s`);
-    await nap(Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)));
+    // a stream connection that dropped often works again on the next try, waiting longer does not help it
+    const wait = reason === "stream-lost" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
+    console.log(`stream ended, restarting in ${wait / 1000}s`);
+    await nap(wait);
   }
 
   if (!stopping) say("38;5;43", "done");
