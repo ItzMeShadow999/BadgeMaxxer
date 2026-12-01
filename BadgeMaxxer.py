@@ -84,6 +84,7 @@ STREAMER_HANDOFF_TTL = 120.0
 STREAMER_PINS = {"@lng2004/discord.js-selfbot-v13": "3.7.2", "@dank074/discord-video-stream": "7.0.0"}
 STREAMER_PACKAGES = tuple(STREAMER_PINS)
 STREAMER_NODE_MIN = (22, 18)
+STREAMER_GLIBC_MIN = (2, 38)  # @lng2004/ndc-linux-x64-gnu (node-datachannel) is built against glibc 2.38
 HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
 HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
 HYPESQUAD_MENU = "HypeSquad Picker"
@@ -3615,6 +3616,16 @@ class ApplicationController:
         if version and version < STREAMER_NODE_MIN:
             C.err("streamer", f"Node.js {out} is too old, the streamer needs Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer")
             return None
+        if sys.platform.startswith("linux") and platform.machine() == "x86_64":
+            try:
+                libc = (os.confstr("CS_GNU_LIBC_VERSION") or "").split()
+                glibc = tuple(int(x) for x in libc[1].split(".")[:2]) if len(libc) == 2 and libc[0] == "glibc" else ()
+            except (ValueError, OSError, IndexError):
+                glibc = ()
+            if glibc and glibc < STREAMER_GLIBC_MIN:
+                C.err("streamer", f"this system has glibc {glibc[0]}.{glibc[1]}, the streamer's WebRTC module needs glibc "
+                                  f"{STREAMER_GLIBC_MIN[0]}.{STREAMER_GLIBC_MIN[1]} or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer)")
+                return None
         missing = [p for p in STREAMER_PACKAGES if not (STREAMER_DIR / "node_modules" / p / "package.json").is_file()]
         if missing:
             npm = shutil.which("npm")

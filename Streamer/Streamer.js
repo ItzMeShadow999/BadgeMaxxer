@@ -8,7 +8,7 @@ const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
   handoffFile: path.join(__dirname, "streamertoken_handoff.json"),
   statsFile: path.join(__dirname, "streamer_stats.json"),
-  ffmpeg: "ffmpeg",
+  ffmpeg: process.env.FFMPEG_PATH || "ffmpeg",
   videoFile: path.join(__dirname, "assets", "video.mp4"),
   width: 320,
   height: 180,
@@ -21,7 +21,7 @@ const CONFIG = {
   defaultDurationMin: 0,
   settleMs: 30000,
   joinTimeoutMs: 60000,
-  joinTries: 0,
+  joinTries: 5,
   preFeedMs: 5000,
   endWaitMs: 12000,
   statusEverySec: 10,
@@ -66,6 +66,7 @@ const CONFIG = {
   gatewayDownMs: 20000,
   freezeMs: 12000,
   firstFrameMs: 30000,
+  streamLostMs: 5000,
   countFrameFreshMs: 4000,
   requireSciAck: true,
   abortGraceMs: 4000,
@@ -420,6 +421,19 @@ function grabFrame(videoFile) {
   });
 }
 
+function checkFfmpeg() {
+  const list = what => String(execFileSync(CONFIG.ffmpeg, ["-hide_banner", what], { encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+  let encoders, filters;
+  try { encoders = list("-encoders"); filters = list("-filters"); }
+  catch (e) { return `ffmpeg could not be started (${CONFIG.ffmpeg}: ${e.code || e.message}). Install ffmpeg, or point FFMPEG_PATH to it, then start again`; }
+  if (!/ libx264 /.test(encoders)) return "this ffmpeg has no libx264 encoder, the stream needs it. Install a full ffmpeg build (Fedora: ffmpeg from RPM Fusion instead of ffmpeg-free, openSUSE: ffmpeg from Packman), then start again";
+  if (CONFIG.withAudio && !(/ azmq /.test(filters) && / libopus /.test(encoders))) {
+    CONFIG.withAudio = false;
+    log("ffmpeg", "this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound");
+  }
+  return "";
+}
+
 async function previewLoop(token, ident, streamKey, videoFile, alive) {
   const url = "https://discord.com/api/v9/streams/" + encodeURIComponent(streamKey) + "/preview";
   const headers = {
@@ -427,11 +441,16 @@ async function previewLoop(token, ident, streamKey, videoFile, alive) {
     origin: "https://discord.com", referer: "https://discord.com/channels/@me",
   };
   for (let i = 0; i < 8; i++) { if (!alive()) return; await sleep(1000); }
-  let n = 0;
+  let n = 0, misses = 0;
   while (alive()) {
     n++;
     const jpg = await grabFrame(videoFile);
-    if (!jpg || !jpg.length) { log("preview", "frame grab returned nothing (is ffmpeg installed?)"); return; }
+    if (!jpg || !jpg.length) {
+      if (++misses >= 3) { log("preview", "frame grab returned nothing 3 times in a row (is ffmpeg installed?)"); return; }
+      for (let i = 0; i < 30; i++) { if (!alive()) return; await sleep(1000); }
+      continue;
+    }
+    misses = 0;
     const thumb = "data:image/jpeg;base64," + jpg.toString("base64");
     let up, back;
     try {
@@ -709,7 +728,7 @@ function readClipboard() {
       ["powershell.exe", ["-NoProfile", "-Command", "Get-Clipboard"]]];
   for (const [c, args] of tries) {
     try {
-      let out = String(execFileSync(c, args, { encoding: "utf8", timeout: 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+      let out = String(execFileSync(c, args, { encoding: "utf8", timeout: /^powershell/.test(c) ? 10000 : 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
       if (c === "gdbus") {
         const m = /^\('(.*)',\)$/s.exec(out.trim());
         if (!m) continue;
@@ -736,6 +755,8 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
 
 async function main() {
   if (process.argv.includes("--reset")) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
+  const ffProblem = checkFfmpeg();
+  if (ffProblem) { console.log(ffProblem); await waitForEnter(); process.exit(1); }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => { console.log(); process.exit(0); });
@@ -774,6 +795,7 @@ async function main() {
   };
 
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
+  process.env.FFMPEG_PATH = CONFIG.ffmpeg;
   const { Streamer, prepareStream, playStream, Utils, Encoders } = await import("@dank074/discord-video-stream");
 
   const ex = process.argv.indexOf("--expect");
@@ -997,7 +1019,7 @@ async function main() {
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
-    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0,
+    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state);
@@ -1047,7 +1069,7 @@ async function main() {
     if (!science || state.sciActive || !state.live) return;
     state.sciActive = true;
     state.sciEver = true;
-    state.sciSince = Date.now();
+    state.sciSince = performance.now();
     const ctx0 = state.ctx = {
       guildId: guild.id, channelId: channel.id, userId: client.user.id,
       voiceMsid: state.msid.voice || "", streamMsid: state.msid.stream || "",
@@ -1074,7 +1096,7 @@ async function main() {
       setTimeout(async () => {
         if (stopping || !state.sciActive || state.sciSince !== since || !state.ctx) return;
         const roster = Math.max(2, viewers() + 1);
-        const [, i2] = await science.post([buildDaveEvent(state.ctx, roster, Date.now() - since)]);
+        const [, i2] = await science.post([buildDaveEvent(state.ctx, roster, performance.now() - since)]);
         log("science", `secure_frames_transition (roster ${roster}) -> ${i2}`);
       }, rnd(8500, 10500));
     }
@@ -1109,7 +1131,7 @@ async function main() {
     if (!c) { log("science", "no science events were sent for this cycle (nobody else was in the channel)"); return Promise.resolve(); }
     c.maxViewers = state.maxViewers;
     c.zeroRecvSec = Math.round(state.zeroRecv);
-    const ev = buildEndedEvent(c, (Date.now() - since) / 1000);
+    const ev = buildEndedEvent(c, (performance.now() - since) / 1000);
     const queue = () => { if (outbox.length < 5) outbox.push([ev[0], ev[1], Date.now()]); };
     if (!link.isUp()) { queue(); log("science", "network is down, stream ended event queued"); return Promise.resolve(); }
     return science.post([ev]).then(([ok, info]) => {
@@ -1137,7 +1159,7 @@ async function main() {
       log("stream", `total claimed ${(stats.totalHours || 0).toFixed(2)}h over ${stats.sessions} sessions · round counter ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge progression typically syncs within 24-48 hours`);
     } else if (state.everLive && science && !state.sciEver) {
       log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run watch.py first or alongside so the alt is in the channel before you go live");
+      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -1280,6 +1302,14 @@ async function main() {
     const now = Date.now();
     const base = state.live ? Math.max(cyc.frameAt, state.liveSince) : cyc.frameAt;
     const idle = now - base;
+    // the library gives up on the stream connection after a close it cannot resume, and nothing is sent from then on
+    const sc = streamer.voiceConnection && streamer.voiceConnection.streamConnection;
+    if (!state.live || (sc && !sc._closed && !(sc.ws && sc.ws.readyState > 1))) state.streamDownSince = 0;
+    else if (!state.streamDownSince) state.streamDownSince = now;
+    else if (now - state.streamDownSince > CONFIG.streamLostMs) {
+      state.streamDownSince = 0;
+      return failCycle(cyc, "stream-lost", sc && sc._closed ? "the stream connection was closed" : "no stream connection");
+    }
     if (idle > (state.live ? CONFIG.freezeMs : CONFIG.firstFrameMs)) return failCycle(cyc, "frozen", `frame ${cyc.frame}, no new frame for ${Math.round(idle / 1000)}s`);
     if (!streamer.voiceConnection && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", "voice connection is gone");
     if (!gatewayReady()) {
@@ -1300,16 +1330,16 @@ async function main() {
   if (CONFIG.watchdog) { link.start().catch(() => {}); wdTimer = setInterval(watchdog, 1000); }
   badgeTimer = setInterval(() => { if (link.isUp()) pollBadge(); }, CONFIG.badgePollMs);
 
-  let lastTick = Date.now(), lastCk = Date.now();
+  let lastTick = performance.now(), lastCk = lastTick;
   tickTimer = setInterval(() => {
-    const now = Date.now();
-    const dt = (now - lastTick) / 1000;
-    lastTick = now;
+    const now = Date.now(), mono = performance.now();
+    const dt = (mono - lastTick) / 1000;
+    lastTick = mono;
     const gap = dt > 3;
     const cyc = state.cycle;
     if (state.playing && !gap) state.activeSec += dt;
     const counting = !gap && state.live && cyc && !cyc.reason && streamer.voiceConnection && link.isUp() && !link.isSuspect() && gatewayReady()
-      && now - cyc.frameAt < CONFIG.countFrameFreshMs
+      && now - cyc.frameAt < CONFIG.countFrameFreshMs && !state.streamDownSince
       && (!science || !CONFIG.requireSciAck || state.sciOk)
       && (!CONFIG.onlyCountWithViewers || viewers() > 0);
     if (counting) { state.counted += dt; state.runCounted += dt; }
@@ -1317,7 +1347,7 @@ async function main() {
       const w = state.viewerIds.size;
       if (w > state.maxViewers) state.maxViewers = w;
       if (w === 0 && !gap) state.zeroRecv += dt;
-      if (!state.sciOk && !state.sciBusy && now - state.sciSince > 30000) { state.sciActive = false; state.presentSince = 0; log("science", "started events were not accepted, trying again"); }
+      if (!state.sciOk && !state.sciBusy && mono - state.sciSince > 30000) { state.sciActive = false; state.presentSince = 0; log("science", "started events were not accepted, trying again"); }
     }
     if (state.live && science && !state.sciActive && link.isUp()) {
       if (!CONFIG.startSciWithViewer || viewers() > 0) {
@@ -1327,7 +1357,7 @@ async function main() {
     }
     if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
     if (durationSec > 0 && state.activeSec >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} min of streaming done`); controller.abort(); }
-    if (state.counted > 0 && now - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = now; ledger.inflightSec = state.counted; saveStats(stats); }
+    if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
@@ -1358,7 +1388,7 @@ async function main() {
       : spawn("nice", ["-n", "15", CONFIG.ffmpeg, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     cyc.ctl.signal.addEventListener("abort", () => ff.kill("SIGKILL"), { once: true });
     ff.on("error", e => { log("ffmpeg", "spawn error: " + (e.message || e)); failCycle(cyc, "ffmpeg-error"); });
-    ff.on("close", (code, sig) => { if (!cyc.reason) failCycle(cyc, "ffmpeg-exit", `code ${code} ${sig || ""}`.trim()); });
+    ff.on("close", (code, sig) => { if (!cyc.reason) failCycle(cyc, "ffmpeg-exit", code === 127 ? `code 127, ${CONFIG.ffmpeg} could not be started` : `code ${code} ${sig || ""}`.trim()); });
     ff.stdout.on("error", () => {});
     let last = 0, buf = "";
     ff.stderr.on("data", d => {
@@ -1381,6 +1411,7 @@ async function main() {
     const onStop = () => failCycle(cyc, "stopping");
     controller.signal.addEventListener("abort", onStop, { once: true });
     state.cycle = cyc;
+    state.streamDownSince = 0;
     state.msid.stream = "";
     state.streamKey = "";
     state.viewerIds = new Set();
@@ -1399,7 +1430,11 @@ async function main() {
         includeAudio: CONFIG.withAudio,
         customFfmpegFlags: CONFIG.withAudio ? ["-tag:a", "Opus"] : [],
       }, ctl.signal);
-      if (command && command.on) command.on("error", e => console.log("ffmpeg:", e.message || e));
+      if (command && command.on) command.on("error", e => {
+        if (ctl.signal.aborted) return;
+        const bad = [].concat(e.stderr || []).filter(l => /\berror\b|invalid|no such|not found|unknown (encoder|decoder|option)|unrecognized/i.test(l));
+        for (const l of bad.length ? bad.slice(-3) : [String(e.shortMessage || e.message || e).split("\n")[0]]) console.log("[ffmpeg]", l.slice(0, 160));
+      });
       if (!cyc.reason) {
         state.playing = true;
         state.playStart = Date.now();
@@ -1467,6 +1502,7 @@ async function main() {
     return true;
   };
 
+  const FEED_FAILS = ["ffmpeg-exit", "ffmpeg-error", "frozen", "stream-lost", "error", "ended"];
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   await nap(CONFIG.settleMs);
   let firstJoin = true;
@@ -1480,23 +1516,30 @@ async function main() {
       await nap(CONFIG.preFeedMs);
       if (controller.signal.aborted) break;
     }
-    const started = Date.now();
+    const started = performance.now();
     const reason = await runCycle();
     endCycle().catch(() => {});
     try { streamer.stopStream(); } catch {}
-    const lived = Date.now() - started;
+    const lived = performance.now() - started;
     state.badStreak = lived < 60000 && !["cap", "net-down", "stopping"].includes(reason) ? state.badStreak + 1 : 0;
+    const feedFail = lived < 60000 && FEED_FAILS.includes(reason);
+    if (lived >= 60000) state.feedFails = []; else if (feedFail) state.feedFails.push(reason);
     log("stream", `cycle ended (${reason}) after ${Math.round(lived / 1000)}s · round ${hrs(ledger.countedSec)}/${CONFIG.maxSessionHours}h`);
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
     if (reason === "cap") { startBreak(); continue; }
     if (reason === "net-down") continue;
-    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak >= 3) {
-      leaveNow();
-      if (state.badStreak >= 3) {
-        log("hint", "the stream keeps ending within a minute, check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
-        state.badStreak = 0;
-      }
+    const why = [...new Set(state.feedFails)].join(", ");
+    const hint = state.feedFails.every(r => r === "stream-lost")
+      ? "discord keeps closing the stream connection, check the network and try again later"
+      : "check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)";
+    if (feedFail && state.feedFails.length >= 5) {
+      log("stream", `the stream failed within a minute 5 times in a row (${why}), stopping`);
+      log("hint", hint);
+      shutdown(1);
+      break;
     }
+    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3) leaveNow();
+    if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
     console.log(`stream ended, restarting in ${Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)) / 1000}s`);
     await nap(Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)));
   }
