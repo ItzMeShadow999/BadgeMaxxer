@@ -115,7 +115,6 @@ GAME_TIME_LEVELS = (
     (5, "Legend", 50.0),
 )
 VARIETY_DEFAULT_HOURS = 1.0
-STREAM_DEFAULT_HOURS = 1.0
 NETWORK_COOLDOWN_SEC = 0.3
 TOKEN_EXPIRY_THRESHOLD_SEC = 12 * 3600
 TOKEN_SNIPPET = (
@@ -145,6 +144,7 @@ TOKEN_HELP = (
 BACK_TO_MENU = -1.0
 CREDENTIALS_MENU = "Refresh Credentials & Cookie"
 LEVEL_BADGE_IDS = (20, 21, 19, 18)
+STREAMING_BADGE_ID = 19
 ESC_SEQ_TIMEOUT = 0.5
 
 DESKTOP_CLIENT_VERSION = "1.0.9253"
@@ -3329,29 +3329,40 @@ class ApplicationController:
                 self.trigger_quick_game_time(TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
                 return
 
-    def _pick_stream_hours(self, allow_zero: bool = False, fresh_screen: bool = False) -> float | None:
+    def _stream_goal(self) -> tuple[int, str]:
+        """Show the Streaming badge progress, return the minutes to its next tier and that tier (0 at the highest)."""
         T = self.terminal
-        if fresh_screen:
-            T.display_header()
-        done = self._streamer_totals()[0]
-        options = []
-        for tier, name, req in STREAM_TIERS:
-            left = req - done
-            note = "reached" if left <= 0 else f"+{left:,.1f}h"
-            options.append(f"{'●' if left <= 0 else '○'} Tier {tier:2d} · {name:<12s} {req:>5,d}h  {note}")
-        options.append("Custom hours...")
-        options.append("Back to Main menu")
-        T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET} · {done:,.1f}h logged so far")
-        idx = arrow_menu("Stream to which tier?", options)
-        if idx is None or idx == len(STREAM_TIERS) + 1:
-            return BACK_TO_MENU
-        if idx == len(STREAM_TIERS):
-            return self._ask_hours("Stream hours" + (" (0 to skip)" if allow_zero else ""), STREAM_DEFAULT_HOURS, allow_zero)
-        left = STREAM_TIERS[idx][2] - done
-        if left <= 0:
-            T.warning("stream", "Tier already reached by logged hours. Use Custom hours to stream anyway.")
-            return None
-        return left
+        badge, done = {}, math.nan
+        try:
+            badges = self._fetch_badges(self.runtime_context.encoded_properties)
+            badge = next(b for b in badges if isinstance(b, dict) and b.get("badge_id") == STREAMING_BADGE_ID)
+            done = float(badge["progress"][0]["current"])
+        except Exception:
+            pass
+        source = ""
+        if not math.isfinite(done):
+            badge, done = {}, self._streamer_totals()[0]
+            source = " (from the hours counted here)"
+        try:
+            numbers = {name: n for n, name, _ in STREAM_TIERS}
+            tiers = [(numbers.get(str(t["name"]), n), str(t["name"]), float(t["requirements"][0]["threshold"]), t.get("key"))
+                     for n, t in enumerate(badge["tiers"], 1)]
+        except Exception:
+            tiers = []
+        tiers = tiers or [(n, name, float(req), None) for n, name, req in STREAM_TIERS]
+        keyed = {t[3]: t for t in tiers if t[3] is not None}
+        upcoming = keyed.get(badge.get("next_tier"))
+        if upcoming is None or upcoming[2] <= done:
+            upcoming = next((t for t in tiers if t[2] > done), None)
+        reached = tiers[:tiers.index(upcoming)] if upcoming else tiers
+        now = f"Tier {reached[-1][0]} {reached[-1][1]}" if reached else "no tier yet"
+        line = f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET} · {now} · {done:,.1f}h streamed{source}"
+        if upcoming is None:
+            T.log(f"{line} · highest tier reached")
+            return 0, ""
+        minutes = max(1, math.ceil(round((upcoming[2] - done) * 60, 6)))
+        T.log(f"{line} · Tier {upcoming[0]} {upcoming[1]} at {upcoming[2]:,g}h, {minutes:,d} minutes to go")
+        return minutes, f"Tier {upcoming[0]}"
 
     def trigger_streaming(self) -> None:
         if not self._star_gate(quiet=True):
@@ -3362,13 +3373,7 @@ class ApplicationController:
             self._pause()
             return
         self.terminal.display_header()
-        hours = self._pick_stream_hours(fresh_screen=True)
-        if hours == BACK_TO_MENU:
-            return
-        if hours is None:
-            self._pause()
-            return
-        self.run_gateway_live_streamer(hours)
+        self.run_gateway_live_streamer(*self._stream_goal())
 
     def level_up_all(self) -> None:
         T = self.terminal
@@ -3386,11 +3391,13 @@ class ApplicationController:
             self._pause()
             return
         print()
-        stream_hours = self._pick_stream_hours(allow_zero=True)
-        if stream_hours == BACK_TO_MENU:
-            return
-        if stream_hours is None:
-            self._pause()
+        minutes, tier = self._stream_goal()
+        stream = arrow_menu("Stream in this run?", [
+            f"Stream to the next tier ({minutes:,d} min)" if minutes else "Stream until you stop it",
+            "Skip streaming",
+            "Back to Main menu",
+        ])
+        if stream is None or stream == 2:
             return
 
         print()
@@ -3401,14 +3408,14 @@ class ApplicationController:
             self._pause()
             return
         self._run_claim(*variety_params)
-        if stream_hours > 0:
+        if stream == 0:
             T.separator()
             T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Streaming, stopping.")
                 self._pause()
                 return
-            self.run_gateway_live_streamer(stream_hours)
+            self.run_gateway_live_streamer(minutes, tier)
         else:
             self._pause()
 
@@ -3505,19 +3512,8 @@ class ApplicationController:
             return
 
         target_url = f"{DISCORD_USERS_API}/{uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false"
-        request = urllib.request.Request(
-            target_url,
-            headers={
-                "authorization": self.state.token,
-                "user-agent": USER_AGENT_IDENTIFIER,
-                "x-super-properties": encoded_props,
-                "x-discord-locale": CLIENT_LOCALE,
-            },
-        )
         try:
-            with urllib.request.urlopen(request, timeout=15) as resp:
-                profile_payload = json.loads(resp.read().decode("utf-8"))
-
+            profile_payload = self._discord_get(target_url, encoded_props)
             user_obj = profile_payload.get("user", {})
             badges_list = profile_payload.get("badges", [])
             T.separator()
@@ -3540,20 +3536,28 @@ class ApplicationController:
 
         self._pause("continue")
 
-    def _show_badge_progress(self, encoded_props: str) -> None:
-        T = self.terminal
+    def _discord_get(self, url: str, encoded_props: str):
         request = urllib.request.Request(
-            f"{DISCORD_USERS_API}/@me/badges",
+            url,
             headers={
                 "authorization": self.state.token,
                 "user-agent": USER_AGENT_IDENTIFIER,
                 "x-super-properties": encoded_props,
-                "x-discord-locale": CLIENT_LOCALE,
+                # English badge names and labels, whatever language the account uses
+                "x-discord-locale": "en-US",
+                "accept-language": "en-US,en;q=0.9",
             },
         )
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _fetch_badges(self, encoded_props: str) -> list:
+        return self._discord_get(f"{DISCORD_USERS_API}/@me/badges", encoded_props).get("badges") or []
+
+    def _show_badge_progress(self, encoded_props: str) -> None:
+        T = self.terminal
         try:
-            with urllib.request.urlopen(request, timeout=15) as resp:
-                badges = json.loads(resp.read().decode("utf-8")).get("badges") or []
+            badges = self._fetch_badges(encoded_props)
         except urllib.error.HTTPError as exc:
             T.log(f"{T.COLOR_MUTED}Badge progress is not available (HTTP {exc.code}).{T.COLOR_RESET}")
             return
@@ -3579,14 +3583,14 @@ class ApplicationController:
                 line += " · hidden on profile"
             T.log(f"  {T.COLOR_PRIMARY}•{T.COLOR_RESET} {line}")
 
-    def run_gateway_live_streamer(self, hours: float = 0.0) -> None:
+    def run_gateway_live_streamer(self, minutes: int = 0, tier: str = "") -> None:
         C = self.stream_console
         proc = self._open_streamer()
         if proc is not None:
-            if hours > 0:
-                C.info(f"When the streamer asks for the duration, enter {max(1, round(hours * 60))} minutes ({hours:,.1f}h).")
+            if minutes > 0:
+                C.info(f"When the streamer asks for the duration, enter {minutes} minutes for {tier} (blank streams until you stop it).")
             else:
-                C.info("When the streamer asks for the duration, enter 0 to stream until you stop it.")
+                C.info("When the streamer asks for the duration, leave it blank to stream until you stop it.")
             C.info("The stream and its hour totals are handled in the streamer window.")
             C.info("Once it is live, use 'Start Watcher' in the main menu so the alt watches it.")
         self._pause()

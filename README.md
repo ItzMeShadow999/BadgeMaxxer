@@ -142,7 +142,7 @@ For stream time to count:
 | `Watcher/watcher_session.json` | Alt account token for the Watcher (created on first Watcher run) |
 | `Watcher/watcher_support.json` | Remembers that the Watcher's account already joined the help server |
 | `Streamer/streamertoken2.json` | Account token for the streamer, only when you start `Streamer.js` yourself (Streaming in BadgeMaxxer passes its own token) |
-| `Streamer/streamer_stats.json` | Hours and sessions streamed, read by the Streaming menu |
+| `Streamer/streamer_stats.json` | Hours and sessions streamed, shown in the main menu and used by Streaming when Discord's badge progress cannot be read |
 | `data/games.json` | Cached games catalog from `cdn.discordapp.com/detectables/games.json`. Delete it to refresh. |
 
 ## Notes
