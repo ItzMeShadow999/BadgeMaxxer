@@ -58,7 +58,42 @@ resolve_tag() {
     sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$1" | head -n 1
 }
 
+is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] && return 0
+    case "${PREFIX:-}" in *com.termux*) return 0 ;; esac
+    return 1
+}
+
+ensure_termux_packages() {
+    need=""
+    if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
+        need="$need python"
+    elif ! "$(find_python || echo python3)" -c 'import venv, ensurepip' >/dev/null 2>&1; then
+        need="$need python-pip"
+    fi
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+        need="$need curl"
+    fi
+    if [ -n "$need" ]; then
+        if ! command -v pkg >/dev/null 2>&1; then
+            bad "Missing packages:$need. Run: pkg install$need"
+            return 0
+        fi
+        step "Installing Termux packages:$need ..."
+        if ! pkg install -y $need; then
+            bad "pkg could not install:$need. Run it yourself: pkg install$need"
+            return 0
+        fi
+        ok "Termux packages installed:$need"
+    fi
+    step "Plain Termux cannot run the Streamer (no Android build of node-av), use proot-distro Debian for Streaming"
+}
+
 ensure_system_packages() {
+    if is_termux; then
+        ensure_termux_packages
+        return 0
+    fi
     command -v apt-get >/dev/null 2>&1 || return 0
     need=""
     if ! command -v python3 >/dev/null 2>&1; then

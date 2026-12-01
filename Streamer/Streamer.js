@@ -4,6 +4,8 @@ const crypto = require("crypto");                                const readline 
 const { spawn, execFile, execFileSync } = require("child_process");
 const tcp = require("net");
 
+const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
+
 const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
   handoffFile: path.join(__dirname, "streamertoken_handoff.json"),
@@ -58,7 +60,7 @@ const CONFIG = {
     { url: "https://discord.com/api/v9/gateway", expect: '"url"' },
     { url: "https://www.cloudflare.com/cdn-cgi/trace", expect: "ip=" },
   ],
-  netProbeMs: 2000, netProbeDownMs: 1000, netProbeTimeoutMs: 4000,
+  netProbeMs: ON_PHONE ? 8000 : 2000, netProbeDownMs: 1000, netProbeTimeoutMs: 4000,
   netFailsToDown: 3,
   netFailsHardToDown: 2,
   netStallLagMs: 250,
@@ -842,7 +844,18 @@ async function main() {
     asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
   });
   const pick = async (label, items, fmt) => {
-    items.forEach((it, i) => console.log(`  [${i + 1}] ${fmt(it)}`));
+    const cols = process.stdout.columns || 0;
+    items.forEach((it, i) => {
+      const head = `  [${i + 1}] `, text = fmt(it);
+      if (!cols || head.length + text.length < cols) return console.log(head + text);
+      let line = head, used = false;
+      for (const w of text.split(" ")) {
+        if (used && line.length + w.length + 1 > cols - 1) { console.log(line); line = " ".repeat(head.length); used = false; }
+        line += (used ? " " : "") + w;
+        used = true;
+      }
+      console.log(line);
+    });
     for (;;) {
       const n = parseInt(await ask(`${label}: `), 10);
       if (n >= 1 && n <= items.length) return items[n - 1];

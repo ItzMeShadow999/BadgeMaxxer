@@ -356,6 +356,10 @@ def _with_progress(cmd: list[str]):
 
 
 def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> None:
+    if sys.platform == "android" or os.environ.get("TERMUX_VERSION") or "com.termux" in os.environ.get("PREFIX", ""):
+        pkgs = " ".join(dict.fromkeys({"node": "nodejs", "npm": "nodejs"}.get(n, n) for n in need))
+        log("err", f"Termux needs no root: run  pkg install {pkgs}")
+        return
     steps = _linux_plan(need)
     if not steps:
         log("err", "No supported package manager found (apt, dnf/yum, pacman, zypper, apk).")

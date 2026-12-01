@@ -2048,6 +2048,19 @@ def _purge_stale_stubs() -> None:
 
 
 DISCORD_START_TIMEOUT = 120.0
+
+
+def is_native_termux() -> bool:
+    return (sys.platform == "android" or bool(os.environ.get("TERMUX_VERSION"))
+            or "com.termux" in os.environ.get("PREFIX", ""))
+
+
+def is_android() -> bool:
+    """Native Termux, or a proot-distro Linux on an Android phone (Termux's data folder is mounted there)."""
+    return is_native_termux() or os.path.isdir("/data/data/com.termux")
+
+
+ANDROID_NO_GAME_TIME = "Game Time needs the Discord desktop app on this device, the phone app cannot see these stand-in games"
 DISCORD_SETTLE_SECONDS = 8.0
 DISCORD_PROCESS_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
 DISCORD_PGREP_PATTERN = "discord|discordptb|discordcanary|discord-ptb|discord-canary|discord ptb|discord canary"
@@ -2228,6 +2241,9 @@ def launch_discord(use_link: bool = True) -> bool:
 
 def ensure_discord_ready(T: TerminalInterface) -> bool:
     """Make sure the Discord app is open before the stand-in games start. If it is closed, start it and wait."""
+    if is_android():
+        T.failure("discord", ANDROID_NO_GAME_TIME)
+        return False
     if discord_running():
         if not discord_can_see_games(T):
             return False
@@ -3280,6 +3296,10 @@ class ApplicationController:
 
     def game_time_menu(self) -> None:
         T = self.terminal
+        if is_android():
+            T.failure("discord", ANDROID_NO_GAME_TIME)
+            self._pause()
+            return
         if not self._ensure_runtime_readiness():
             self._pause()
             return
@@ -3599,6 +3619,10 @@ class ApplicationController:
 
     def _streamer_preflight(self) -> str | None:
         C = self.stream_console
+        if is_native_termux():
+            C.err("streamer", "the streamer does not run in plain Termux (node-av has no Android build), use proot-distro Debian: "
+                              "pkg install proot-distro && proot-distro install debian && proot-distro login debian")
+            return None
         if not STREAMER_SCRIPT.is_file():
             C.warn("streamer", f"missing: {STREAMER_SCRIPT} (put Streamer.js in the Streamer folder next to BadgeMaxxer.py)")
             return None
