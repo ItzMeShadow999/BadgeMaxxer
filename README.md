@@ -124,6 +124,18 @@ For stream time to count:
 1. A second account or a friend must sit in the voice channel. Streaming alone in an empty channel is not counted.
 2. **Use data to personalize my Discord experience** must be on (User Settings > Data & Privacy).
 
+The streamer picks the voice channel itself (**auto**): it tries the voice channels listed under `autoJoin` in `Streamer.js` in a random order, and the last one, in the BadgeMaxxer server where a Watcher already sits, always last. It takes the first one the account can see, join and go live in, and only in servers the account is already in. It never joins a server for you. If it cannot join a channel 5 times or the stream does not start there 3 times in a row, it moves on to the next one. A channel set with `--channel` is never left.
+
+Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 hours on, 30 min break) and the duration. With `--mode` it asks nothing, a missing or wrong value stops it with a message (Streaming in BadgeMaxxer starts it this way):
+
+| Option | Meaning |
+|---|---|
+| `--mode N` | 1 = stream for a set time, 2 = 1 hour on and 15 min break, 3 = 2 hours on and 15 min break, 4 = 10 hours on and 30 min break, 5 = your own rhythm |
+| `--minutes N` | mode 1: minutes to stream, 0 = until you stop it (the default) |
+| `--break M` | mode 1: break in minutes after 10 counted hours (default 60). Mode 5: break after each round. 15 or more |
+| `--hours H` | mode 5: hours per round, 0.25 to 10 |
+| `--channel ID` | a voice channel id or link instead of auto |
+
 ## Files
 
 | File | Purpose |
@@ -154,7 +166,7 @@ For stream time to count:
 - `Streamer/streamertoken2.json` holds the streamer's token in plaintext (mode 0600 on Linux, locked to your user on Windows). Streaming from BadgeMaxxer normally does not create it: BadgeMaxxer leaves its token in `Streamer/streamertoken_handoff.json`, which `Streamer.js` reads and deletes on start (BadgeMaxxer removes it after two minutes, or when it exits, if the streamer never started). If that hand-off is missing or its token is rejected, the streamer asks for the token and saves it there. Both are git-ignored, never share or commit them.
 - On every start BadgeMaxxer checks your server list and joins the BadgeMaxxer help server if the account is not in it, the Watcher joins it once per account (a captcha may open in the browser). Both fetch current Discord client properties from `cordapi.dolfi.es`.
 - `CERTIFICATE_VERIFY_FAILED` on Windows: open https://github.com once in your browser so Windows downloads the missing root certificate, run the installer again to get `truststore`, or turn off HTTPS scanning in your antivirus.
-- If the stream keeps restarting or the streamer stops with "the stream ended within a minute 5 times in a row", check the `[ffmpeg]` lines and run `ffmpeg -version`: a development build (version `N-...`) is the usual cause, install a release build.
+- If the stream keeps restarting or the streamer stops with "the stream failed within a minute 5 times in a row", check the `[ffmpeg]` lines and run `ffmpeg -version`: a development build (version `N-...`) is the usual cause, install a release build.
 - The Watcher needs all three files in `Watcher/`. `Streamer/Streamer.js` and `Streamer/package.json` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 
 ## Disclaimer
