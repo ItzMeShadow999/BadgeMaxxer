@@ -36,8 +36,8 @@
 
 - **Game Time** (patched by Discord): few titles, long sessions. Defaults to 3 games for 10h each. Discord stopped counting these sessions in November 2026, so progress will most likely not move. The option stays in case that changes.
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each.
-- **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. It streams for the minutes you enter there, or until you stop it.
-- **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Game Time is not part of it, run it from its own menu.
+- **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them, it asks nothing.
+- **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
 - **Inspect Profile**: lists the badges currently on your account.
 - **HypeSquad Picker**: joins or leaves a HypeSquad house (Bravery, Brilliance, Balance) with the same account.
 
@@ -109,7 +109,7 @@ On first run it asks for your account token and a cookie (pasted, or fetched aut
 | Level up all | Game Variety and Streaming in one run, Game Time has its own menu |
 | Game Time (patched by Discord) | Long sessions on a few games, progress will most likely not move |
 | Game Variety | Short sessions across many games |
-| Streaming | Headless Go Live in a voice channel |
+| Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window |
 | HypeSquad Picker | Joins or leaves a HypeSquad house |
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
@@ -135,7 +135,7 @@ Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 h
 | `--break M` | mode 1: break in minutes after 10 counted hours (default 60). Mode 5: break after each round. 15 or more |
 | `--hours H` | mode 5: hours per round, 0.25 to 10 |
 | `--channel ID` | a voice channel id or link instead of auto |
-| `--debug` | also show the technical lines in the window. They always go to `Streamer/streamer_debug.log`, without tokens, for when you ask for help |
+| `--debug` | also show the technical lines in the window (Debug log in the Streaming menu of BadgeMaxxer). They always go to `Streamer/streamer_debug.log`, without tokens, for when you ask for help |
 
 ## Files
 
