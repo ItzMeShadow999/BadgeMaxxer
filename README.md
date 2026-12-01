@@ -37,7 +37,7 @@
 - **Game Time** (patched by Discord): few titles, long sessions. Defaults to 3 games for 10h each. Discord stopped counting these sessions in November 2026, so progress will most likely not move. The option stays in case that changes.
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each.
 - **Streaming**: real Go Live with `Streamer/assets/video.mp4` if you put a video there, otherwise a generated test video, run by `Streamer/Streamer.js` (Node.js) in its own window. It streams for the minutes you enter there, or until you stop it.
-- **Level up all**: asks for all three up front, then runs them in order. Game Time is skipped unless you include it.
+- **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Game Time is not part of it, run it from its own menu.
 - **Inspect Profile**: lists the badges currently on your account.
 - **HypeSquad Picker**: joins or leaves a HypeSquad house (Bravery, Brilliance, Balance) with the same account.
 
@@ -105,7 +105,7 @@ On first run it asks for your account token and a cookie (pasted, or fetched aut
 
 | Menu option | What it does |
 |---|---|
-| Level up all | Game Variety and Streaming in one run, Game Time only if you include it |
+| Level up all | Game Variety and Streaming in one run, Game Time has its own menu |
 | Game Time (patched by Discord) | Long sessions on a few games, progress will most likely not move |
 | Game Variety | Short sessions across many games |
 | Streaming | Headless Go Live in a voice channel |

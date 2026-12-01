@@ -2857,7 +2857,7 @@ class ApplicationController:
 
     def _pick_game_time_level(self, label: str = "What level?") -> float | None:
         T = self.terminal
-        presets = [hours for _, _, hours in GAME_TIME_LEVELS]
+        presets = [hours for _, _, hours in GAME_TIME_LEVELS if hours <= MAX_GAME_HOURS]
         names = {hours: name for _, name, hours in GAME_TIME_LEVELS}
         tiers = {hours: tier for tier, _, hours in GAME_TIME_LEVELS}
 
@@ -2870,7 +2870,7 @@ class ApplicationController:
 
         return self._pick_number(
             label, presets,
-            lambda v: f"Level {tiers[v]} · {names[v]} ({v:g}h)", presets[0], custom,
+            lambda v: f"Level {tiers[v]} · {names[v]} ({v:g}h per game)", presets[0], custom,
         )
 
     def _pick_game_time_plan(self, titles: Sequence[DetectableTitle]):
@@ -2919,6 +2919,7 @@ class ApplicationController:
         hours is either one number used for every game, or {title_id: hours} for a different time per game.
         """
         T = self.terminal
+        T.display_header()
 
         def hours_for(title: DetectableTitle) -> float:
             value = hours.get(title.title_id, TIME_DEFAULT_HOURS) if isinstance(hours, dict) else hours
@@ -2937,7 +2938,6 @@ class ApplicationController:
             seen_exes.add(exe_key)
             plan.append((title, hours_for(title)))
 
-        T.display_header()
         total_hours = sum(h for _, h in plan)
         mode = "same time for each" if not isinstance(hours, dict) else "custom time per game"
         T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET} · {len(plan)} title(s) one by one · {total_hours:,.1f}h total ({mode})")
@@ -3106,13 +3106,7 @@ class ApplicationController:
             return
         T.display_header()
         T.log("Level up all: press enter to accept each default")
-        print()
-        time_params = self._ask_claim_params("Game Time", TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
-        if time_params == BACK_TO_MENU:
-            return
-        if not time_params:
-            self._pause()
-            return
+        T.warning("game time", f"not included here, it runs real games for hours. Use '{GAME_TIME_MENU}' in the main menu.")
         print()
         variety_params = self._ask_claim_params("Game Variety", None, VARIETY_DEFAULT_HOURS)
         if variety_params == BACK_TO_MENU:
@@ -3129,14 +3123,6 @@ class ApplicationController:
             return
 
         print()
-        if time_params:
-            T.separator()
-            T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET}")
-            if not self._star_gate(quiet=True):
-                T.failure("star", "Star/follow check failed before Game Time, stopping.")
-                self._pause()
-                return
-            self._run_claim(*time_params)
         T.separator()
         T.log(f"{T.COLOR_PRIMARY}Game Variety{T.COLOR_RESET}")
         if not self._star_gate(quiet=True):
