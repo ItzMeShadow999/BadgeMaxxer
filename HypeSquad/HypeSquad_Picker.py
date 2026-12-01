@@ -1291,7 +1291,7 @@ def load_session_token() -> tuple[str, str, str]:
     if not os.path.isfile(SESSION_PATH):
         return "", "", f"not found at {SESSION_PATH}"
     try:
-        with open(SESSION_PATH, "r", encoding="utf-8") as fh:
+        with open(SESSION_PATH, "r", encoding="utf-8-sig") as fh:
             field, stored = extract_token(json.load(fh))
     except (OSError, ValueError) as err:
         return "", "", f"could not read it ({err})."

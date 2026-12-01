@@ -510,7 +510,16 @@ TERMINAL_ZOOM_IN_MAX = 30
 
 def _wt_zoom(vk: int) -> bool:
     import ctypes
-    keybd = ctypes.windll.user32.keybd_event
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    ctypes.windll.kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    # keybd_event hits whatever window has focus; the ConPTY window's root owner is our Windows Terminal window
+    if not console or user32.GetAncestor(console, 3) != user32.GetForegroundWindow():
+        return False
+    keybd = user32.keybd_event
     before = shutil.get_terminal_size((120, 30))
     keybd(0x11, 0, 0, 0)
     keybd(vk, 0, 0, 0)
@@ -1344,7 +1353,7 @@ class AccountSessionState:
     def restore(cls) -> "AccountSessionState":
         if STATE_STORAGE_PATH.exists():
             try:
-                raw_data = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8"))
+                raw_data = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8-sig"))
                 if not isinstance(raw_data, dict):
                     raise ValueError("not a JSON object")
             except ValueError as exc:
@@ -1385,7 +1394,7 @@ class AccountSessionState:
         existing = {}
         if STATE_STORAGE_PATH.exists():
             try:
-                existing = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8"))
+                existing = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8-sig"))
             except Exception:
                 pass
         if not isinstance(existing, dict):
@@ -1408,7 +1417,15 @@ class AccountSessionState:
                 os.fsync(fh.fileno())
             if os.name == "nt":
                 secret_store.restrict_file(tmp, force=True)
-            os.replace(tmp, STATE_STORAGE_PATH)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, STATE_STORAGE_PATH)
+                    break
+                except PermissionError:
+                    # Windows refuses the replace while a scanner or sync client still holds session.json open
+                    if os.name != "nt" or attempt == 4:
+                        raise
+                    time.sleep(0.2)
         except BaseException:
             try:
                 os.unlink(tmp)

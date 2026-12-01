@@ -65,6 +65,7 @@ from watcher_common import (
     ORIGIN,
     STABLE_SECONDS,
     STEP_TIMEOUT,
+    STREAM_JOIN_DELAY,
     TEARDOWN_PAUSE,
     VOICE_CLOSE_CODES,
     ask_digits,
@@ -102,10 +103,12 @@ class StreamWatcher:
         self.connected = asyncio.Event()
         self.fatal = False
         self.ready_count = 0
+        self.session_ok = False
         self.locator_started = False
 
         self.target_loc = preset
         self.target_live = bool(preset)
+        self.live_since = 0.0
         self.live_event = asyncio.Event()
         if preset:
             self.live_event.set()
@@ -206,9 +209,11 @@ class StreamWatcher:
         try:
             while not self.fatal:
                 try:
+                    self.session_ok = False
                     outcome = await self.connect_once()
-                    failures = 0
                     offline_since = None
+                    # closes before READY/RESUMED (4008 ...) keep the backoff growing
+                    failures = 0 if self.session_ok else failures + 1
                 except (OSError, websockets.WebSocketException, asyncio.TimeoutError) as exc:
                     failures += 1
                     if offline_since is None:
@@ -319,6 +324,7 @@ class StreamWatcher:
             DBG.write("gateway", f"< {name} (omitted)")
 
         if name == "READY":
+            self.session_ok = True
             first = self.ready_count == 0
             self.me = d["user"]["id"]
             self.session_id = d.get("session_id")
@@ -341,6 +347,7 @@ class StreamWatcher:
                 self.locator_started = True
                 self.spawn(self.locator())
         elif name == "RESUMED":
+            self.session_ok = True
             self.connected.set()
             log("Gateway session resumed.")
         elif name == "READY_SUPPLEMENTAL":
@@ -401,6 +408,8 @@ class StreamWatcher:
             return
         first = self.target_loc is None
         self.target_loc = (guild_id, channel_id)
+        if live and not self.target_live and not first:
+            self.live_since = time.monotonic()
         self.target_live = live
         if first:
             log(f"Target is in voice channel {channel_id} (guild {guild_id}), "
@@ -425,8 +434,8 @@ class StreamWatcher:
         await asyncio.sleep(LOCATE_WAIT_SECONDS)
         if self.target_loc:
             return
-        log("Could not find that user in any voice channel the alt account can see.")
-        print("Enter the guild ID and voice channel ID manually, or press Enter to keep waiting.")
+        log("The target is not in a voice channel the alt account can see (maybe a break between rounds).")
+        print("Press Enter to keep waiting, or enter the guild ID and voice channel ID if it should be there.")
         try:
             guild_id = (await async_input("Guild ID: ")).strip()
             if not guild_id:
@@ -590,6 +599,11 @@ class StreamWatcher:
             log("Voice encryption not confirmed yet, continuing anyway.")
 
         self.stream_key = f"guild:{guild_id}:{channel_id}:{self.target_id}"
+        # a viewer that reaches the stream server within ~2 s of the go live can leave the stream without media
+        wait = STREAM_JOIN_DELAY - (time.monotonic() - self.live_since)
+        if self.live_since and wait > 0:
+            log(f"Giving the stream {wait:.0f}s to start before joining it.")
+            await asyncio.sleep(wait)
         log("Requesting to watch the stream.")
         await self.send(20, {"stream_key": self.stream_key})
         deadline = time.time() + STEP_TIMEOUT
