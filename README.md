@@ -46,7 +46,8 @@
 - Python 3.9 or newer
 - Windows or Linux (the fingerprint option is Windows only)
 - On Linux: `curl` or `wget`, and Python with `venv` (on Debian and Ubuntu: `python3-venv`). `wl-copy`, `xclip` or `xsel` (on KDE Plasma the built-in Klipper also works) are optional, for copying the token snippet and the GitHub login code and for pasting with Ctrl+V in the token prompts. `secret-tool` is recommended so tokens go to the desktop keyring instead of a plaintext file (Debian and Ubuntu: `libsecret-tools`, Arch and Fedora: `libsecret`).
-- `websockets` and `davey` for the Watcher (voice and stream connection with DAVE encryption). The installers and BadgeMaxxer install them for you if missing.
+- `websockets` and `davey` (0.2.0 or newer) for the Watcher (voice and stream connection with DAVE encryption). The installers and BadgeMaxxer install them for you if missing.
+- `pillow` (optional): the HypeSquad picker shows its house icons with it, on 24-bit color terminals, and installs it on its first start. Without it the picker runs without icons.
 - `truststore` (Python 3.10 or newer, optional): certificates are checked through the system like in a browser. The installers add it.
 - For Streaming: Node.js 22.18 or newer with `npm`, and a release build of `ffmpeg` on PATH (development builds with a version like `N-129150` break the stream). BadgeMaxxer offers to install Node.js and ffmpeg if they are missing, and installs the two npm packages from `Streamer/package.json` into `Streamer/` on first use.
 

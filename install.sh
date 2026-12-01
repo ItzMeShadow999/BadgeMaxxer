@@ -6,7 +6,7 @@ REPO="badgemaxxer"
 TAG="${BADGEMAXXER_TAG:-}"
 RELEASES="https://github.com/$OWNER/$REPO/releases"
 DIR="$HOME/BadgeMaxxer"
-FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json HypeSquad/HypeSquad_Picker.py"
+FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json HypeSquad/HypeSquad_Picker.py HypeSquad/icons/balance_spin.gif HypeSquad/icons/bravery_spin.gif HypeSquad/icons/brilliance_spin.gif HypeSquad/icons/Exit.png HypeSquad/icons/Leave.png"
 PACKAGES="websockets davey"
 
 if [ -t 1 ]; then
@@ -194,6 +194,13 @@ install_badgemaxxer() {
             missing="$missing $pkg"
         fi
     done
+    # watcher_voice.py needs davey 0.2.0 (prepare_transition), older installs keep 0.1.x otherwise
+    case "$missing" in
+        *davey*) ;;
+        *) if ! "$DIR/.venv/bin/python" -c 'import davey, sys; sys.exit(not hasattr(davey.DaveSession, "prepare_transition"))' >/dev/null 2>&1; then
+               missing="$missing davey>=0.2.0"
+           fi ;;
+    esac
     if [ -z "$missing" ]; then
         ok "Python packages already installed: $PACKAGES"
     else

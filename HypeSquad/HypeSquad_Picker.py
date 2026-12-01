@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import getpass
+import importlib.util
 import json
 import math
 import os
@@ -196,7 +197,12 @@ def ensure_packages() -> None:
     import importlib
     import importlib.util
 
-    need = [pkg for module, pkg in (("PIL", "pillow"), ("truststore", "truststore")) if not importlib.util.find_spec(module)]
+    wanted = []
+    if os.path.isdir(os.path.join(PICKER_DIR, "icons")):
+        wanted.append(("PIL", "pillow"))
+    if sys.version_info >= (3, 10):
+        wanted.append(("truststore", "truststore"))
+    need = [pkg for module, pkg in wanted if not importlib.util.find_spec(module)]
     if not need:
         return
     loader = Loader("Installing " + ", ".join(need))
@@ -212,14 +218,14 @@ def ensure_packages() -> None:
         loader.sub = ""
     cmd = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check", *need]
     code = run_with_loader(loader, cmd, parse_pip)
-    if code != 0 and any("externally-managed" in ln for ln in loader.tail):
-        loader.pct, loader.indeterminate = 0.0, True
-        code = run_with_loader(loader, cmd + ["--break-system-packages"], parse_pip)
     importlib.invalidate_caches()
     if code == 0:
         loader.pct = 1.0
         loader.stop(True, "Installed " + ", ".join(need))
         time.sleep(1.0)
+    elif any("externally-managed" in ln for ln in loader.tail):
+        loader.stop(False, f"Running without {', '.join(need)}: this Python is system-managed, use the install script (venv)")
+        time.sleep(2.5)
     else:
         loader.stop(False, f"Could not install {', '.join(need)}, the picker still runs without it. Try: pip install {' '.join(need)}")
         time.sleep(1.5)
@@ -364,8 +370,8 @@ def gif_to_ansi(path: str, cols: int, rows: int) -> tuple[list[list[str]], list[
     return frames, delays
 
 
-def load_spins(rows: int) -> tuple[dict[int, tuple[list[list[str]], list[float]]], str]:
-    spins: dict[int, tuple[list[list[str]], list[float]]] = {}
+def load_spins(rows: int, spins: dict | None = None) -> tuple[dict[int, tuple[list[list[str]], list[float]]], str]:
+    spins = {} if spins is None else spins
     err = ""
     for hid, name in ICON_NAMES.items():
         gif_path = os.path.join(ICONS_DIR, name + "_spin.gif")
@@ -373,7 +379,7 @@ def load_spins(rows: int) -> tuple[dict[int, tuple[list[list[str]], list[float]]
             if os.path.isfile(gif_path):
                 spins[hid] = gif_to_ansi(gif_path, ICON_COLS, rows)
         except ImportError:
-            return {}, "found icons but Pillow is missing, run: pip install pillow"
+            return spins, "found icons but Pillow is missing, run: pip install pillow"
         except Exception as e:
             err = f"{name}_spin: {e}"
     return spins, err
@@ -895,6 +901,20 @@ def font_has_quadrants(path: str) -> bool:
     return all(mask(c) != missing for c in "\u2598\u259d\u2596\u2597\u259a\u259e\u259b\u259c\u2599\u259f")
 
 
+def icons_supported() -> bool:
+    env = os.environ
+    if env.get("BADGEMAXXER_ICONS") in ("0", "1"):
+        return env["BADGEMAXXER_ICONS"] == "1"
+    if sys.platform == "win32":
+        return True
+    term = env.get("TERM", "")
+    if env.get("COLORTERM", "").lower() in ("truecolor", "24bit") or any(k in term for k in ("truecolor", "24bit", "direct", "kitty", "alacritty")):
+        return True
+    if env.get("TERM_PROGRAM") in ("iTerm.app", "WezTerm", "vscode", "ghostty", "Hyper") or env.get("WT_SESSION") or env.get("KONSOLE_VERSION"):
+        return True
+    return env.get("VTE_VERSION", "0").isdigit() and int(env.get("VTE_VERSION", "0")) >= 3600
+
+
 def pick_cell_rows() -> int:
     if sys.platform != "win32" or os.environ.get("WT_SESSION") or os.environ.get("TERM_PROGRAM"):
         return 3
@@ -992,6 +1012,7 @@ def arrow_menu(
     side: Callable[[int], Sequence[str]] | None = None,
     anim: float = 0.0,
     side_rows: int = 0,
+    note: Callable[[], str] | None = None,
 ) -> int | None:
     n = len(options)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -1016,7 +1037,7 @@ def arrow_menu(
     def draw_side(art: Sequence[str]) -> list[str]:
         nonlocal prev_cells
         col = 5 + label_w + ICON_GAP
-        if not art or col + ICON_COLS >= shutil.get_terminal_size((120, 30)).columns:
+        if col + ICON_COLS >= shutil.get_terminal_size((120, 30)).columns or (not art and prev_cells is None):
             prev_cells = None
             return []
         blank = [" "] * ICON_COLS
@@ -1073,14 +1094,30 @@ def arrow_menu(
             sys.stdout.flush()
 
     sys.stdout.write("\x1b[?25l")
-    sys.stdout.write(f"  {ACCENT_BOLD}{title}{ANSI_RESET}  {MUTED}{hint}{ANSI_RESET}\n")
+    def head(extra: str = "") -> str:
+        room = shutil.get_terminal_size((120, 30)).columns - 1 - len(title) - len(hint) - 6
+        tail = f"  {ERR_COLOR}▪ {extra[:max(0, room - 2)]}{ANSI_RESET}" if extra and room > 8 else ""
+        return f"  {ACCENT_BOLD}{title}{ANSI_RESET}  {MUTED}{hint}{ANSI_RESET}{tail}"
+
+    sys.stdout.write(head() + "\n")
     paint(True)
     stop = threading.Event()
     spinner = None
     if side and anim > 0:
         def spin() -> None:
             shown = None
+            noted = False
             while not stop.wait(anim / 3):
+                if note and not noted:
+                    msg = note()
+                    if msg:
+                        noted = True
+                        try:
+                            with lock:
+                                sys.stdout.write(f"\x1b7\x1b[{box + 1}A\r\x1b[2K{head(msg)}\x1b8")
+                                sys.stdout.flush()
+                        except Exception:
+                            return
                 art = side(sel)
                 if art is shown:
                     continue
@@ -1376,25 +1413,30 @@ def main() -> None:
     colors = [HOUSE_RGB[1], HOUSE_RGB[2], HOUSE_RGB[3], LEAVE_TEXT, EXIT_TEXT]
     last = ""
     start = 0
-    icons, icon_err = load_icons(ICON_ROWS)
-    spins, spin_err = load_spins(ICON_ROWS)
-    if icon_err or spin_err:
-        last = f"  {ERR_COLOR}▪ icons: {icon_err or spin_err}{ANSI_RESET}"
+    icons: dict = {}
+    spins: dict = {}
+    load_errs: list[str] = []
+    if not icons_supported():
+        last = f"  {MUTED}▪ icons off: no 24-bit color detected (BADGEMAXXER_ICONS=1 forces them){ANSI_RESET}"
+    show_side = icons_supported() and os.path.isdir(ICONS_DIR) and importlib.util.find_spec("PIL") is not None
 
-    leave_art = load_leave_icon()
-    if leave_art:
-        icons[LEAVE_ID] = leave_art
-    exit_art = load_exit_icon()
-    if exit_art:
-        icons[EXIT_ID] = exit_art
-    show_side = bool(icons or spins)
+    def load_art() -> None:
+        ic, err = load_icons(ICON_ROWS)
+        icons.update(ic)
+        _sp, err2 = load_spins(ICON_ROWS, spins)
+        load_errs.extend(e for e in (err, err2) if e)
+        for hid, fn in ((LEAVE_ID, load_leave_icon), (EXIT_ID, load_exit_icon)):
+            art = fn()
+            if art:
+                icons[hid] = art
+
+    if show_side:
+        threading.Thread(target=load_art, daemon=True).start()
 
     animator = IconAnimator(icons, spins, start_morph_assets(spins) if show_side else {})
     side = animator.side
 
-    anim = min(min(d) for _f, d in spins.values()) if spins else 0.0
-    if show_side:
-        anim = min(anim, 0.05) if anim else 0.05
+    anim = 0.05 if show_side else 0.0
     while True:
         BANNER.draw()
         if last:
@@ -1404,6 +1446,7 @@ def main() -> None:
             "HypeSquad", options, start=start, colors=colors,
             side=side if show_side else None,
             anim=anim, side_rows=ICON_ROWS,
+            note=lambda: f"icons: {load_errs[0]}" if load_errs else "",
         )
         if choice is None or choice == 4:
             return

@@ -3,7 +3,7 @@ $Repo   = "badgemaxxer"
 $Tag    = $env:BADGEMAXXER_TAG
 $Releases = "https://github.com/$Owner/$Repo/releases"
 $Dir    = Join-Path $env:USERPROFILE "BadgeMaxxer"
-$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "HypeSquad/HypeSquad_Picker.py")
+$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "HypeSquad/HypeSquad_Picker.py", "HypeSquad/icons/balance_spin.gif", "HypeSquad/icons/bravery_spin.gif", "HypeSquad/icons/brilliance_spin.gif", "HypeSquad/icons/Exit.png", "HypeSquad/icons/Leave.png")
 $Packages = @("websockets", "davey")
 
 function Write-Step($text) { Write-Host "  $text" -ForegroundColor Yellow }
@@ -106,6 +106,11 @@ function Install-BadgeMaxxer {
     foreach ($pkg in $Packages) {
         & $py.Exe @($py.Pre) -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$pkg') is None)" 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { $Missing += $pkg }
+    }
+    # watcher_voice.py needs davey 0.2.0 (prepare_transition), older installs keep 0.1.x otherwise
+    if ($Missing -notcontains "davey") {
+        & $py.Exe @($py.Pre) -c "import davey, sys; sys.exit(not hasattr(davey.DaveSession, 'prepare_transition'))" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { $Missing += "davey>=0.2.0" }
     }
     if ($Missing.Count -eq 0) {
         Write-Ok "Python packages already installed: $($Packages -join ', ')"
