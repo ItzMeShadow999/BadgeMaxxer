@@ -1656,9 +1656,21 @@ class DetectableTitle:
     binary_name: str
 
 
+WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def is_safe_binary_name(name: object) -> bool:
+    """True for a relative 'folder/game.exe' name that cannot point outside the stub folder on any OS."""
+    if not isinstance(name, str) or not name:
+        return False
+    return all(part and part not in (".", "..") and part == part.rstrip(". ")
+               and part.split(".")[0].upper() not in WINDOWS_DEVICE_NAMES
+               and not any(c in '<>:"\\|?*' or ord(c) < 32 for c in part) for part in name.split("/"))
+
+
 def identify_windows_binary(game_record: dict) -> str:
     for target in game_record.get("executables", []):
-        if target.get("os") == "win32" and target.get("name"):
+        if target.get("os") == "win32" and is_safe_binary_name(target.get("name")):
             return target["name"]
     return "game.exe"
 
@@ -1729,7 +1741,7 @@ def parse_catalog_entries(raw_json: str) -> list[DetectableTitle]:
         record_id = str(item.get("id", ""))
         if not record_id.isdigit() or record_id in registered_ids:
             continue
-        if not any(entry.get("os") == "win32" and entry.get("name") for entry in item.get("executables", [])):
+        if not any(entry.get("os") == "win32" and is_safe_binary_name(entry.get("name")) for entry in item.get("executables", [])):
             continue
         registered_ids.add(record_id)
         catalog.append(DetectableTitle(record_id, item.get("name", "Unknown Game"), identify_windows_binary(item)))
@@ -1893,6 +1905,8 @@ class FakeGame:
         self.stub = ""
 
     def start(self) -> None:
+        if not is_safe_binary_name(self.exe):
+            raise RuntimeError(f"unsafe executable name {self.exe!r}")
         errors: list[str] = []
         for stub, args, pipe in _stub_candidates(self.show_window):
             self.root = Path(tempfile.mkdtemp(prefix="bm_", dir=_stub_work_base()))
