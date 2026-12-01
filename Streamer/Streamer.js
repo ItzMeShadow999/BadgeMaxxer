@@ -4,15 +4,18 @@ const crypto = require("crypto");                                const readline 
 const { spawn, execFile, execFileSync } = require("child_process");
 const tcp = require("net");
 
+const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
+
 const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
   handoffFile: path.join(__dirname, "streamertoken_handoff.json"),
   statsFile: path.join(__dirname, "streamer_stats.json"),
-  ffmpeg: "ffmpeg",
+  ffmpeg: process.env.FFMPEG_PATH || "ffmpeg",
   videoFile: path.join(__dirname, "assets", "video.mp4"),
   width: 320,
   height: 180,
   fps: 10,
+  stampOnly: true,
   bitrateKbps: 120,
   maxBitrateKbps: 160,
   withAudio: true,
@@ -21,7 +24,7 @@ const CONFIG = {
   defaultDurationMin: 0,
   settleMs: 30000,
   joinTimeoutMs: 60000,
-  joinTries: 0,
+  joinTries: 5,
   preFeedMs: 5000,
   endWaitMs: 12000,
   statusEverySec: 10,
@@ -57,7 +60,7 @@ const CONFIG = {
     { url: "https://discord.com/api/v9/gateway", expect: '"url"' },
     { url: "https://www.cloudflare.com/cdn-cgi/trace", expect: "ip=" },
   ],
-  netProbeMs: 2000, netProbeDownMs: 1000, netProbeTimeoutMs: 4000,
+  netProbeMs: ON_PHONE ? 8000 : 2000, netProbeDownMs: 1000, netProbeTimeoutMs: 4000,
   netFailsToDown: 3,
   netFailsHardToDown: 2,
   netStallLagMs: 250,
@@ -66,6 +69,7 @@ const CONFIG = {
   gatewayDownMs: 20000,
   freezeMs: 12000,
   firstFrameMs: 30000,
+  streamLostMs: 5000,
   countFrameFreshMs: 4000,
   requireSciAck: true,
   abortGraceMs: 4000,
@@ -410,14 +414,67 @@ const buildEndedEvent = (c, seconds) => {
   }];
 };
 
+let promoStamp = "", ffmpegFilters = "";
+
+function buildPromoStamp(alone) {
+  const W = CONFIG.width, H = CONFIG.height;
+  const font = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    (process.env.WINDIR || "C:/Windows") + "/Fonts/arialbd.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+  ].find(f => fs.existsSync(f));
+  if (!font) { log("feed", "promo stamp skipped: no bold font found (Debian/Ubuntu: apt install fonts-dejavu-core)"); return ""; }
+  if (!/ drawtext /.test(ffmpegFilters)) { log("feed", "promo stamp skipped: this ffmpeg has no drawtext filter"); return ""; }
+  const fp = font.replace(/\\/g, "/").replace(/:/g, "\\:");
+  const fit = (txt, frac) => Math.max(8, Math.min(Math.round(H * frac), Math.floor((W * 0.84) / (txt.length * 0.64))));
+  const line = (txt, frac, yFrac, color, extra = "") =>
+    "drawtext=fontfile='" + fp + "':text='" + txt + "':fontsize=" + fit(txt, frac) + ":fontcolor=" + color +
+    ":x=(w-text_w)/2:y=" + Math.round(H * yFrac) + extra;
+  const box = "x=iw*0.06:y=ih*0.12:w=iw*0.88:h=ih*0.76";
+  const plus = "drawtext=fontfile='" + fp + "':text='+':fontsize=" + Math.round(H * 0.32) + ":fontcolor=0xF5C542:x='(w-text_w)*(1-abs(mod(t/7,2)-1))':y='(h-text_h)*(1-abs(mod(t/7,2)-1))'";
+  return [
+    ...(alone ? [plus] : []),
+    "drawbox=" + box + ":color=black@0.62:t=fill",
+    "drawbox=" + box + ":color=0xF5C542@0.95:t=2",
+    line("BADGEMAXXER", 0.13, 0.19, "white", ":alpha='0.82+0.18*sin(2*PI*t)'"),
+    line("Free Discord badge leveling", 0.07, 0.40, "0xC8C8D8"),
+    line("Level your badges while you sleep", 0.075, 0.50, "0xF5C542"),
+    line("github.com/ItzMeShadow999/badgemaxxer", 0.065, 0.63, "white"),
+    line("discord.gg/GTTXmTkDrs", 0.09, 0.72, "0x8EA1FF"),
+  ].join(",");
+}
+
+const stampSource = () => `color=c=0x16161d:s=${CONFIG.width}x${CONFIG.height}:r=${CONFIG.fps}`;
+
 function grabFrame(videoFile) {
-  const input = videoFile
-    ? ["-ss", "1", "-i", videoFile]
+  const stampOnly = !videoFile && CONFIG.stampOnly && promoStamp;
+  const input = stampOnly ? ["-f", "lavfi", "-i", stampSource()]
+    : videoFile ? ["-ss", "1", "-i", videoFile]
     : ["-f", "lavfi", "-i", `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=1`];
-  const args = ["-hide_banner", "-loglevel", "error", ...input, "-frames:v", "1", "-vf", "scale=320:-2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"];
+  const vf = stampOnly ? `setpts=PTS+${(Math.random() * 14).toFixed(2)}/TB,${promoStamp},scale=320:-2`
+    : promoStamp ? `scale=${CONFIG.width}:${CONFIG.height},${promoStamp},scale=320:-2` : "scale=320:-2";
+  const args = ["-hide_banner", "-loglevel", "error", ...input, "-frames:v", "1", "-vf", vf, "-f", "image2", "-c:v", "mjpeg", "pipe:1"];
   return new Promise(res => {
     execFile(CONFIG.ffmpeg, args, { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, timeout: 30000 }, (err, stdout) => res(err ? null : stdout));
   });
+}
+
+function checkFfmpeg() {
+  const list = what => String(execFileSync(CONFIG.ffmpeg, ["-hide_banner", what], { encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+  let encoders, filters;
+  try { encoders = list("-encoders"); filters = ffmpegFilters = list("-filters"); }
+  catch (e) { return `ffmpeg could not be started (${CONFIG.ffmpeg}: ${e.code || e.message}). Install ffmpeg, or point FFMPEG_PATH to it, then start again`; }
+  if (!/ libx264 /.test(encoders)) return "this ffmpeg has no libx264 encoder, the stream needs it. Install a full ffmpeg build (Fedora: ffmpeg from RPM Fusion instead of ffmpeg-free, openSUSE: ffmpeg from Packman), then start again";
+  if (CONFIG.withAudio && !(/ azmq /.test(filters) && / libopus /.test(encoders))) {
+    CONFIG.withAudio = false;
+    log("ffmpeg", "this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound");
+  }
+  return "";
 }
 
 async function previewLoop(token, ident, streamKey, videoFile, alive) {
@@ -427,11 +484,16 @@ async function previewLoop(token, ident, streamKey, videoFile, alive) {
     origin: "https://discord.com", referer: "https://discord.com/channels/@me",
   };
   for (let i = 0; i < 8; i++) { if (!alive()) return; await sleep(1000); }
-  let n = 0;
+  let n = 0, misses = 0;
   while (alive()) {
     n++;
     const jpg = await grabFrame(videoFile);
-    if (!jpg || !jpg.length) { log("preview", "frame grab returned nothing (is ffmpeg installed?)"); return; }
+    if (!jpg || !jpg.length) {
+      if (++misses >= 3) { log("preview", "frame grab returned nothing 3 times in a row (is ffmpeg installed?)"); return; }
+      for (let i = 0; i < 30; i++) { if (!alive()) return; await sleep(1000); }
+      continue;
+    }
+    misses = 0;
     const thumb = "data:image/jpeg;base64," + jpg.toString("base64");
     let up, back;
     try {
@@ -570,7 +632,7 @@ async function readBadge(token, ident) {
   if (!r.ok) throw new Error("HTTP " + r.status);
   const data = await r.json();
   for (const b of (data && data.badges) || []) {
-    if (b && b.name === "Streaming") {
+    if (b && (b.badge_id === 19 || b.name === "Streaming")) {
       const raw = b.progress && b.progress[0] && b.progress[0].current;
       const cur = raw === null || raw === undefined || raw === "" ? NaN : Number(raw);
       if (!Number.isFinite(cur)) throw new Error("Streaming badge has no numeric progress");
@@ -674,6 +736,14 @@ const loadToken = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.tokenFile, "utf8")).token || null; } catch { return null; }
 };
 const saveToken = t => {
+  fs.writeFileSync(CONFIG.tokenFile, "", { mode: 0o600 });
+  // Windows ignores mode, so lock the file to this user before the token goes in, like restrict_file in lib/secret_store.py
+  const { USERNAME: user, USERDOMAIN: domain } = process.env;
+  if (process.platform === "win32" && user) {
+    try {
+      execFileSync("icacls", [CONFIG.tokenFile, "/inheritance:r", "/grant:r", `${domain ? domain + "\\" : ""}${user}:F`], { windowsHide: true, stdio: "ignore", timeout: 15000 });
+    } catch { console.log("could not restrict streamertoken2.json to your Windows user"); }
+  }
   fs.writeFileSync(CONFIG.tokenFile, JSON.stringify({ token: t }, null, 2), { mode: 0o600 });
   try { fs.chmodSync(CONFIG.tokenFile, 0o600); } catch {}
 };
@@ -685,21 +755,24 @@ const loadStats = () => {
 };
 let statBase = null;
 const saveStats = s => {
+  const out = { ...s }, tmp = CONFIG.statsFile + "." + process.pid + ".tmp";
   try {
     if (statBase) {
       let cur = null;
       try { cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8")); } catch {}
       if (cur) {
-        s.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
-        s.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
+        out.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
+        out.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
+        for (const k of Object.keys(out)) if (/^ledger/.test(k) && k !== statBase.key) delete out[k];
+        for (const k of Object.keys(cur)) if (/^ledger/.test(k) && k !== statBase.key && k !== statBase.took) out[k] = cur[k];
       }
-      statBase = { hours: s.totalHours || 0, sessions: s.sessions || 0 };
     }
-    const tmp = CONFIG.statsFile + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(s, null, 2));
+    fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
     fs.renameSync(tmp, CONFIG.statsFile);
-  } catch {}
+    if (statBase) { s.totalHours = out.totalHours; s.sessions = out.sessions; statBase = { ...statBase, hours: out.totalHours || 0, sessions: out.sessions || 0 }; }
+  } catch { try { fs.unlinkSync(tmp); } catch {} }
 };
+const running = pid => { try { return pid !== process.pid && process.kill(pid, 0); } catch (e) { return e.code === "EPERM"; } };
 let clipHinted = false;
 function readClipboard() {
   const tries = process.platform === "win32" ? [["powershell", ["-NoProfile", "-Command", "Get-Clipboard"]]]
@@ -709,7 +782,7 @@ function readClipboard() {
       ["powershell.exe", ["-NoProfile", "-Command", "Get-Clipboard"]]];
   for (const [c, args] of tries) {
     try {
-      let out = String(execFileSync(c, args, { encoding: "utf8", timeout: 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
+      let out = String(execFileSync(c, args, { encoding: "utf8", timeout: /^powershell/.test(c) ? 10000 : 2500, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
       if (c === "gdbus") {
         const m = /^\('(.*)',\)$/s.exec(out.trim());
         if (!m) continue;
@@ -733,9 +806,13 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
   readline.createInterface({ input: process.stdin }).once("line", res).once("close", res);
   console.log("  press enter to close this window");
 }));
+const early = e => { console.error(e); waitForEnter().then(() => process.exit(1)); };
 
 async function main() {
+  process.on("uncaughtException", early).on("unhandledRejection", early);
   if (process.argv.includes("--reset")) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
+  const ffProblem = checkFfmpeg();
+  if (ffProblem) { console.log(ffProblem); await waitForEnter(); process.exit(1); }
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   rl.on("SIGINT", () => { console.log(); process.exit(0); });
@@ -743,8 +820,9 @@ async function main() {
   const sink = new (require("stream").Writable)({ write(c, e, cb) { cb(); } });
   const origWrite = rl._writeToOutput;
   rl._writeToOutput = function (s) { if (!muted) origWrite.call(rl, s); };
-  let rlOpen = true;
-  rl.on("close", () => { rlOpen = false; });
+  let rlOpen = true, asking = false;
+  const inputGone = () => { console.log("\ninput closed, quitting"); process.exit(0); };
+  rl.on("close", () => { rlOpen = false; if (asking) inputGone(); });
   process.stdin.on("keypress", (s, key) => {
     if (!rlOpen) return;
     if (key && key.ctrl && !key.shift && key.name === "v") {
@@ -761,11 +839,23 @@ async function main() {
     else if (key.name !== "return" && key.name !== "enter" && !key.ctrl && !key.meta && s && s.length === 1 && s >= " ") { starN++; process.stdout.write("*"); }
   });
   const ask = (q, hidden = false) => new Promise(res => {
-    rl.question(q, a => { muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
-    muted = hidden; starN = 0; if (hidden) rl.output = sink;
+    if (!rlOpen) return inputGone();
+    rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
+    asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
   });
   const pick = async (label, items, fmt) => {
-    items.forEach((it, i) => console.log(`  [${i + 1}] ${fmt(it)}`));
+    const cols = process.stdout.columns || 0;
+    items.forEach((it, i) => {
+      const head = `  [${i + 1}] `, text = fmt(it);
+      if (!cols || head.length + text.length < cols) return console.log(head + text);
+      let line = head, used = false;
+      for (const w of text.split(" ")) {
+        if (used && line.length + w.length + 1 > cols - 1) { console.log(line); line = " ".repeat(head.length); used = false; }
+        line += (used ? " " : "") + w;
+        used = true;
+      }
+      console.log(line);
+    });
     for (;;) {
       const n = parseInt(await ask(`${label}: `), 10);
       if (n >= 1 && n <= items.length) return items[n - 1];
@@ -774,6 +864,7 @@ async function main() {
   };
 
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
+  process.env.FFMPEG_PATH = CONFIG.ffmpeg;
   const { Streamer, prepareStream, playStream, Utils, Encoders } = await import("@dank074/discord-video-stream");
 
   const ex = process.argv.indexOf("--expect");
@@ -783,11 +874,21 @@ async function main() {
   const sendGw = payload => { try { client.ws.broadcast(payload); return true; } catch { return false; } };
 
   let handed = takeHandoff();
-  let token = handed || loadToken(), saved = !handed && !!token;
+  let token = handed || loadToken(), saved = !handed && !!token, loginFails = 0;
   for (;;) {
-    while (!token) { token = await ask("token: ", true); saved = false; }
+    while (!token) { token = (await ask("token: ", true)).replace(/^["'`]+|["'`]+$/g, ""); saved = false; }
+    // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
+    let slow, stuck, reached = false;
+    const opened = m => { if (/\[CONNECTED\]/.test(String(m))) reached = true; };
+    client.on("debug", opened);
     try {
-      await client.login(token);
+      slow = setTimeout(() => console.log("still connecting to discord... (ctrl+c quits)"), 15000);
+      const t0 = Date.now();
+      await Promise.race([client.login(token), new Promise((_, rej) => {
+        stuck = setInterval(() => {
+          if (Date.now() - t0 > (reached ? 300000 : 120000)) rej(Object.assign(new Error(reached ? "discord did not finish the login within 5 minutes" : "no connection to discord within 2 minutes"), { code: "LOGIN_TIMEOUT" }));
+        }, 1000);
+      })]);
       if (handed) { handed = null; break; }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
@@ -807,11 +908,16 @@ async function main() {
         handed = null;
         token = null;
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
+      } else if (e.code === "LOGIN_TIMEOUT" || ++loginFails >= 5) {
+        console.log("giving up. check the internet connection, then open discord in a browser and check this account (locked, needs a verification, rate limited)");
+        try { client.destroy(); } catch {}
+        await waitForEnter();
+        process.exit(1);
       } else {
         console.log("not a token problem, keeping saved token, retrying in 5s");
         await sleep(5000);
       }
-    }
+    } finally { clearTimeout(slow); clearInterval(stuck); client.off("debug", opened); }
   }
   console.log(`logged in as ${client.user.username}`);
   const streamer = new Streamer(client);
@@ -878,11 +984,41 @@ async function main() {
   }
 
   const stats = loadStats();
-  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0 };
-  const ledgerKey = quickMode ? "ledgerQuick" : "ledger";
+  const oldKey = quickMode ? "ledgerQuick" : "ledger", ledgerKey = `${oldKey}_${client.user.id}`;
+  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, key: ledgerKey };
+  if (stats[oldKey] && !stats[ledgerKey]) {
+    // the ledger had no account id before, the lock keeps two windows from both taking it over
+    const lock = CONFIG.statsFile + ".lock";
+    try {
+      fs.writeFileSync(lock, "", { flag: "wx" });
+      try {
+        const cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8"));
+        if (cur[oldKey] && !cur[ledgerKey]) {
+          stats[ledgerKey] = cur[oldKey];
+          delete stats[oldKey];
+          statBase.took = oldKey;
+          saveStats(stats);
+          log("ledger", `took over the ledger saved before the update for @${client.user.username}`);
+        }
+      } finally { fs.unlinkSync(lock); }
+    } catch {}
+  }
   const ledger = stats[ledgerKey] = newLedger(stats[ledgerKey]);
   ledger.capHold = false; ledger.holdBadge = null;
   if (!Number.isFinite(ledger.breakUntil)) ledger.breakUntil = 0;
+  const staleMs = 3 * CONFIG.ledgerCheckpointSec * 1000;
+  if (ledger.inflightSec > 0 && Date.now() - (ledger.inflightAt || 0) < staleMs && running(ledger.inflightPid)) {
+    // the pid can belong to another program by now, a window that is still streaming saves a newer checkpoint in this time
+    const seen = ledger.inflightAt;
+    log("ledger", "another streamer window may be streaming this account, checking for up to a minute");
+    await sleep(Math.min(staleMs, seen + staleMs - Date.now()));
+    let cur = null;
+    try { cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8"))[ledgerKey]; } catch {}
+    if (!cur || !(cur.inflightSec > 0) || cur.inflightAt !== seen) {
+      log("ledger", "another streamer window is streaming this account, its hours are not counted here");
+      ledger.inflightSec = 0;
+    }
+  }
   if (ledger.inflightSec > 0) {
     log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
     ledger.countedSec += ledger.inflightSec;
@@ -926,8 +1062,8 @@ async function main() {
   };
   let gotBadge = false;
   for (let i = 1; i <= 6 && !gotBadge; i++) { gotBadge = await pollBadge(); if (!gotBadge && i < 6) await sleep(5000); }
-  if (!gotBadge && ledger.lastBadge === null) { console.log("cannot read the badge progress, so there is no baseline. check the token and the network, then start again"); await waitForEnter(); process.exit(1); }
-  if (!gotBadge) log("badge", "no fresh reading, going on with the last saved one");
+  if (!gotBadge && ledger.lastBadge === null && !quickMode) { console.log("cannot read the badge progress, so there is no baseline. check the token and the network, or pick one of the fixed modes, they do not need it"); await waitForEnter(); process.exit(1); }
+  if (!gotBadge) log("badge", ledger.lastBadge === null ? "no reading, the fixed modes go on without it" : "no fresh reading, going on with the last saved one");
   log("ledger", `counted this round ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge ${ledger.lastBadge}${ledger.capHold ? " · holding for a badge change" : ""}`);
 
   const isVoice = c => c && (c.type === "GUILD_VOICE" || c.type === "GUILD_STAGE_VOICE");
@@ -991,13 +1127,15 @@ async function main() {
   let durationSec = durationMin * 60;
 
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
-  log("feed", haveFile ? `looping ${CONFIG.videoFile}` : "no video file, using the animated test pattern");
+  promoStamp = buildPromoStamp(CONFIG.stampOnly && !haveFile);
+  const stampOnly = CONFIG.stampOnly && !haveFile && !!promoStamp;
+  log("feed", stampOnly ? "stamp only: the whole stream is the promo stamp" : haveFile ? `looping ${CONFIG.videoFile}${promoStamp ? " with the promo stamp" : ""}` : "no video file, using the animated test pattern");
   const state = {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
-    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0,
+    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state);
@@ -1047,7 +1185,7 @@ async function main() {
     if (!science || state.sciActive || !state.live) return;
     state.sciActive = true;
     state.sciEver = true;
-    state.sciSince = Date.now();
+    state.sciSince = performance.now();
     const ctx0 = state.ctx = {
       guildId: guild.id, channelId: channel.id, userId: client.user.id,
       voiceMsid: state.msid.voice || "", streamMsid: state.msid.stream || "",
@@ -1074,7 +1212,7 @@ async function main() {
       setTimeout(async () => {
         if (stopping || !state.sciActive || state.sciSince !== since || !state.ctx) return;
         const roster = Math.max(2, viewers() + 1);
-        const [, i2] = await science.post([buildDaveEvent(state.ctx, roster, Date.now() - since)]);
+        const [, i2] = await science.post([buildDaveEvent(state.ctx, roster, performance.now() - since)]);
         log("science", `secure_frames_transition (roster ${roster}) -> ${i2}`);
       }, rnd(8500, 10500));
     }
@@ -1109,7 +1247,7 @@ async function main() {
     if (!c) { log("science", "no science events were sent for this cycle (nobody else was in the channel)"); return Promise.resolve(); }
     c.maxViewers = state.maxViewers;
     c.zeroRecvSec = Math.round(state.zeroRecv);
-    const ev = buildEndedEvent(c, (Date.now() - since) / 1000);
+    const ev = buildEndedEvent(c, (performance.now() - since) / 1000);
     const queue = () => { if (outbox.length < 5) outbox.push([ev[0], ev[1], Date.now()]); };
     if (!link.isUp()) { queue(); log("science", "network is down, stream ended event queued"); return Promise.resolve(); }
     return science.post([ev]).then(([ok, info]) => {
@@ -1137,7 +1275,7 @@ async function main() {
       log("stream", `total claimed ${(stats.totalHours || 0).toFixed(2)}h over ${stats.sessions} sessions · round counter ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge progression typically syncs within 24-48 hours`);
     } else if (state.everLive && science && !state.sciEver) {
       log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run watch.py first or alongside so the alt is in the channel before you go live");
+      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -1165,6 +1303,7 @@ async function main() {
     shutdown();
   });
   const NET_ERR = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|EPIPE|EADDRNOTAVAIL|socket hang up|WebSocket was closed|network socket disconnected/i;
+  process.off("uncaughtException", early).off("unhandledRejection", early);
   process.on("uncaughtException", e => {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return console.log("[warn] track not open yet, ignoring frame");
@@ -1280,6 +1419,14 @@ async function main() {
     const now = Date.now();
     const base = state.live ? Math.max(cyc.frameAt, state.liveSince) : cyc.frameAt;
     const idle = now - base;
+    // the library gives up on the stream connection after a close it cannot resume, and nothing is sent from then on
+    const sc = streamer.voiceConnection && streamer.voiceConnection.streamConnection;
+    if (!state.live || (sc && !sc._closed && !(sc.ws && sc.ws.readyState > 1))) state.streamDownSince = 0;
+    else if (!state.streamDownSince) state.streamDownSince = now;
+    else if (now - state.streamDownSince > CONFIG.streamLostMs) {
+      state.streamDownSince = 0;
+      return failCycle(cyc, "stream-lost", sc && sc._closed ? "the stream connection was closed" : "no stream connection");
+    }
     if (idle > (state.live ? CONFIG.freezeMs : CONFIG.firstFrameMs)) return failCycle(cyc, "frozen", `frame ${cyc.frame}, no new frame for ${Math.round(idle / 1000)}s`);
     if (!streamer.voiceConnection && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", "voice connection is gone");
     if (!gatewayReady()) {
@@ -1300,16 +1447,16 @@ async function main() {
   if (CONFIG.watchdog) { link.start().catch(() => {}); wdTimer = setInterval(watchdog, 1000); }
   badgeTimer = setInterval(() => { if (link.isUp()) pollBadge(); }, CONFIG.badgePollMs);
 
-  let lastTick = Date.now(), lastCk = Date.now();
+  let lastTick = performance.now(), lastCk = lastTick;
   tickTimer = setInterval(() => {
-    const now = Date.now();
-    const dt = (now - lastTick) / 1000;
-    lastTick = now;
+    const now = Date.now(), mono = performance.now();
+    const dt = (mono - lastTick) / 1000;
+    lastTick = mono;
     const gap = dt > 3;
     const cyc = state.cycle;
     if (state.playing && !gap) state.activeSec += dt;
     const counting = !gap && state.live && cyc && !cyc.reason && streamer.voiceConnection && link.isUp() && !link.isSuspect() && gatewayReady()
-      && now - cyc.frameAt < CONFIG.countFrameFreshMs
+      && now - cyc.frameAt < CONFIG.countFrameFreshMs && !state.streamDownSince
       && (!science || !CONFIG.requireSciAck || state.sciOk)
       && (!CONFIG.onlyCountWithViewers || viewers() > 0);
     if (counting) { state.counted += dt; state.runCounted += dt; }
@@ -1317,7 +1464,7 @@ async function main() {
       const w = state.viewerIds.size;
       if (w > state.maxViewers) state.maxViewers = w;
       if (w === 0 && !gap) state.zeroRecv += dt;
-      if (!state.sciOk && !state.sciBusy && now - state.sciSince > 30000) { state.sciActive = false; state.presentSince = 0; log("science", "started events were not accepted, trying again"); }
+      if (!state.sciOk && !state.sciBusy && mono - state.sciSince > 30000) { state.sciActive = false; state.presentSince = 0; log("science", "started events were not accepted, trying again"); }
     }
     if (state.live && science && !state.sciActive && link.isUp()) {
       if (!CONFIG.startSciWithViewer || viewers() > 0) {
@@ -1327,7 +1474,7 @@ async function main() {
     }
     if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
     if (durationSec > 0 && state.activeSec >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} min of streaming done`); controller.abort(); }
-    if (state.counted > 0 && now - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = now; ledger.inflightSec = state.counted; saveStats(stats); }
+    if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; ledger.inflightPid = process.pid; ledger.inflightAt = Date.now(); saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
@@ -1348,17 +1495,17 @@ async function main() {
     const out = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"];
     const args = haveFile
       ? ["-re", "-stream_loop", "-1", "-i", CONFIG.videoFile, "-map", "0:v:0", ...(CONFIG.withAudio ? ["-map", "0:a:0?"] : []),
-        "-vf", `scale=${CONFIG.width}:${CONFIG.height}`, "-r", String(CONFIG.fps), ...out,
+        "-vf", `scale=${CONFIG.width}:${CONFIG.height}${promoStamp ? "," + promoStamp : ""}`, "-r", String(CONFIG.fps), ...out,
         ...(CONFIG.withAudio ? ["-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"]
-      : ["-re", "-f", "lavfi", "-i", `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=${CONFIG.fps}`,
-        ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...out,
+      : ["-re", "-f", "lavfi", "-i", stampOnly ? stampSource() : `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=${CONFIG.fps}`,
+        ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...(promoStamp ? ["-vf", promoStamp] : []), ...out,
         ...(CONFIG.withAudio ? ["-af", "volume=0.001", "-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"];
     const ff = process.platform === "win32"
       ? spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })
       : spawn("nice", ["-n", "15", CONFIG.ffmpeg, ...args], { stdio: ["ignore", "pipe", "pipe"] });
     cyc.ctl.signal.addEventListener("abort", () => ff.kill("SIGKILL"), { once: true });
     ff.on("error", e => { log("ffmpeg", "spawn error: " + (e.message || e)); failCycle(cyc, "ffmpeg-error"); });
-    ff.on("close", (code, sig) => { if (!cyc.reason) failCycle(cyc, "ffmpeg-exit", `code ${code} ${sig || ""}`.trim()); });
+    ff.on("close", (code, sig) => { if (!cyc.reason) failCycle(cyc, "ffmpeg-exit", code === 127 ? `code 127, ${CONFIG.ffmpeg} could not be started` : `code ${code} ${sig || ""}`.trim()); });
     ff.stdout.on("error", () => {});
     let last = 0, buf = "";
     ff.stderr.on("data", d => {
@@ -1381,6 +1528,7 @@ async function main() {
     const onStop = () => failCycle(cyc, "stopping");
     controller.signal.addEventListener("abort", onStop, { once: true });
     state.cycle = cyc;
+    state.streamDownSince = 0;
     state.msid.stream = "";
     state.streamKey = "";
     state.viewerIds = new Set();
@@ -1399,7 +1547,11 @@ async function main() {
         includeAudio: CONFIG.withAudio,
         customFfmpegFlags: CONFIG.withAudio ? ["-tag:a", "Opus"] : [],
       }, ctl.signal);
-      if (command && command.on) command.on("error", e => console.log("ffmpeg:", e.message || e));
+      if (command && command.on) command.on("error", e => {
+        if (ctl.signal.aborted) return;
+        const bad = [].concat(e.stderr || []).filter(l => /\berror\b|invalid|no such|not found|unknown (encoder|decoder|option)|unrecognized/i.test(l));
+        for (const l of bad.length ? bad.slice(-3) : [String(e.shortMessage || e.message || e).split("\n")[0]]) console.log("[ffmpeg]", l.slice(0, 160));
+      });
       if (!cyc.reason) {
         state.playing = true;
         state.playStart = Date.now();
@@ -1467,6 +1619,7 @@ async function main() {
     return true;
   };
 
+  const FEED_FAILS = ["ffmpeg-exit", "ffmpeg-error", "frozen", "stream-lost", "error", "ended"];
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   await nap(CONFIG.settleMs);
   let firstJoin = true;
@@ -1480,23 +1633,30 @@ async function main() {
       await nap(CONFIG.preFeedMs);
       if (controller.signal.aborted) break;
     }
-    const started = Date.now();
+    const started = performance.now();
     const reason = await runCycle();
     endCycle().catch(() => {});
     try { streamer.stopStream(); } catch {}
-    const lived = Date.now() - started;
+    const lived = performance.now() - started;
     state.badStreak = lived < 60000 && !["cap", "net-down", "stopping"].includes(reason) ? state.badStreak + 1 : 0;
+    const feedFail = lived < 60000 && FEED_FAILS.includes(reason);
+    if (lived >= 60000) state.feedFails = []; else if (feedFail) state.feedFails.push(reason);
     log("stream", `cycle ended (${reason}) after ${Math.round(lived / 1000)}s · round ${hrs(ledger.countedSec)}/${CONFIG.maxSessionHours}h`);
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
     if (reason === "cap") { startBreak(); continue; }
     if (reason === "net-down") continue;
-    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak >= 3) {
-      leaveNow();
-      if (state.badStreak >= 3) {
-        log("hint", "the stream keeps ending within a minute, check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)");
-        state.badStreak = 0;
-      }
+    const why = [...new Set(state.feedFails)].join(", ");
+    const hint = state.feedFails.every(r => r === "stream-lost")
+      ? "discord keeps closing the stream connection, check the network and try again later"
+      : "check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)";
+    if (feedFail && state.feedFails.length >= 5) {
+      log("stream", `the stream failed within a minute 5 times in a row (${why}), stopping`);
+      log("hint", hint);
+      shutdown(1);
+      break;
     }
+    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3) leaveNow();
+    if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
     console.log(`stream ended, restarting in ${Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)) / 1000}s`);
     await nap(Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak)));
   }

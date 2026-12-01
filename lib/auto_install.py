@@ -258,7 +258,8 @@ def _install_windows(need: list[str], log: Log, runner: Runner | None = None) ->
                    "or install manually.")
         return
     label = ", ".join(need)
-    path.write_text(script, encoding="utf-8")
+    # Windows PowerShell 5.1 reads a script without BOM as ANSI, which breaks a non-ASCII log path
+    path.write_text(script, encoding="utf-8-sig")
     log_path.write_text("", encoding="utf-8")
     progress = {"parser": windows_parser(), "watch_file": str(log_path)}
     try:
@@ -355,6 +356,10 @@ def _with_progress(cmd: list[str]):
 
 
 def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> None:
+    if sys.platform == "android" or os.environ.get("TERMUX_VERSION") or "com.termux" in os.environ.get("PREFIX", ""):
+        pkgs = " ".join(dict.fromkeys({"node": "nodejs", "npm": "nodejs"}.get(n, n) for n in need))
+        log("err", f"Termux needs no root: run  pkg install {pkgs}")
+        return
     steps = _linux_plan(need)
     if not steps:
         log("err", "No supported package manager found (apt, dnf/yum, pacman, zypper, apk).")

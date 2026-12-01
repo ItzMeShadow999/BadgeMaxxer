@@ -84,6 +84,7 @@ STREAMER_HANDOFF_TTL = 120.0
 STREAMER_PINS = {"@lng2004/discord.js-selfbot-v13": "3.7.2", "@dank074/discord-video-stream": "7.0.0"}
 STREAMER_PACKAGES = tuple(STREAMER_PINS)
 STREAMER_NODE_MIN = (22, 18)
+STREAMER_GLIBC_MIN = (2, 38)  # @lng2004/ndc-linux-x64-gnu (node-datachannel) is built against glibc 2.38
 HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
 HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
 HYPESQUAD_MENU = "HypeSquad Picker"
@@ -104,6 +105,8 @@ TIME_DEFAULT_GAMES = 3
 TIME_DEFAULT_HOURS = 10.0
 GAME_TIME_MENU = "Game Time"
 MAX_GAME_HOURS = 24.0
+MIN_GAME_MINUTES = 10  # at most 6 stand-in game starts an hour, rapid game switching looks automated
+MIN_GAME_HOURS = MIN_GAME_MINUTES / 60
 GAME_TIME_LEVELS = (
     (1, "Dabbler", 1.0),
     (2, "Regular", 3.0),
@@ -508,7 +511,16 @@ TERMINAL_ZOOM_IN_MAX = 30
 
 def _wt_zoom(vk: int) -> bool:
     import ctypes
-    keybd = ctypes.windll.user32.keybd_event
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.argtypes = (ctypes.c_void_p, ctypes.c_uint)
+    user32.GetAncestor.restype = ctypes.c_void_p
+    user32.GetForegroundWindow.restype = ctypes.c_void_p
+    ctypes.windll.kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+    console = ctypes.windll.kernel32.GetConsoleWindow()
+    # keybd_event hits whatever window has focus; the ConPTY window's root owner is our Windows Terminal window
+    if not console or user32.GetAncestor(console, 3) != user32.GetForegroundWindow():
+        return False
+    keybd = user32.keybd_event
     before = shutil.get_terminal_size((120, 30))
     keybd(0x11, 0, 0, 0)
     keybd(vk, 0, 0, 0)
@@ -680,6 +692,8 @@ class PosixWatcherProcess:
 
 def copy_to_clipboard_posix(text: str) -> bool:
     commands = []
+    if sys.platform == "darwin":
+        commands.append(["pbcopy"])
     if os.environ.get("WAYLAND_DISPLAY"):
         commands.append(["wl-copy"])
     if os.environ.get("DISPLAY"):
@@ -1340,7 +1354,7 @@ class AccountSessionState:
     def restore(cls) -> "AccountSessionState":
         if STATE_STORAGE_PATH.exists():
             try:
-                raw_data = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8"))
+                raw_data = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8-sig"))
                 if not isinstance(raw_data, dict):
                     raise ValueError("not a JSON object")
             except ValueError as exc:
@@ -1381,7 +1395,7 @@ class AccountSessionState:
         existing = {}
         if STATE_STORAGE_PATH.exists():
             try:
-                existing = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8"))
+                existing = json.loads(STATE_STORAGE_PATH.read_text(encoding="utf-8-sig"))
             except Exception:
                 pass
         if not isinstance(existing, dict):
@@ -1404,7 +1418,15 @@ class AccountSessionState:
                 os.fsync(fh.fileno())
             if os.name == "nt":
                 secret_store.restrict_file(tmp, force=True)
-            os.replace(tmp, STATE_STORAGE_PATH)
+            for attempt in range(5):
+                try:
+                    os.replace(tmp, STATE_STORAGE_PATH)
+                    break
+                except PermissionError:
+                    # Windows refuses the replace while a scanner or sync client still holds session.json open
+                    if os.name != "nt" or attempt == 4:
+                        raise
+                    time.sleep(0.2)
         except BaseException:
             try:
                 os.unlink(tmp)
@@ -1654,9 +1676,21 @@ class DetectableTitle:
     binary_name: str
 
 
+WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def is_safe_binary_name(name: object) -> bool:
+    """True for a relative 'folder/game.exe' name that cannot point outside the stub folder on any OS."""
+    if not isinstance(name, str) or not name:
+        return False
+    return all(part and part not in (".", "..") and part == part.rstrip(". ")
+               and part.split(".")[0].upper() not in WINDOWS_DEVICE_NAMES
+               and not any(c in '<>:"\\|?*' or ord(c) < 32 for c in part) for part in name.split("/"))
+
+
 def identify_windows_binary(game_record: dict) -> str:
     for target in game_record.get("executables", []):
-        if target.get("os") == "win32" and target.get("name"):
+        if target.get("os") == "win32" and is_safe_binary_name(target.get("name")):
             return target["name"]
     return "game.exe"
 
@@ -1727,7 +1761,7 @@ def parse_catalog_entries(raw_json: str) -> list[DetectableTitle]:
         record_id = str(item.get("id", ""))
         if not record_id.isdigit() or record_id in registered_ids:
             continue
-        if not any(entry.get("os") == "win32" and entry.get("name") for entry in item.get("executables", [])):
+        if not any(entry.get("os") == "win32" and is_safe_binary_name(entry.get("name")) for entry in item.get("executables", [])):
             continue
         registered_ids.add(record_id)
         catalog.append(DetectableTitle(record_id, item.get("name", "Unknown Game"), identify_windows_binary(item)))
@@ -1873,7 +1907,7 @@ def _stub_candidates(show_window: bool = True) -> list[tuple[str, list[str], boo
     else:
         sleep = shutil.which("sleep")
         if sleep:
-            out.append((sleep, ["infinity"], False))
+            out.append((sleep, ["2147483647"], False))  # BSD sleep on macOS rejects "infinity"
     out.append((sys.executable, ["-c", "import time; time.sleep(10**9)"], False))
     return out
 
@@ -1891,6 +1925,8 @@ class FakeGame:
         self.stub = ""
 
     def start(self) -> None:
+        if not is_safe_binary_name(self.exe):
+            raise RuntimeError(f"unsafe executable name {self.exe!r}")
         errors: list[str] = []
         for stub, args, pipe in _stub_candidates(self.show_window):
             self.root = Path(tempfile.mkdtemp(prefix="bm_", dir=_stub_work_base()))
@@ -1976,18 +2012,58 @@ def _cleanup_stand_ins() -> None:
 atexit.register(_cleanup_stand_ins)
 
 
+STUBS_DIR_LOCK: Any = None
+
+
+def _lock_stubs_dir(exclusive: bool) -> bool:
+    """Every running BadgeMaxxer keeps a shared lock on lib/stubs/.lock, so the exclusive one fails while another uses it.
+
+    Windows has no flock, and a running stand-in exe cannot be deleted there anyway.
+    """
+    global STUBS_DIR_LOCK
+    if os.name == "nt":
+        return True
+    import fcntl
+    try:
+        if STUBS_DIR_LOCK is None:
+            (LIB_DIR / "stubs").mkdir(parents=True, exist_ok=True)
+            STUBS_DIR_LOCK = open(LIB_DIR / "stubs" / ".lock", "a")
+        fcntl.flock(STUBS_DIR_LOCK, (fcntl.LOCK_EX | fcntl.LOCK_NB) if exclusive else fcntl.LOCK_SH)
+        return True
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
 def _purge_stale_stubs() -> None:
-    """Delete per-game stub folders left in lib/stubs by a run that was killed."""
-    with ACTIVE_STAND_INS_LOCK:
-        live = {str(f.root) for f in ACTIVE_STAND_INS if f.root is not None}
-    for folder in (LIB_DIR / "stubs").glob("bm_*"):
-        if str(folder) not in live:
-            shutil.rmtree(folder, ignore_errors=True)
+    """Delete per-game stub folders left in lib/stubs by a run that was killed, not those of another running BadgeMaxxer."""
+    if _lock_stubs_dir(exclusive=True):
+        with ACTIVE_STAND_INS_LOCK:
+            live = {str(f.root) for f in ACTIVE_STAND_INS if f.root is not None}
+        for folder in (LIB_DIR / "stubs").glob("bm_*"):
+            if str(folder) not in live:
+                shutil.rmtree(folder, ignore_errors=True)
+    _lock_stubs_dir(exclusive=False)
 
 
 DISCORD_START_TIMEOUT = 120.0
+
+
+def is_native_termux() -> bool:
+    return (sys.platform == "android" or bool(os.environ.get("TERMUX_VERSION"))
+            or "com.termux" in os.environ.get("PREFIX", ""))
+
+
+def is_android() -> bool:
+    """Native Termux, or a proot-distro Linux on an Android phone (Termux's data folder is mounted there)."""
+    return is_native_termux() or os.path.isdir("/data/data/com.termux")
+
+
+ANDROID_NO_GAME_TIME = "Game Time needs the Discord desktop app on this device, the phone app cannot see these stand-in games"
 DISCORD_SETTLE_SECONDS = 8.0
 DISCORD_PROCESS_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
+DISCORD_PGREP_PATTERN = "discord|discordptb|discordcanary|discord-ptb|discord-canary|discord ptb|discord canary"
 
 
 def discord_running() -> bool:
@@ -1998,11 +2074,69 @@ def discord_running() -> bool:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).stdout.lower()
             return any(f'"{name}"' in out for name in DISCORD_PROCESS_NAMES)
-        res = subprocess.run(["pgrep", "-ix", "discord|discordptb|discordcanary|discord-ptb|discord-canary"],
-                             capture_output=True, timeout=10)
-        return res.returncode == 0
+        uid = str(os.geteuid())
+        if subprocess.run(["pgrep", "-u", uid, "-ix", DISCORD_PGREP_PATTERN], capture_output=True, timeout=10).returncode == 0:
+            return True
+        # distro packages that run Discord on the system electron (e.g. Arch discord_arch_electron)
+        return subprocess.run(["pgrep", "-u", uid, "-f", r"discord(-ptb|-canary)?/(resources/)?app\.asar"],
+                              capture_output=True, timeout=10).returncode == 0
     except Exception:
         return False
+
+
+def discord_can_see_games(T: TerminalInterface) -> bool:
+    """Linux: Discord only scans /proc of its own user, and Flatpak/Snap sandboxes hide the stand-ins from it."""
+    if os.name == "nt" or not os.path.isdir("/proc"):
+        return True
+    try:
+        pids = subprocess.run(["pgrep", "-ix", DISCORD_PGREP_PATTERN], capture_output=True, text=True, timeout=10).stdout.split()
+    except Exception:
+        return True
+    kinds = set()
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                exe = fh.read().decode("utf-8", "ignore")
+            with open(f"/proc/{pid}/cgroup", encoding="utf-8", errors="ignore") as fh:
+                cgroup = fh.read()
+            with open(f"/proc/{pid}/status", encoding="utf-8", errors="ignore") as fh:
+                uid = next(int(line.split()[1]) for line in fh if line.startswith("Uid:"))
+        except (OSError, ValueError, StopIteration):
+            continue
+        if exe.startswith("/app/") or "app-flatpak-" in cgroup:
+            kinds.add("flatpak")
+        elif uid != os.geteuid():
+            kinds.add("user")
+        elif exe.startswith("/snap/") or "snap.discord" in cgroup:
+            kinds.add("snap")
+        else:
+            kinds.add("native")
+    if not kinds or "native" in kinds:
+        return True
+    if "snap" in kinds:
+        T.warning("discord", "Snap Discord only sees games after: snap connect discord:system-observe")
+        return True
+    if "user" in kinds:
+        T.failure("discord", "Discord runs as another user, it only sees games of its own user, start BadgeMaxxer without sudo")
+    else:
+        T.failure("discord", "Flatpak Discord cannot see other programs, so it never detects games, use the .deb/.rpm/.tar.gz app")
+    return False
+
+
+OTHER_DISCORD_CLIENTS = ("Vesktop", "Equibop", "Legcord", "ArmCord", "WebCord")
+
+
+def other_discord_client() -> str:
+    """Name of a running third-party client (POSIX). Their game detection is not known to count for Game Time."""
+    if os.name == "nt":
+        return ""
+    for name in OTHER_DISCORD_CLIENTS:
+        try:
+            if subprocess.run(["pgrep", "-if", name.lower()], capture_output=True, timeout=10).returncode == 0:
+                return name
+        except Exception:
+            return ""
+    return ""
 
 
 def discord_ipc_ready() -> bool:
@@ -2015,15 +2149,61 @@ def discord_ipc_ready() -> bool:
             except OSError:
                 pass
             return any(os.path.exists(f"\\\\.\\pipe\\discord-ipc-{i}") for i in range(10))
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-        return any(glob.glob(os.path.join(runtime, *parts)) for parts in (
-            ("discord-ipc-*",), ("app", "com.discordapp.Discord", "discord-ipc-*"),
-        ))
+        runtimes = [os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("TMPDIR"), "/tmp"]
+        tmpdir = os.environ.get("TMPDIR")
+        if sys.platform == "darwin" and tmpdir:
+            runtimes.append(os.path.dirname(tmpdir.rstrip("/")))  # Discord sometimes puts it one level above $TMPDIR
+        found = [os.path.normpath(path) for runtime in dict.fromkeys(r for r in runtimes if r) for parts in (
+            ("discord-ipc-*",), ("snap.discord", "discord-ipc-*"),
+            ("app", "com.discordapp.Discord", "discord-ipc-*"), ("app", "com.discordapp.DiscordCanary", "discord-ipc-*"),
+        ) for path in glob.glob(os.path.join(runtime, *parts))]
+        listening = _listening_unix_sockets()
+        if listening is None:
+            return bool(found)
+        return any(path in listening for path in found)
     except Exception:
         return False
 
 
-def launch_discord() -> bool:
+def _listening_unix_sockets() -> set[str] | None:
+    """Paths of listening unix sockets from /proc/net/unix (a crashed Discord leaves its socket file behind), None without /proc."""
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as fh:
+            rows = fh.read().splitlines()[1:]
+    except OSError:
+        return None
+    paths = set()
+    for row in rows:
+        cols = row.split(None, 7)
+        if len(cols) == 8 and int(cols[3], 16) & 0x10000:  # __SO_ACCEPTCON: listen() was called
+            paths.add(os.path.normpath(cols[7]))
+    return paths
+
+
+DISCORD_VARIANTS = (  # profile folder, macOS app name, launcher names on PATH
+    ("discord", "Discord", ("discord", "Discord")),
+    ("discordptb", "Discord PTB", ("discord-ptb", "DiscordPTB")),
+    ("discordcanary", "Discord Canary", ("discord-canary", "DiscordCanary")),
+)
+
+
+def _discord_variants_by_last_use() -> list[tuple[str, str, tuple[str, ...]]]:
+    """Stable, PTB and Canary, the one started last first (each start and exit changes its profile folder's SingletonLock)."""
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+    def last_use(variant: tuple[str, str, tuple[str, ...]]) -> float:
+        try:
+            return (base / variant[0]).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    return sorted(DISCORD_VARIANTS, key=last_use, reverse=True)
+
+
+def launch_discord(use_link: bool = True) -> bool:
     """Start the installed Discord app. Windows uses its Update.exe launcher, then the discord:// link."""
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
@@ -2039,13 +2219,19 @@ def launch_discord() -> bool:
                         return True
             os.startfile("discord://")  # type: ignore[attr-defined]
             return True
-        for name in ("discord", "Discord", "discord-ptb", "discord-canary", "DiscordPTB", "DiscordCanary"):
-            path = shutil.which(name)
-            if path:
-                subprocess.Popen([path], start_new_session=True, **quiet)
-                return True
+        variants = _discord_variants_by_last_use()
+        if sys.platform == "darwin" and shutil.which("open"):
+            for _, app, _ in variants:
+                if subprocess.run(["open", "-a", app], timeout=20, **quiet).returncode == 0:
+                    return True
+        for _, _, names in variants:
+            for name in names:
+                path = shutil.which(name)
+                if path:
+                    subprocess.Popen([path], start_new_session=True, **quiet)
+                    return True
         opener = shutil.which("xdg-open")
-        if opener:
+        if opener and use_link:  # the discord:// link may belong to a third-party client
             subprocess.Popen([opener, "discord://"], start_new_session=True, **quiet)
             return True
     except Exception:
@@ -2055,19 +2241,37 @@ def launch_discord() -> bool:
 
 def ensure_discord_ready(T: TerminalInterface) -> bool:
     """Make sure the Discord app is open before the stand-in games start. If it is closed, start it and wait."""
+    if is_android():
+        T.failure("discord", ANDROID_NO_GAME_TIME)
+        return False
     if discord_running():
+        if not discord_can_see_games(T):
+            return False
         T.success("discord", "app is open")
         return True
+    if os.name != "nt" and os.geteuid() == 0:
+        T.failure("discord", "BadgeMaxxer runs as root (sudo), Discord only sees games of its own user, start it without sudo")
+        return False
+    other = other_discord_client()
+    if other:
+        T.warning("discord", f"{other} is open, but Game Time is only known to count with the official Discord app")
     T.warning("discord", "app is not open, starting it")
-    if not launch_discord():
+    if not launch_discord(use_link=not other):
+        if other:
+            T.warning("discord", "the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download")
         T.warning("discord", "could not find the app to start, open Discord yourself, waiting for it")
     start = time.time()
     try:
         while not discord_running():
             if time.time() - start > DISCORD_START_TIMEOUT:
                 T.failure("discord", f"Discord did not start within {DISCORD_START_TIMEOUT:g}s")
+                other = other_discord_client()
+                if other:
+                    T.warning("discord", f"{other} is open, but Game Time is only known to count with the official Discord app")
                 return False
             time.sleep(1.0)
+        if not discord_can_see_games(T):
+            return False
         T.log("Discord started, waiting for it to finish loading")
         last = time.time()
         while not discord_ipc_ready():
@@ -2857,7 +3061,7 @@ class ApplicationController:
 
     def _pick_game_time_level(self, label: str = "What level?") -> float | None:
         T = self.terminal
-        presets = [hours for _, _, hours in GAME_TIME_LEVELS]
+        presets = [hours for _, _, hours in GAME_TIME_LEVELS if hours <= MAX_GAME_HOURS]
         names = {hours: name for _, name, hours in GAME_TIME_LEVELS}
         tiers = {hours: tier for tier, _, hours in GAME_TIME_LEVELS}
 
@@ -2870,7 +3074,7 @@ class ApplicationController:
 
         return self._pick_number(
             label, presets,
-            lambda v: f"Level {tiers[v]} · {names[v]} ({v:g}h)", presets[0], custom,
+            lambda v: f"Level {tiers[v]} · {names[v]} ({v:g}h per game)", presets[0], custom,
         )
 
     def _pick_game_time_plan(self, titles: Sequence[DetectableTitle]):
@@ -2903,13 +3107,15 @@ class ApplicationController:
     def _launch_real_stand_in(self, name: str, exe: str, show_window: bool = True) -> FakeGame | None:
         T = self.terminal
         fake = FakeGame(name, exe, show_window)
+        with ACTIVE_STAND_INS_LOCK:
+            ACTIVE_STAND_INS.append(fake)
         try:
             fake.start()
         except Exception as exc:
+            with ACTIVE_STAND_INS_LOCK:
+                ACTIVE_STAND_INS.remove(fake)
             T.failure("game time", f"{name}: {exc}")
             return None
-        with ACTIVE_STAND_INS_LOCK:
-            ACTIVE_STAND_INS.append(fake)
         T.success("started", f"{name} via {fake.stub} pid={fake.proc.pid if fake.proc else '?'}")
         return fake
 
@@ -2919,12 +3125,20 @@ class ApplicationController:
         hours is either one number used for every game, or {title_id: hours} for a different time per game.
         """
         T = self.terminal
+        T.display_header()
+        too_short: set[float] = set()
 
         def hours_for(title: DetectableTitle) -> float:
             value = hours.get(title.title_id, TIME_DEFAULT_HOURS) if isinstance(hours, dict) else hours
             if value > MAX_GAME_HOURS:
                 T.warning("cap", f"{title.display_name}: {value:g}h exceeds the {MAX_GAME_HOURS:g}h limit, using {MAX_GAME_HOURS:g}h.")
                 value = MAX_GAME_HOURS
+            if value < MIN_GAME_HOURS:
+                if value not in too_short:
+                    too_short.add(value)
+                    T.warning("pace", f"{value:g}h per game is under {MIN_GAME_MINUTES} min, using {MIN_GAME_MINUTES} min "
+                                      f"(at most {60 // MIN_GAME_MINUTES} game starts an hour).")
+                value = MIN_GAME_HOURS
             return value
 
         plan: list[tuple[DetectableTitle, float]] = []
@@ -2937,11 +3151,14 @@ class ApplicationController:
             seen_exes.add(exe_key)
             plan.append((title, hours_for(title)))
 
-        T.display_header()
         total_hours = sum(h for _, h in plan)
         mode = "same time for each" if not isinstance(hours, dict) else "custom time per game"
         T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET} · {len(plan)} title(s) one by one · {total_hours:,.1f}h total ({mode})")
         T.separator()
+        if not plan:
+            T.failure("game time", "no titles to run")
+            self._pause()
+            return []
 
         if not ensure_discord_ready(T):
             self._pause()
@@ -2950,51 +3167,101 @@ class ApplicationController:
         _purge_stale_stubs()
         launched_titles: list[DetectableTitle] = []
         hours_done = 0.0
+        credited = 0
         stopped = False
-        for number, (title, game_hours) in enumerate(plan, 1):
-            if stopped:
-                break
-            T.log(f"{T.COLOR_PRIMARY}[{number}/{len(plan)}]{T.COLOR_RESET} {title.display_name} · {game_hours:g}h")
-            running: list[FakeGame] = []
-            fake = self._launch_real_stand_in(title.display_name, title.binary_name)
-            if not fake:
-                continue
-            running.append(fake)
-            alt_exe = folder_variant(title)
-            if alt_exe:
-                alt = self._launch_real_stand_in(title.display_name, alt_exe, show_window=False)
-                if alt:
-                    running.append(alt)
-            launched_titles.append(title)
+        next_start = 0.0
+        exits_in_row = 0
+        try:
+            for number, (title, game_hours) in enumerate(plan, 1):
+                if stopped:
+                    break
+                wait = next_start - time.monotonic()
+                if wait > 0:
+                    T.log(f"next game in {wait / 60:.0f} min (at most {60 // MIN_GAME_MINUTES} game starts an hour, Ctrl+C to stop)")
+                    try:
+                        time.sleep(wait)
+                    except KeyboardInterrupt:
+                        T.warning("game time", "stopped early")
+                        stopped = True
+                        break
+                T.log(f"{T.COLOR_PRIMARY}[{number}/{len(plan)}]{T.COLOR_RESET} {title.display_name} · {game_hours:g}h")
+                running: list[FakeGame] = []
+                try:
+                    fake = self._launch_real_stand_in(title.display_name, title.binary_name)
+                    if fake:
+                        running.append(fake)
+                        alt_exe = folder_variant(title)
+                        if alt_exe:
+                            alt = self._launch_real_stand_in(title.display_name, alt_exe, show_window=False)
+                            if alt:
+                                running.append(alt)
+                except KeyboardInterrupt:
+                    _cleanup_stand_ins()
+                    T.warning("game time", "stopped early")
+                    stopped = True
+                    break
+                if not running:
+                    continue
+                launched_titles.append(title)
+                next_start = time.monotonic() + MIN_GAME_MINUTES * 60
 
-            start = time.time()
-            end = start + game_hours * 3600
-            try:
-                while time.time() < end:
-                    left = end - time.time()
-                    alive = sum(f.alive() for f in running)
-                    T.log(f"{title.display_name}: {alive}/{len(running)} process(es) alive · {left / 3600:,.2f}h left · game {number}/{len(plan)} (Ctrl+C to stop)")
-                    time.sleep(min(30.0, max(1.0, left)))
-            except KeyboardInterrupt:
-                T.warning("game time", "stopped early")
-                stopped = True
-            finally:
-                for f in running:
-                    f.stop()
-                    with ACTIVE_STAND_INS_LOCK:
-                        if f in ACTIVE_STAND_INS:
-                            ACTIVE_STAND_INS.remove(f)
-            hours_done += min(game_hours, (time.time() - start) / 3600)
-            if not stopped:
-                T.success("done", f"{title.display_name} ran for {game_hours:g}h")
+                target = game_hours * 3600
+                played = gone = 0.0
+                exited = False
+                last = time.monotonic()
+                try:
+                    while played < target:
+                        left = target - played
+                        alive = sum(f.alive() for f in running)
+                        T.log(f"{title.display_name}: {alive}/{len(running)} process(es) alive · {left / 3600:,.2f}h left · game {number}/{len(plan)} (Ctrl+C to stop)")
+                        nap = min(30.0, max(1.0, left))
+                        time.sleep(nap)
+                        now = time.monotonic()
+                        step, last = min(now - last, nap + 60.0), now  # a longer gap means the PC was asleep
+                        if not any(f.alive() for f in running):
+                            T.warning("game time", f"{title.display_name}: stand-in process exited, moving on")
+                            exited = True
+                            break
+                        if not discord_running():
+                            gone += step
+                            if gone > DISCORD_START_TIMEOUT:
+                                T.warning("discord", "app was closed, stopping Game Time")
+                                stopped = True
+                                break
+                            continue
+                        gone = 0.0
+                        played += step
+                except KeyboardInterrupt:
+                    T.warning("game time", "stopped early")
+                    stopped = True
+                finally:
+                    for f in running:
+                        f.stop()
+                        with ACTIVE_STAND_INS_LOCK:
+                            if f in ACTIVE_STAND_INS:
+                                ACTIVE_STAND_INS.remove(f)
+                ran = min(game_hours, played / 3600)
+                hours_done += ran
+                credited += ran > 0
+                exits_in_row = exits_in_row + 1 if exited else 0
+                if exits_in_row >= 3:
+                    T.failure("game time", "the stand-ins keep exiting on their own (antivirus?), stopping Game Time")
+                    stopped = True
+                if not stopped:
+                    T.success("done", f"{title.display_name} ran for {round(ran, 2):g}h")
+        except KeyboardInterrupt:
+            _cleanup_stand_ins()
+            T.warning("game time", "stopped early")
+            stopped = True
 
         if not launched_titles:
-            T.failure("game time", "No stand-in process could be started for any selected title.")
+            if not stopped:
+                T.failure("game time", "No stand-in process could be started for any selected title.")
             self._pause()
             return []
 
-        T.success("completed", f"{len(launched_titles)} title(s) ran one by one for about {hours_done:,.1f}h total")
-        self.state.total_games_claimed += len(launched_titles)
+        T.success("completed", f"{credited} title(s) ran one by one for about {hours_done:,.1f}h total")
+        self.state.total_games_claimed += credited
         self.state.total_hours_claimed += hours_done
         self.state.persist()
         T.log(f"{T.COLOR_MUTED}note: discord badge progression updates every 24-48h on analytics sync.{T.COLOR_RESET}")
@@ -3029,6 +3296,10 @@ class ApplicationController:
 
     def game_time_menu(self) -> None:
         T = self.terminal
+        if is_android():
+            T.failure("discord", ANDROID_NO_GAME_TIME)
+            self._pause()
+            return
         if not self._ensure_runtime_readiness():
             self._pause()
             return
@@ -3106,13 +3377,7 @@ class ApplicationController:
             return
         T.display_header()
         T.log("Level up all: press enter to accept each default")
-        print()
-        time_params = self._ask_claim_params("Game Time", TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
-        if time_params == BACK_TO_MENU:
-            return
-        if not time_params:
-            self._pause()
-            return
+        T.warning("game time", f"not included here, it runs real games for hours. Use '{GAME_TIME_MENU}' in the main menu.")
         print()
         variety_params = self._ask_claim_params("Game Variety", None, VARIETY_DEFAULT_HOURS)
         if variety_params == BACK_TO_MENU:
@@ -3129,14 +3394,6 @@ class ApplicationController:
             return
 
         print()
-        if time_params:
-            T.separator()
-            T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET}")
-            if not self._star_gate(quiet=True):
-                T.failure("star", "Star/follow check failed before Game Time, stopping.")
-                self._pause()
-                return
-            self._run_claim(*time_params)
         T.separator()
         T.log(f"{T.COLOR_PRIMARY}Game Variety{T.COLOR_RESET}")
         if not self._star_gate(quiet=True):
@@ -3362,6 +3619,10 @@ class ApplicationController:
 
     def _streamer_preflight(self) -> str | None:
         C = self.stream_console
+        if is_native_termux():
+            C.err("streamer", "the streamer does not run in plain Termux (node-av has no Android build), use proot-distro Debian: "
+                              "pkg install proot-distro && proot-distro install debian && proot-distro login debian")
+            return None
         if not STREAMER_SCRIPT.is_file():
             C.warn("streamer", f"missing: {STREAMER_SCRIPT} (put Streamer.js in the Streamer folder next to BadgeMaxxer.py)")
             return None
@@ -3379,6 +3640,16 @@ class ApplicationController:
         if version and version < STREAMER_NODE_MIN:
             C.err("streamer", f"Node.js {out} is too old, the streamer needs Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer")
             return None
+        if sys.platform.startswith("linux") and platform.machine() == "x86_64":
+            try:
+                libc = (os.confstr("CS_GNU_LIBC_VERSION") or "").split()
+                glibc = tuple(int(x) for x in libc[1].split(".")[:2]) if len(libc) == 2 and libc[0] == "glibc" else ()
+            except (ValueError, OSError, IndexError):
+                glibc = ()
+            if glibc and glibc < STREAMER_GLIBC_MIN:
+                C.err("streamer", f"this system has glibc {glibc[0]}.{glibc[1]}, the streamer's WebRTC module needs glibc "
+                                  f"{STREAMER_GLIBC_MIN[0]}.{STREAMER_GLIBC_MIN[1]} or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer)")
+                return None
         missing = [p for p in STREAMER_PACKAGES if not (STREAMER_DIR / "node_modules" / p / "package.json").is_file()]
         if missing:
             npm = shutil.which("npm")

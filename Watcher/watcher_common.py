@@ -55,6 +55,7 @@ GATEWAY_URL = "wss://gateway.discord.gg/?v=9&encoding=json"
 ORIGIN = "https://discord.com"
 LOCATE_WAIT_SECONDS = 15
 STEP_TIMEOUT = 15
+STREAM_JOIN_DELAY = 5
 TEARDOWN_PAUSE = 1.5
 STABLE_SECONDS = 60
 GATEWAY_OFFLINE_LIMIT = 20 * 60
