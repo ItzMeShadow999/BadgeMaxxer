@@ -135,6 +135,7 @@ Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 h
 | `--break M` | mode 1: break in minutes after 10 counted hours (default 60). Mode 5: break after each round. 15 or more |
 | `--hours H` | mode 5: hours per round, 0.25 to 10 |
 | `--channel ID` | a voice channel id or link instead of auto |
+| `--debug` | also show the technical lines in the window. They always go to `Streamer/streamer_debug.log`, without tokens, for when you ask for help |
 
 ## Files
 

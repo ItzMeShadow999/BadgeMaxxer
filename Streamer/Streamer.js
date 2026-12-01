@@ -11,6 +11,7 @@ const CONFIG = {
   tokenFile: path.join(__dirname, "streamertoken2.json"),
   handoffFile: path.join(__dirname, "streamertoken_handoff.json"),
   statsFile: path.join(__dirname, "streamer_stats.json"),
+  debugLog: path.join(__dirname, "streamer_debug.log"),
   ffmpeg: process.env.FFMPEG_PATH || "ffmpeg",
   videoFile: path.join(__dirname, "assets", "video.mp4"),
   width: 320,
@@ -44,7 +45,7 @@ const CONFIG = {
   op16: false,
   qos: false,
   qosEveryMs: 41000,
-  debug: true,
+  debug: false,
   extraEvents: true,
   userPremiumTier: "auto",
   startSciWithViewer: true,
@@ -87,7 +88,28 @@ const uuid = () => crypto.randomUUID();
 const causeOf = e => String((e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || e);
 const pretty = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (c, s) => (pretty && c ? `\x1b[${c}m${s}\x1b[0m` : s);
-const say = (c, ...a) => console.log(paint(c, format(...a)));
+// every line also goes to CONFIG.debugLog, debug lines reach the window only with --debug
+let logFd = null, logSize = 0;
+const toFile = text => {
+  if (logFd === false) return;
+  try {
+    if (logFd === null || logSize > 5e6) {
+      if (logFd !== null) fs.closeSync(logFd);
+      try { if (fs.statSync(CONFIG.debugLog).size > 5e6) fs.renameSync(CONFIG.debugLog, CONFIG.debugLog + ".1"); } catch {}
+      logFd = fs.openSync(CONFIG.debugLog, "a", 0o600);
+      logSize = 0;
+    }
+    const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().replace("T", " ").slice(0, 23);
+    text = String(text).replace(/\x1b\[[0-9;]*m/g, "").replace(/("token"\s*:\s*")[^"]*/gi, "$1…").replace(/(\btoken[:=]\s*)[^\s,"'}]+/gi, "$1…");
+    logSize += fs.writeSync(logFd, `${stamp} ${text.trimStart()}\n`);
+  } catch (e) {
+    logFd = false;
+    console.log(logLine("hint", `could not write ${path.basename(CONFIG.debugLog)} (${e.code || e.message}), going on without it`));
+  }
+};
+const show = (line, plain, debug) => { toFile(plain); if (!debug || CONFIG.debug) console.log(line); };
+const say = (c, ...a) => { const s = format(...a); show(paint(c, s), s); };
+const sayDebug = (...a) => { const s = format(...a); show(paint(90, s), s, true); };
 const TAG_COLOR = { stream: 80, feed: 80, preview: 80, ffmpeg: 80, science: 141, ledger: 43, stats: 43, badge: 43,
   net: 75, gateway: 75, voice: 75, premium: 75, consent: 75 };
 const BAD = /\b(failed|error|could not|cannot|giving up|rejected|not count(ed)?)\b|connection lost/i;
@@ -98,7 +120,16 @@ const logLine = (tag, msg) => {
   const c = tag === "hint" ? 33 : tag === "error" || (tag === "watchdog" && !/^(cap|stopping)\b/.test(msg)) || BAD.test(msg) ? 31 : GOOD.test(msg) ? 32 : 0;
   return `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} · ${paint(c, msg)}`;
 };
-const log = (tag, msg) => console.log(logLine(tag, msg));
+const log = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`);
+const logDebug = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`, true);
+// debug-level, the library's logger, writes to stderr; its WARN and ERROR lines stay visible
+const libLog = { write: s => {
+  for (const l of String(s).split("\n")) {
+    const lvl = (/^\s*([A-Z]+) /.exec(l) || [])[1], bad = /^(WARN|ERROR|FATAL)$/.test(lvl);
+    if (l.trim()) show(paint(lvl === "WARN" ? 33 : bad ? 31 : 90, l), l, !bad);
+  }
+  return true;
+} };
 
 const fmtTimer = s => {
   s = Math.max(0, Math.floor(s));
@@ -234,7 +265,7 @@ async function consentCheck(token, ident, grant) {
     if (!r.ok) { log("consent", `read failed: HTTP ${r.status}`); return; }
     const j = await r.json();
     const off = ["personalization", "usage_statistics"].filter(k => !(j[k] && j[k].consented));
-    if (!off.length) { log("consent", "personalization and usage_statistics are both on"); return; }
+    if (!off.length) { logDebug("consent", "personalization and usage_statistics are both on"); return; }
     log("consent", `OFF: ${off.join(", ")} (streaming badge progress will not count)`);
     if (!grant) { log("consent", "turn on Data & Privacy > Use data to personalize my Discord experience, or set grantConsent: true"); return; }
     const p = await fetch(url, { method: "POST", headers, body: JSON.stringify({ grant: off, revoke: [] }), signal: AbortSignal.timeout(10000) });
@@ -522,7 +553,7 @@ async function previewLoop(token, ident, streamKey, videoFile, alive) {
     try {
       back = (await fetch(url + "?version=" + Date.now(), { headers, signal: AbortSignal.timeout(15000) })).status;
     } catch (e) { back = causeOf(e); }
-    log("preview", `upload #${n} -> ${up}, read back -> ${back}`);
+    logDebug("preview", `upload #${n} -> ${up}, read back -> ${back}`);
     for (let i = 0; i < CONFIG.previewEveryMs / 1000; i++) { if (!alive()) return; await sleep(1000); }
   }
 }
@@ -547,7 +578,7 @@ function handleVoiceMessage(kind, ws, msg, state) {
     const total = Object.values(d.pixelCounts || {}).reduce((a, b) => a + Number(b || 0), 0);
     if (state.pixels[kind] !== total) {
       state.pixels[kind] = total;
-      log(kind, `server reports viewer pixel demand: ${total} (any=${d.any})`);
+      logDebug(kind, `server reports viewer pixel demand: ${total} (any=${d.any})`);
     }
   }
 }
@@ -555,7 +586,7 @@ function handleVoiceMessage(kind, ws, msg, state) {
 function hookWs(kind, ws, state) {
   if (!ws || typeof ws.on !== "function" || state.hooked.has(ws)) return;
   state.hooked.add(ws);
-  log("hook", "attached to " + kind + " socket");
+  logDebug("hook", "attached to " + kind + " socket");
   ws.on("message", (data, isBinary) => {
     let text;
     if (typeof data === "string") text = data;
@@ -577,7 +608,7 @@ function patchVoiceSockets(state) {
     : host && host === state.voiceHost ? "voice"
     : (state.msid.voice ? "stream" : "voice");
   const feed = (sock, url, msg) => {
-    if (!state.hookSaid) { state.hookSaid = true; log("hook", "voice socket messages are being read"); }
+    if (!state.hookSaid) { state.hookSaid = true; logDebug("hook", "voice socket messages are being read"); }
     handleVoiceMessage(kindOf(hostOf(url)), sock, msg, state);
   };
   const patch = WS => {
@@ -635,16 +666,17 @@ function patchVoiceSockets(state) {
             const why = failed.get(host) || (this.__byUs ? "closed here before it was open" : opened ? "the connection dropped" : "could not connect");
             failed.delete(host);
             // the library prints this event with console.error, which on its own shows none of this
-            ev[inspect.custom] = () => logLine(kindOf(host), `connection error (${host}: ${why})${last()}`);
+            const msg = `connection error (${host}: ${why})${last()}`;
+            ev[inspect.custom] = () => { toFile(`${kindOf(host).padEnd(8)} · ${msg}`); return logLine(kindOf(host), msg); };
           });
-          this.addEventListener("close", ev => log(kindOf(host), `socket closed: code ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${this.__byUs ? " (closed here)" : last()}`));
+          this.addEventListener("close", ev => (this.__byUs ? logDebug : log)(kindOf(host), `socket closed: code ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${this.__byUs ? " (closed here)" : last()}`));
         } catch {}
       }
       send(data) {
         try {
           const bin = typeof data !== "string", op = bin ? data[0] : JSON.parse(data).op;
           if (this.__op && op !== 3) this.__op((bin ? ">b" : ">") + op);
-          if (this.__op && !bin && op === 31) log(kindOf(this.__host), "dave: the library could not use a commit or welcome from the server and asked for a new one");
+          if (this.__op && !bin && op === 31) logDebug(kindOf(this.__host), "dave: the library could not use a commit or welcome from the server and asked for a new one");
         } catch {}
         return super.send(data);
       }
@@ -654,7 +686,7 @@ function patchVoiceSockets(state) {
     globalThis.WebSocket = W;
     n++;
   }
-  log("hook", n ? "voice socket hooks installed (" + n + ")" : "no websocket class found to hook");
+  logDebug("hook", n ? "voice socket hooks installed (" + n + ")" : "no websocket class found to hook");
 }
 
 function patchGateway(client) {
@@ -666,7 +698,7 @@ function patchGateway(client) {
     try {
       if (CONFIG.op4Flags && packet && packet.op === 4 && packet.d && packet.d.flags === undefined) {
         packet = { ...packet, d: { ...packet.d, flags: CONFIG.op4Flags } };
-        if (!said) { said = true; log("gateway", `voice-state message sent with flags ${CONFIG.op4Flags}`); }
+        if (!said) { said = true; logDebug("gateway", `voice-state message sent with flags ${CONFIG.op4Flags}`); }
       }
     } catch {}
     return orig(packet);
@@ -879,16 +911,16 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
   if (process.stdout.isTTY) pinLast("  press enter to close this window");
   else console.log("  press enter to close this window");
 }));
-const early = e => { console.error(e); waitForEnter().then(() => process.exit(1)); };
+const early = e => { console.error(e); toFile(format(e)); waitForEnter().then(() => process.exit(1)); };
 const quit = async msg => { say(31, msg); await waitForEnter(); process.exit(1); };
 
 const asHours = a => { const n = Number(a.replace(/\s*h(ours?)?$/i, "")); return a !== "" && n >= 0.25 && n <= 10 ? n : null; };
 const asBreak = a => { const n = Number(a.replace(/\s*(mins?|m)$/i, "")); return a !== "" && Number.isFinite(n) && n >= 15 ? n : null; };
 const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); return a !== "" && Number.isFinite(n) && n >= 0 ? n : null; };
 const OWN = CONFIG.modes.length + 2;
-const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link]`;
+const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--debug]`;
 function readArgs() {
-  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0 };
+  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0, debug: 0 };
   for (let i = 0; i < a.length; i++) {
     const m = /^--([a-z]+)(?:=(.*))?$/.exec(a[i]);
     if (!m || !(m[1] in takes)) return { error: m ? `unknown option --${m[1]}` : `unexpected argument "${a[i]}"` };
@@ -896,7 +928,7 @@ function readArgs() {
     if (v === "" || /^--/.test(v)) return { error: `--${m[1]} needs a value` };
     o[m[1]] = v;
   }
-  const r = { reset: !!o.reset, expect: /^\d+$/.test(o.expect || "") ? o.expect : "", mode: 0, minutes: null, brk: null, hours: null, channel: null };
+  const r = { reset: !!o.reset, debug: !!o.debug, expect: /^\d+$/.test(o.expect || "") ? o.expect : "", mode: 0, minutes: null, brk: null, hours: null, channel: null };
   const bad = error => ({ error });
   if (o.mode !== undefined && !(Number.isInteger(r.mode = Number(o.mode)) && r.mode >= 1 && r.mode <= OWN)) return bad(`--mode: use a number from 1 to ${OWN}`);
   if (o.minutes !== undefined && r.mode !== 1) return bad("--minutes only works with --mode 1");
@@ -910,8 +942,10 @@ function readArgs() {
   return r;
 }
 const ARGS = readArgs();
+if (ARGS.debug) CONFIG.debug = true;
 
 async function main() {
+  toFile(`start · node ${process.version} on ${process.platform} · ${process.argv.slice(2).join(" ")}`);
   process.on("uncaughtException", early).on("unhandledRejection", early);
   if (ARGS.error) { say(31, ARGS.error); console.log(USAGE); await waitForEnter(); process.exit(2); }
   if (ARGS.reset) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
@@ -1023,6 +1057,7 @@ async function main() {
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
   process.env.FFMPEG_PATH = CONFIG.ffmpeg;
   const { Streamer, prepareStream, playStream, Utils, Encoders } = await import("@dank074/discord-video-stream");
+  try { (await import("debug-level")).Log.options({ stream: libLog, colors: false, sonic: false }); } catch {}
 
   const expectId = ARGS.expect;
   let client = new Client();
@@ -1111,13 +1146,13 @@ async function main() {
       else log("premium", `lookup failed: HTTP ${r.status}, using 0`);
     } catch (e) { log("premium", "lookup failed: " + causeOf(e) + ", using 0"); }
     CONFIG.userPremiumTier = pt;
-    log("premium", `account premium_type ${pt}`);
+    logDebug("premium", `account premium_type ${pt}`);
   }
   const initTs = Date.now();
   if (CONFIG.op41) {
     const sendInit = () => {
       if (sendGw({ op: 41, d: { initialization_timestamp: initTs, session_id: ident.heartbeatSession, client_launch_id: ident.launchId } })) {
-        log("gateway", "client-init message (op 41) sent");
+        logDebug("gateway", "client-init message (op 41) sent");
       }
     };
     if (client.isReady && client.isReady()) sendInit(); else client.once("ready", sendInit);
@@ -1298,7 +1333,7 @@ async function main() {
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
   promoStamp = buildPromoStamp(CONFIG.stampOnly && !haveFile);
   const stampOnly = CONFIG.stampOnly && !haveFile && !!promoStamp;
-  log("feed", stampOnly ? "stamp only: the whole stream is the promo stamp" : haveFile ? `looping ${CONFIG.videoFile}${promoStamp ? " with the promo stamp" : ""}` : "no video file, using the animated test pattern");
+  logDebug("feed", stampOnly ? "stamp only: the whole stream is the promo stamp" : haveFile ? `looping ${CONFIG.videoFile}${promoStamp ? " with the promo stamp" : ""}` : "no video file, using the animated test pattern");
   const state = {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
@@ -1380,20 +1415,20 @@ async function main() {
     state.zeroRecv = 0;
     try { ctx0.sfuAddress = (await require("dns").promises.lookup(state.streamHost)).address; } catch {}
     if (state.ctx !== ctx0) return;
-    if (!ctx0.voiceMsid || !ctx0.streamMsid) log("science", "media session ids not captured (socket hook missed), sending without them");
+    if (!ctx0.voiceMsid || !ctx0.streamMsid) logDebug("science", "media session ids not captured (socket hook missed), sending without them");
     state.sciOk = false;
     state.sciBusy = true;
     let ok = false, info = "";
     try { [ok, info] = await science.post(buildStartedEvents(ctx0)); } finally { state.sciBusy = false; }
     if (state.sciActive && state.ctx === ctx0) state.sciOk = ok;
-    log("science", `stream started events (${ctx0.voiceStates} in channel) -> ${info}`);
+    logDebug("science", `stream started events (${ctx0.voiceStates} in channel) -> ${info}`);
     if (CONFIG.extraEvents) {
       const since = state.sciSince;
       setTimeout(async () => {
         if (stopping || !state.sciActive || state.sciSince !== since || !state.ctx) return;
         const roster = Math.max(2, viewers() + 1);
         const [, i2] = await science.post([buildDaveEvent(state.ctx, roster, performance.now() - since)]);
-        log("science", `secure_frames_transition (roster ${roster}) -> ${i2}`);
+        logDebug("science", `secure_frames_transition (roster ${roster}) -> ${i2}`);
       }, rnd(8500, 10500));
     }
   };
@@ -1402,7 +1437,7 @@ async function main() {
     if (!science || !outbox.length || !link.isUp()) return;
     const batch = outbox.splice(0);
     const [ok, info] = await science.post(batch.map(([ty, p, at]) => [ty, p, Date.now() - at]));
-    if (ok) log("science", `sent ${batch.length} queued stream ended event(s) -> ${info}`);
+    if (ok) logDebug("science", `sent ${batch.length} queued stream ended event(s) -> ${info}`);
     else if (!/^\d+$/.test(info)) outbox.unshift(...batch);
     else log("science", `queued ended event rejected: ${info}`);
   };
@@ -1424,15 +1459,15 @@ async function main() {
     state.sciOk = false;
     state.presentSince = 0;
     if (!wasLive || !science) return Promise.resolve();
-    if (!c) { log("science", "no science events were sent for this cycle (nobody else was in the channel)"); return Promise.resolve(); }
+    if (!c) { logDebug("science", "no science events were sent for this cycle (nobody else was in the channel)"); return Promise.resolve(); }
     c.maxViewers = state.maxViewers;
     c.zeroRecvSec = Math.round(state.zeroRecv);
     const ev = buildEndedEvent(c, (performance.now() - since) / 1000);
     const queue = () => { if (outbox.length < 5) outbox.push([ev[0], ev[1], Date.now()]); };
-    if (!link.isUp()) { queue(); log("science", "network is down, stream ended event queued"); return Promise.resolve(); }
+    if (!link.isUp()) { queue(); logDebug("science", "network is down, stream ended event queued"); return Promise.resolve(); }
     return science.post([ev]).then(([ok, info]) => {
-      if (!ok && !/^\d+$/.test(info)) { queue(); log("science", `stream ended event queued (${info})`); }
-      else log("science", `stream ended event -> ${info}`);
+      if (!ok && !/^\d+$/.test(info)) { queue(); logDebug("science", `stream ended event queued (${info})`); }
+      else logDebug("science", `stream ended event -> ${info}`);
     });
   };
 
@@ -1486,10 +1521,11 @@ async function main() {
   process.off("uncaughtException", early).off("unhandledRejection", early);
   process.on("uncaughtException", e => {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
-    if (/Track is not open/i.test(msg)) return say(90, "[warn] track not open yet, ignoring frame");
+    if (/Track is not open/i.test(msg)) return sayDebug("[warn] track not open yet, ignoring frame");
     if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
     if (/ERR_STREAM|write after end|Cannot read propert/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
     console.error(e);
+    toFile(format(e));
     shutdown(1);
   });
   process.on("unhandledRejection", e => log("error", String((e && e.message) || e)));
@@ -1529,7 +1565,7 @@ async function main() {
       if (CONFIG.op22 && (p.t === "STREAM_CREATE" || d.paused === true) && Date.now() - state.lastUnpause > 2000) {
         state.lastUnpause = Date.now();
         sendGw({ op: 22, d: { stream_key: d.stream_key, paused: false } });
-        log("stream", "stream marked unpaused (op 22 paused=false)");
+        logDebug("stream", "stream marked unpaused (op 22 paused=false)");
       }
     } else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && !d.channel_id
                && state.playing && Date.now() - state.leftAt > 5000) {
@@ -1539,16 +1575,12 @@ async function main() {
       state.streamKey = "";
       failCycle(state.cycle, "stream-deleted", d.reason ? `reason: ${d.reason}` : "no reason given");
     }
-    if (CONFIG.debug) {
-      if (p.t === "VOICE_SERVER_UPDATE") say(90, "[raw]", p.t, hostOf(d.endpoint));
-      else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id) say(90, "[raw]", p.t, "channel", d.channel_id);
-      if (/^STREAM_/.test(p.t)) say(90, "[stream]", p.t, d.stream_key || "", d.endpoint ? hostOf(d.endpoint) : "");
-    }
+    if (p.t === "VOICE_SERVER_UPDATE") sayDebug("[raw]", p.t, hostOf(d.endpoint));
+    else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id) sayDebug("[raw]", p.t, "channel", d.channel_id);
+    if (/^STREAM_/.test(p.t)) sayDebug("[stream]", p.t, d.stream_key || "", d.endpoint ? hostOf(d.endpoint) : "");
   });
-  if (CONFIG.debug) {
-    const t0 = Date.now();
-    client.on("debug", m => { m = String(m); if (/VOICE|acknowledged|zombie|\[CLOSE\]/.test(m)) say(90, "[+" + (Date.now() - t0) + "ms]", m.slice(0, 140)); });
-  }
+  const t0 = Date.now();
+  client.on("debug", m => { m = String(m); if (/VOICE|acknowledged|zombie|\[CLOSE\]/.test(m)) sayDebug("[+" + (Date.now() - t0) + "ms]", m.slice(0, 140)); });
 
   for (const ev of ["shardDisconnect", "shardError", "shardReconnecting"]) client.on(ev, () => link.kick());
   state.gwAt = 0;
@@ -1696,7 +1728,7 @@ async function main() {
       let n = -1;
       for (const m of buf.matchAll(/frame=\s*(\d+)/g)) n = Number(m[1]);
       if (n > cyc.frame) { cyc.frame = n; cyc.frameAt = Date.now(); state.lastFrameAt = cyc.frameAt; }
-      if (n >= 0 && Date.now() - last > 10000) { last = Date.now(); say(90, "[ffmpeg] frame", n); }
+      if (n >= 0 && Date.now() - last > 10000) { last = Date.now(); sayDebug("[ffmpeg] frame", n); }
       else if (/error|invalid/i.test(t)) say(31, "[ffmpeg]", t.slice(0, 160));
     });
     return ff;
@@ -1860,4 +1892,4 @@ async function main() {
   await shutdown();
 }
 
-main().catch(async e => { console.error(e); await waitForEnter(); process.exit(1); });
+main().catch(async e => { console.error(e); toFile(format(e)); await waitForEnter(); process.exit(1); });
