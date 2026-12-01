@@ -104,6 +104,8 @@ TIME_DEFAULT_GAMES = 3
 TIME_DEFAULT_HOURS = 10.0
 GAME_TIME_MENU = "Game Time"
 MAX_GAME_HOURS = 24.0
+MIN_GAME_MINUTES = 10  # at most 6 stand-in game starts an hour, rapid game switching looks automated
+MIN_GAME_HOURS = MIN_GAME_MINUTES / 60
 GAME_TIME_LEVELS = (
     (1, "Dabbler", 1.0),
     (2, "Regular", 3.0),
@@ -1976,13 +1978,39 @@ def _cleanup_stand_ins() -> None:
 atexit.register(_cleanup_stand_ins)
 
 
+STUBS_DIR_LOCK: Any = None
+
+
+def _lock_stubs_dir(exclusive: bool) -> bool:
+    """Every running BadgeMaxxer keeps a shared lock on lib/stubs/.lock, so the exclusive one fails while another uses it.
+
+    Windows has no flock, and a running stand-in exe cannot be deleted there anyway.
+    """
+    global STUBS_DIR_LOCK
+    if os.name == "nt":
+        return True
+    import fcntl
+    try:
+        if STUBS_DIR_LOCK is None:
+            (LIB_DIR / "stubs").mkdir(parents=True, exist_ok=True)
+            STUBS_DIR_LOCK = open(LIB_DIR / "stubs" / ".lock", "a")
+        fcntl.flock(STUBS_DIR_LOCK, (fcntl.LOCK_EX | fcntl.LOCK_NB) if exclusive else fcntl.LOCK_SH)
+        return True
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
+
+
 def _purge_stale_stubs() -> None:
-    """Delete per-game stub folders left in lib/stubs by a run that was killed."""
-    with ACTIVE_STAND_INS_LOCK:
-        live = {str(f.root) for f in ACTIVE_STAND_INS if f.root is not None}
-    for folder in (LIB_DIR / "stubs").glob("bm_*"):
-        if str(folder) not in live:
-            shutil.rmtree(folder, ignore_errors=True)
+    """Delete per-game stub folders left in lib/stubs by a run that was killed, not those of another running BadgeMaxxer."""
+    if _lock_stubs_dir(exclusive=True):
+        with ACTIVE_STAND_INS_LOCK:
+            live = {str(f.root) for f in ACTIVE_STAND_INS if f.root is not None}
+        for folder in (LIB_DIR / "stubs").glob("bm_*"):
+            if str(folder) not in live:
+                shutil.rmtree(folder, ignore_errors=True)
+    _lock_stubs_dir(exclusive=False)
 
 
 DISCORD_START_TIMEOUT = 120.0
@@ -2903,13 +2931,15 @@ class ApplicationController:
     def _launch_real_stand_in(self, name: str, exe: str, show_window: bool = True) -> FakeGame | None:
         T = self.terminal
         fake = FakeGame(name, exe, show_window)
+        with ACTIVE_STAND_INS_LOCK:
+            ACTIVE_STAND_INS.append(fake)
         try:
             fake.start()
         except Exception as exc:
+            with ACTIVE_STAND_INS_LOCK:
+                ACTIVE_STAND_INS.remove(fake)
             T.failure("game time", f"{name}: {exc}")
             return None
-        with ACTIVE_STAND_INS_LOCK:
-            ACTIVE_STAND_INS.append(fake)
         T.success("started", f"{name} via {fake.stub} pid={fake.proc.pid if fake.proc else '?'}")
         return fake
 
@@ -2920,12 +2950,19 @@ class ApplicationController:
         """
         T = self.terminal
         T.display_header()
+        too_short: set[float] = set()
 
         def hours_for(title: DetectableTitle) -> float:
             value = hours.get(title.title_id, TIME_DEFAULT_HOURS) if isinstance(hours, dict) else hours
             if value > MAX_GAME_HOURS:
                 T.warning("cap", f"{title.display_name}: {value:g}h exceeds the {MAX_GAME_HOURS:g}h limit, using {MAX_GAME_HOURS:g}h.")
                 value = MAX_GAME_HOURS
+            if value < MIN_GAME_HOURS:
+                if value not in too_short:
+                    too_short.add(value)
+                    T.warning("pace", f"{value:g}h per game is under {MIN_GAME_MINUTES} min, using {MIN_GAME_MINUTES} min "
+                                      f"(at most {60 // MIN_GAME_MINUTES} game starts an hour).")
+                value = MIN_GAME_HOURS
             return value
 
         plan: list[tuple[DetectableTitle, float]] = []
@@ -2942,6 +2979,10 @@ class ApplicationController:
         mode = "same time for each" if not isinstance(hours, dict) else "custom time per game"
         T.log(f"{T.COLOR_PRIMARY}Game Time{T.COLOR_RESET} · {len(plan)} title(s) one by one · {total_hours:,.1f}h total ({mode})")
         T.separator()
+        if not plan:
+            T.failure("game time", "no titles to run")
+            self._pause()
+            return []
 
         if not ensure_discord_ready(T):
             self._pause()
@@ -2950,51 +2991,101 @@ class ApplicationController:
         _purge_stale_stubs()
         launched_titles: list[DetectableTitle] = []
         hours_done = 0.0
+        credited = 0
         stopped = False
-        for number, (title, game_hours) in enumerate(plan, 1):
-            if stopped:
-                break
-            T.log(f"{T.COLOR_PRIMARY}[{number}/{len(plan)}]{T.COLOR_RESET} {title.display_name} · {game_hours:g}h")
-            running: list[FakeGame] = []
-            fake = self._launch_real_stand_in(title.display_name, title.binary_name)
-            if not fake:
-                continue
-            running.append(fake)
-            alt_exe = folder_variant(title)
-            if alt_exe:
-                alt = self._launch_real_stand_in(title.display_name, alt_exe, show_window=False)
-                if alt:
-                    running.append(alt)
-            launched_titles.append(title)
+        next_start = 0.0
+        exits_in_row = 0
+        try:
+            for number, (title, game_hours) in enumerate(plan, 1):
+                if stopped:
+                    break
+                wait = next_start - time.monotonic()
+                if wait > 0:
+                    T.log(f"next game in {wait / 60:.0f} min (at most {60 // MIN_GAME_MINUTES} game starts an hour, Ctrl+C to stop)")
+                    try:
+                        time.sleep(wait)
+                    except KeyboardInterrupt:
+                        T.warning("game time", "stopped early")
+                        stopped = True
+                        break
+                T.log(f"{T.COLOR_PRIMARY}[{number}/{len(plan)}]{T.COLOR_RESET} {title.display_name} · {game_hours:g}h")
+                running: list[FakeGame] = []
+                try:
+                    fake = self._launch_real_stand_in(title.display_name, title.binary_name)
+                    if fake:
+                        running.append(fake)
+                        alt_exe = folder_variant(title)
+                        if alt_exe:
+                            alt = self._launch_real_stand_in(title.display_name, alt_exe, show_window=False)
+                            if alt:
+                                running.append(alt)
+                except KeyboardInterrupt:
+                    _cleanup_stand_ins()
+                    T.warning("game time", "stopped early")
+                    stopped = True
+                    break
+                if not running:
+                    continue
+                launched_titles.append(title)
+                next_start = time.monotonic() + MIN_GAME_MINUTES * 60
 
-            start = time.time()
-            end = start + game_hours * 3600
-            try:
-                while time.time() < end:
-                    left = end - time.time()
-                    alive = sum(f.alive() for f in running)
-                    T.log(f"{title.display_name}: {alive}/{len(running)} process(es) alive · {left / 3600:,.2f}h left · game {number}/{len(plan)} (Ctrl+C to stop)")
-                    time.sleep(min(30.0, max(1.0, left)))
-            except KeyboardInterrupt:
-                T.warning("game time", "stopped early")
-                stopped = True
-            finally:
-                for f in running:
-                    f.stop()
-                    with ACTIVE_STAND_INS_LOCK:
-                        if f in ACTIVE_STAND_INS:
-                            ACTIVE_STAND_INS.remove(f)
-            hours_done += min(game_hours, (time.time() - start) / 3600)
-            if not stopped:
-                T.success("done", f"{title.display_name} ran for {game_hours:g}h")
+                target = game_hours * 3600
+                played = gone = 0.0
+                exited = False
+                last = time.monotonic()
+                try:
+                    while played < target:
+                        left = target - played
+                        alive = sum(f.alive() for f in running)
+                        T.log(f"{title.display_name}: {alive}/{len(running)} process(es) alive · {left / 3600:,.2f}h left · game {number}/{len(plan)} (Ctrl+C to stop)")
+                        nap = min(30.0, max(1.0, left))
+                        time.sleep(nap)
+                        now = time.monotonic()
+                        step, last = min(now - last, nap + 60.0), now  # a longer gap means the PC was asleep
+                        if not any(f.alive() for f in running):
+                            T.warning("game time", f"{title.display_name}: stand-in process exited, moving on")
+                            exited = True
+                            break
+                        if not discord_running():
+                            gone += step
+                            if gone > DISCORD_START_TIMEOUT:
+                                T.warning("discord", "app was closed, stopping Game Time")
+                                stopped = True
+                                break
+                            continue
+                        gone = 0.0
+                        played += step
+                except KeyboardInterrupt:
+                    T.warning("game time", "stopped early")
+                    stopped = True
+                finally:
+                    for f in running:
+                        f.stop()
+                        with ACTIVE_STAND_INS_LOCK:
+                            if f in ACTIVE_STAND_INS:
+                                ACTIVE_STAND_INS.remove(f)
+                ran = min(game_hours, played / 3600)
+                hours_done += ran
+                credited += ran > 0
+                exits_in_row = exits_in_row + 1 if exited else 0
+                if exits_in_row >= 3:
+                    T.failure("game time", "the stand-ins keep exiting on their own (antivirus?), stopping Game Time")
+                    stopped = True
+                if not stopped:
+                    T.success("done", f"{title.display_name} ran for {round(ran, 2):g}h")
+        except KeyboardInterrupt:
+            _cleanup_stand_ins()
+            T.warning("game time", "stopped early")
+            stopped = True
 
         if not launched_titles:
-            T.failure("game time", "No stand-in process could be started for any selected title.")
+            if not stopped:
+                T.failure("game time", "No stand-in process could be started for any selected title.")
             self._pause()
             return []
 
-        T.success("completed", f"{len(launched_titles)} title(s) ran one by one for about {hours_done:,.1f}h total")
-        self.state.total_games_claimed += len(launched_titles)
+        T.success("completed", f"{credited} title(s) ran one by one for about {hours_done:,.1f}h total")
+        self.state.total_games_claimed += credited
         self.state.total_hours_claimed += hours_done
         self.state.persist()
         T.log(f"{T.COLOR_MUTED}note: discord badge progression updates every 24-48h on analytics sync.{T.COLOR_RESET}")
