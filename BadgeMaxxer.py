@@ -682,6 +682,8 @@ class PosixWatcherProcess:
 
 def copy_to_clipboard_posix(text: str) -> bool:
     commands = []
+    if sys.platform == "darwin":
+        commands.append(["pbcopy"])
     if os.environ.get("WAYLAND_DISPLAY"):
         commands.append(["wl-copy"])
     if os.environ.get("DISPLAY"):
@@ -1887,7 +1889,7 @@ def _stub_candidates(show_window: bool = True) -> list[tuple[str, list[str], boo
     else:
         sleep = shutil.which("sleep")
         if sleep:
-            out.append((sleep, ["infinity"], False))
+            out.append((sleep, ["2147483647"], False))  # BSD sleep on macOS rejects "infinity"
     out.append((sys.executable, ["-c", "import time; time.sleep(10**9)"], False))
     return out
 
@@ -2030,6 +2032,7 @@ def _purge_stale_stubs() -> None:
 DISCORD_START_TIMEOUT = 120.0
 DISCORD_SETTLE_SECONDS = 8.0
 DISCORD_PROCESS_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
+DISCORD_PGREP_PATTERN = "discord|discordptb|discordcanary|discord-ptb|discord-canary|discord ptb|discord canary"
 
 
 def discord_running() -> bool:
@@ -2040,11 +2043,69 @@ def discord_running() -> bool:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             ).stdout.lower()
             return any(f'"{name}"' in out for name in DISCORD_PROCESS_NAMES)
-        res = subprocess.run(["pgrep", "-ix", "discord|discordptb|discordcanary|discord-ptb|discord-canary"],
-                             capture_output=True, timeout=10)
-        return res.returncode == 0
+        uid = str(os.geteuid())
+        if subprocess.run(["pgrep", "-u", uid, "-ix", DISCORD_PGREP_PATTERN], capture_output=True, timeout=10).returncode == 0:
+            return True
+        # distro packages that run Discord on the system electron (e.g. Arch discord_arch_electron)
+        return subprocess.run(["pgrep", "-u", uid, "-f", r"discord(-ptb|-canary)?/(resources/)?app\.asar"],
+                              capture_output=True, timeout=10).returncode == 0
     except Exception:
         return False
+
+
+def discord_can_see_games(T: TerminalInterface) -> bool:
+    """Linux: Discord only scans /proc of its own user, and Flatpak/Snap sandboxes hide the stand-ins from it."""
+    if os.name == "nt" or not os.path.isdir("/proc"):
+        return True
+    try:
+        pids = subprocess.run(["pgrep", "-ix", DISCORD_PGREP_PATTERN], capture_output=True, text=True, timeout=10).stdout.split()
+    except Exception:
+        return True
+    kinds = set()
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                exe = fh.read().decode("utf-8", "ignore")
+            with open(f"/proc/{pid}/cgroup", encoding="utf-8", errors="ignore") as fh:
+                cgroup = fh.read()
+            with open(f"/proc/{pid}/status", encoding="utf-8", errors="ignore") as fh:
+                uid = next(int(line.split()[1]) for line in fh if line.startswith("Uid:"))
+        except (OSError, ValueError, StopIteration):
+            continue
+        if exe.startswith("/app/") or "app-flatpak-" in cgroup:
+            kinds.add("flatpak")
+        elif uid != os.geteuid():
+            kinds.add("user")
+        elif exe.startswith("/snap/") or "snap.discord" in cgroup:
+            kinds.add("snap")
+        else:
+            kinds.add("native")
+    if not kinds or "native" in kinds:
+        return True
+    if "snap" in kinds:
+        T.warning("discord", "Snap Discord only sees games after: snap connect discord:system-observe")
+        return True
+    if "user" in kinds:
+        T.failure("discord", "Discord runs as another user, it only sees games of its own user, start BadgeMaxxer without sudo")
+    else:
+        T.failure("discord", "Flatpak Discord cannot see other programs, so it never detects games, use the .deb/.rpm/.tar.gz app")
+    return False
+
+
+OTHER_DISCORD_CLIENTS = ("Vesktop", "Equibop", "Legcord", "ArmCord", "WebCord")
+
+
+def other_discord_client() -> str:
+    """Name of a running third-party client (POSIX). Their game detection is not known to count for Game Time."""
+    if os.name == "nt":
+        return ""
+    for name in OTHER_DISCORD_CLIENTS:
+        try:
+            if subprocess.run(["pgrep", "-if", name.lower()], capture_output=True, timeout=10).returncode == 0:
+                return name
+        except Exception:
+            return ""
+    return ""
 
 
 def discord_ipc_ready() -> bool:
@@ -2057,15 +2118,61 @@ def discord_ipc_ready() -> bool:
             except OSError:
                 pass
             return any(os.path.exists(f"\\\\.\\pipe\\discord-ipc-{i}") for i in range(10))
-        runtime = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
-        return any(glob.glob(os.path.join(runtime, *parts)) for parts in (
-            ("discord-ipc-*",), ("app", "com.discordapp.Discord", "discord-ipc-*"),
-        ))
+        runtimes = [os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("TMPDIR"), "/tmp"]
+        tmpdir = os.environ.get("TMPDIR")
+        if sys.platform == "darwin" and tmpdir:
+            runtimes.append(os.path.dirname(tmpdir.rstrip("/")))  # Discord sometimes puts it one level above $TMPDIR
+        found = [os.path.normpath(path) for runtime in dict.fromkeys(r for r in runtimes if r) for parts in (
+            ("discord-ipc-*",), ("snap.discord", "discord-ipc-*"),
+            ("app", "com.discordapp.Discord", "discord-ipc-*"), ("app", "com.discordapp.DiscordCanary", "discord-ipc-*"),
+        ) for path in glob.glob(os.path.join(runtime, *parts))]
+        listening = _listening_unix_sockets()
+        if listening is None:
+            return bool(found)
+        return any(path in listening for path in found)
     except Exception:
         return False
 
 
-def launch_discord() -> bool:
+def _listening_unix_sockets() -> set[str] | None:
+    """Paths of listening unix sockets from /proc/net/unix (a crashed Discord leaves its socket file behind), None without /proc."""
+    try:
+        with open("/proc/net/unix", encoding="utf-8", errors="replace") as fh:
+            rows = fh.read().splitlines()[1:]
+    except OSError:
+        return None
+    paths = set()
+    for row in rows:
+        cols = row.split(None, 7)
+        if len(cols) == 8 and int(cols[3], 16) & 0x10000:  # __SO_ACCEPTCON: listen() was called
+            paths.add(os.path.normpath(cols[7]))
+    return paths
+
+
+DISCORD_VARIANTS = (  # profile folder, macOS app name, launcher names on PATH
+    ("discord", "Discord", ("discord", "Discord")),
+    ("discordptb", "Discord PTB", ("discord-ptb", "DiscordPTB")),
+    ("discordcanary", "Discord Canary", ("discord-canary", "DiscordCanary")),
+)
+
+
+def _discord_variants_by_last_use() -> list[tuple[str, str, tuple[str, ...]]]:
+    """Stable, PTB and Canary, the one started last first (each start and exit changes its profile folder's SingletonLock)."""
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+
+    def last_use(variant: tuple[str, str, tuple[str, ...]]) -> float:
+        try:
+            return (base / variant[0]).stat().st_mtime
+        except OSError:
+            return 0.0
+
+    return sorted(DISCORD_VARIANTS, key=last_use, reverse=True)
+
+
+def launch_discord(use_link: bool = True) -> bool:
     """Start the installed Discord app. Windows uses its Update.exe launcher, then the discord:// link."""
     quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     try:
@@ -2081,13 +2188,19 @@ def launch_discord() -> bool:
                         return True
             os.startfile("discord://")  # type: ignore[attr-defined]
             return True
-        for name in ("discord", "Discord", "discord-ptb", "discord-canary", "DiscordPTB", "DiscordCanary"):
-            path = shutil.which(name)
-            if path:
-                subprocess.Popen([path], start_new_session=True, **quiet)
-                return True
+        variants = _discord_variants_by_last_use()
+        if sys.platform == "darwin" and shutil.which("open"):
+            for _, app, _ in variants:
+                if subprocess.run(["open", "-a", app], timeout=20, **quiet).returncode == 0:
+                    return True
+        for _, _, names in variants:
+            for name in names:
+                path = shutil.which(name)
+                if path:
+                    subprocess.Popen([path], start_new_session=True, **quiet)
+                    return True
         opener = shutil.which("xdg-open")
-        if opener:
+        if opener and use_link:  # the discord:// link may belong to a third-party client
             subprocess.Popen([opener, "discord://"], start_new_session=True, **quiet)
             return True
     except Exception:
@@ -2098,18 +2211,33 @@ def launch_discord() -> bool:
 def ensure_discord_ready(T: TerminalInterface) -> bool:
     """Make sure the Discord app is open before the stand-in games start. If it is closed, start it and wait."""
     if discord_running():
+        if not discord_can_see_games(T):
+            return False
         T.success("discord", "app is open")
         return True
+    if os.name != "nt" and os.geteuid() == 0:
+        T.failure("discord", "BadgeMaxxer runs as root (sudo), Discord only sees games of its own user, start it without sudo")
+        return False
+    other = other_discord_client()
+    if other:
+        T.warning("discord", f"{other} is open, but Game Time is only known to count with the official Discord app")
     T.warning("discord", "app is not open, starting it")
-    if not launch_discord():
+    if not launch_discord(use_link=not other):
+        if other:
+            T.warning("discord", "the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download")
         T.warning("discord", "could not find the app to start, open Discord yourself, waiting for it")
     start = time.time()
     try:
         while not discord_running():
             if time.time() - start > DISCORD_START_TIMEOUT:
                 T.failure("discord", f"Discord did not start within {DISCORD_START_TIMEOUT:g}s")
+                other = other_discord_client()
+                if other:
+                    T.warning("discord", f"{other} is open, but Game Time is only known to count with the official Discord app")
                 return False
             time.sleep(1.0)
+        if not discord_can_see_games(T):
+            return False
         T.log("Discord started, waiting for it to finish loading")
         last = time.time()
         while not discord_ipc_ready():
