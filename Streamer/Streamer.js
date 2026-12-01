@@ -13,6 +13,7 @@ const CONFIG = {
   width: 320,
   height: 180,
   fps: 10,
+  stampOnly: true,
   bitrateKbps: 120,
   maxBitrateKbps: 160,
   withAudio: true,
@@ -411,11 +412,51 @@ const buildEndedEvent = (c, seconds) => {
   }];
 };
 
+let promoStamp = "", ffmpegFilters = "";
+
+function buildPromoStamp(alone) {
+  const W = CONFIG.width, H = CONFIG.height;
+  const font = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/DejaVuSans-Bold.ttf",
+    "/data/data/com.termux/files/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    (process.env.WINDIR || "C:/Windows") + "/Fonts/arialbd.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+  ].find(f => fs.existsSync(f));
+  if (!font) { log("feed", "promo stamp skipped: no bold font found (Debian/Ubuntu: apt install fonts-dejavu-core)"); return ""; }
+  if (!/ drawtext /.test(ffmpegFilters)) { log("feed", "promo stamp skipped: this ffmpeg has no drawtext filter"); return ""; }
+  const fp = font.replace(/\\/g, "/").replace(/:/g, "\\:");
+  const fit = (txt, frac) => Math.max(8, Math.min(Math.round(H * frac), Math.floor((W * 0.84) / (txt.length * 0.64))));
+  const line = (txt, frac, yFrac, color, extra = "") =>
+    "drawtext=fontfile='" + fp + "':text='" + txt + "':fontsize=" + fit(txt, frac) + ":fontcolor=" + color +
+    ":x=(w-text_w)/2:y=" + Math.round(H * yFrac) + extra;
+  const box = "x=iw*0.06:y=ih*0.12:w=iw*0.88:h=ih*0.76";
+  const plus = "drawtext=fontfile='" + fp + "':text='+':fontsize=" + Math.round(H * 0.32) + ":fontcolor=0xF5C542:x='(w-text_w)*(1-abs(mod(t/7,2)-1))':y='(h-text_h)*(1-abs(mod(t/7,2)-1))'";
+  return [
+    ...(alone ? [plus] : []),
+    "drawbox=" + box + ":color=black@0.62:t=fill",
+    "drawbox=" + box + ":color=0xF5C542@0.95:t=2",
+    line("BADGEMAXXER", 0.13, 0.19, "white", ":alpha='0.82+0.18*sin(2*PI*t)'"),
+    line("Free Discord badge leveling", 0.07, 0.40, "0xC8C8D8"),
+    line("Level your badges while you sleep", 0.075, 0.50, "0xF5C542"),
+    line("github.com/ItzMeShadow999/badgemaxxer", 0.065, 0.63, "white"),
+    line("discord.gg/GTTXmTkDrs", 0.09, 0.72, "0x8EA1FF"),
+  ].join(",");
+}
+
+const stampSource = () => `color=c=0x16161d:s=${CONFIG.width}x${CONFIG.height}:r=${CONFIG.fps}`;
+
 function grabFrame(videoFile) {
-  const input = videoFile
-    ? ["-ss", "1", "-i", videoFile]
+  const stampOnly = !videoFile && CONFIG.stampOnly && promoStamp;
+  const input = stampOnly ? ["-f", "lavfi", "-i", stampSource()]
+    : videoFile ? ["-ss", "1", "-i", videoFile]
     : ["-f", "lavfi", "-i", `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=1`];
-  const args = ["-hide_banner", "-loglevel", "error", ...input, "-frames:v", "1", "-vf", "scale=320:-2", "-f", "image2", "-c:v", "mjpeg", "pipe:1"];
+  const vf = stampOnly ? `setpts=PTS+${(Math.random() * 14).toFixed(2)}/TB,${promoStamp},scale=320:-2`
+    : promoStamp ? `scale=${CONFIG.width}:${CONFIG.height},${promoStamp},scale=320:-2` : "scale=320:-2";
+  const args = ["-hide_banner", "-loglevel", "error", ...input, "-frames:v", "1", "-vf", vf, "-f", "image2", "-c:v", "mjpeg", "pipe:1"];
   return new Promise(res => {
     execFile(CONFIG.ffmpeg, args, { encoding: "buffer", maxBuffer: 8 * 1024 * 1024, timeout: 30000 }, (err, stdout) => res(err ? null : stdout));
   });
@@ -424,7 +465,7 @@ function grabFrame(videoFile) {
 function checkFfmpeg() {
   const list = what => String(execFileSync(CONFIG.ffmpeg, ["-hide_banner", what], { encoding: "utf8", timeout: 30000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }));
   let encoders, filters;
-  try { encoders = list("-encoders"); filters = list("-filters"); }
+  try { encoders = list("-encoders"); filters = ffmpegFilters = list("-filters"); }
   catch (e) { return `ffmpeg could not be started (${CONFIG.ffmpeg}: ${e.code || e.message}). Install ffmpeg, or point FFMPEG_PATH to it, then start again`; }
   if (!/ libx264 /.test(encoders)) return "this ffmpeg has no libx264 encoder, the stream needs it. Install a full ffmpeg build (Fedora: ffmpeg from RPM Fusion instead of ffmpeg-free, openSUSE: ffmpeg from Packman), then start again";
   if (CONFIG.withAudio && !(/ azmq /.test(filters) && / libopus /.test(encoders))) {
@@ -1073,7 +1114,9 @@ async function main() {
   let durationSec = durationMin * 60;
 
   const haveFile = !!(CONFIG.videoFile && fs.existsSync(CONFIG.videoFile));
-  log("feed", haveFile ? `looping ${CONFIG.videoFile}` : "no video file, using the animated test pattern");
+  promoStamp = buildPromoStamp(CONFIG.stampOnly && !haveFile);
+  const stampOnly = CONFIG.stampOnly && !haveFile && !!promoStamp;
+  log("feed", stampOnly ? "stamp only: the whole stream is the promo stamp" : haveFile ? `looping ${CONFIG.videoFile}${promoStamp ? " with the promo stamp" : ""}` : "no video file, using the animated test pattern");
   const state = {
     hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
@@ -1439,10 +1482,10 @@ async function main() {
     const out = ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"];
     const args = haveFile
       ? ["-re", "-stream_loop", "-1", "-i", CONFIG.videoFile, "-map", "0:v:0", ...(CONFIG.withAudio ? ["-map", "0:a:0?"] : []),
-        "-vf", `scale=${CONFIG.width}:${CONFIG.height}`, "-r", String(CONFIG.fps), ...out,
+        "-vf", `scale=${CONFIG.width}:${CONFIG.height}${promoStamp ? "," + promoStamp : ""}`, "-r", String(CONFIG.fps), ...out,
         ...(CONFIG.withAudio ? ["-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"]
-      : ["-re", "-f", "lavfi", "-i", `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=${CONFIG.fps}`,
-        ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...out,
+      : ["-re", "-f", "lavfi", "-i", stampOnly ? stampSource() : `testsrc2=size=${CONFIG.width}x${CONFIG.height}:rate=${CONFIG.fps}`,
+        ...(CONFIG.withAudio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] : []), ...(promoStamp ? ["-vf", promoStamp] : []), ...out,
         ...(CONFIG.withAudio ? ["-af", "volume=0.001", "-c:a", "libopus"] : ["-an"]), "-f", "matroska", "pipe:1"];
     const ff = process.platform === "win32"
       ? spawn(CONFIG.ffmpeg, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true })

@@ -36,7 +36,7 @@
 
 - **Game Time** (patched by Discord): few titles, long sessions. Defaults to 3 games for 10h each. Discord stopped counting these sessions in November 2026, so progress will most likely not move. The option stays in case that changes.
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each.
-- **Streaming**: real Go Live with `Streamer/assets/video.mp4` if you put a video there, otherwise a generated test video, run by `Streamer/Streamer.js` (Node.js) in its own window. It streams for the minutes you enter there, or until you stop it.
+- **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. It streams for the minutes you enter there, or until you stop it.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Game Time is not part of it, run it from its own menu.
 - **Inspect Profile**: lists the badges currently on your account.
 - **HypeSquad Picker**: joins or leaves a HypeSquad house (Bravery, Brilliance, Balance) with the same account.
