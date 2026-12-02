@@ -36,7 +36,7 @@
 
 - **Game Time** (patched by Discord): few titles, long sessions. Defaults to 3 games for 10h each. Discord stopped counting these sessions in November 2026, so progress will most likely not move. The option stays in case that changes.
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each.
-- **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them, it asks nothing.
+- **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them. For a set time it first asks how long, the streamer itself asks nothing.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
 - **Inspect Profile**: lists the badges currently on your account.
 - **HypeSquad Picker**: joins or leaves a HypeSquad house (Bravery, Brilliance, Balance) with the same account.
@@ -49,7 +49,7 @@
 - `websockets` and `davey` (0.2.0 or newer) for the Watcher (voice and stream connection with DAVE encryption). The installers and BadgeMaxxer install them for you if missing.
 - `pillow` (optional): the HypeSquad picker shows its house icons with it, on 24-bit color terminals, and installs it on its first start. Without it the picker runs without icons.
 - `truststore` (Python 3.10 or newer, optional): certificates are checked through the system like in a browser. The installers add it.
-- For Streaming: Node.js 22.18 or newer with `npm`, and a release build of `ffmpeg` on PATH (development builds with a version like `N-129150` break the stream). BadgeMaxxer offers to install Node.js and ffmpeg if they are missing, and installs the two npm packages from `Streamer/package.json` into `Streamer/` on first use.
+- For Streaming: Node.js 22.18 or newer with `npm`, and a release build of `ffmpeg` on PATH (development builds with a version like `N-129150` break the stream). BadgeMaxxer offers to install Node.js and ffmpeg if they are missing, and installs the two npm packages from `Streamer/package.json` into `Streamer/` on first use. On x86_64 Linux the streamer needs glibc 2.38 or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer).
 
 ## Quick run
 
@@ -68,6 +68,12 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
 ```
 
 This downloads BadgeMaxxer, the Watcher, the streamer and the HypeSquad picker into `~/BadgeMaxxer`, installs the Python packages that are missing into a virtual environment at `~/BadgeMaxxer/.venv` (packages already there are skipped), and starts it. Your `session.json` is never overwritten. On Debian and Ubuntu it first installs missing system packages (`python3-venv`, `curl`, `nodejs`, `npm`, `ffmpeg`) with `sudo apt-get`. The Watcher and the streamer open in a new tab of the terminal BadgeMaxxer runs in (tmux, Konsole, GNOME Terminal, Ptyxis, WezTerm, kitty with remote control), otherwise in a new window of your desktop's terminal. Set `TERMINAL` to always use a new window of that terminal.
+
+On Android, run the Linux command in Termux. Plain Termux cannot run the streamer, so for Streaming install `proot-distro` Debian and run the command inside it. Game Time needs the Discord desktop app on the same device and does not work on a phone.
+
+### Update
+
+Close BadgeMaxxer, the Watcher and the streamer, then run the install command again. It replaces the program files with the latest release and keeps your logins, settings and streamed hours.
 
 ### Verified installs
 
