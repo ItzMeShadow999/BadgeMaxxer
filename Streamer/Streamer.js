@@ -3,7 +3,7 @@ const path = require("path");
 const crypto = require("crypto");                                const readline = require("readline");
 const { spawn, execFile, execFileSync } = require("child_process");
 const tcp = require("net");
-const { format, inspect } = require("util");
+const { format } = require("util");
 
 const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
 
@@ -603,7 +603,7 @@ function hookWs(kind, ws, state) {
   ws.on("error", e => log(kind, `socket error: ${causeOf(e)}`));
 }
 
-function patchVoiceSockets(state) {
+function patchVoiceSockets(state, Base) {
   const kindOf = host => host && host === state.streamHost ? "stream"
     : host && host === state.voiceHost ? "voice"
     : (state.msid.voice ? "stream" : "voice");
@@ -629,6 +629,20 @@ function patchVoiceSockets(state) {
     WS.prototype.__tokerEmit = true;
     return true;
   };
+  // one error line per connection and 10s, the ones in between are counted
+  const errs = new Map();
+  const errDone = key => {
+    const e = errs.get(key);
+    if (e && e.n) log(e.tag, `${e.msg} · repeated ${e.n === 1 ? "once" : e.n + " times"}`);
+    if (e) e.n = 0;
+  };
+  const sayError = (key, tag, msg, ops) => {
+    const e = errs.get(key);
+    if (e) { e.n++; e.msg = msg; return toFile(`${tag.padEnd(8)} · ${msg}${ops}`); }
+    log(tag, msg + ops);
+    errs.set(key, { tag, msg, n: 0 });
+    setTimeout(() => { errDone(key); errs.delete(key); }, 10000).unref();
+  };
   let n = 0;
   try { if (patch(require("ws"))) n++; } catch {}
   for (const [k, m] of Object.entries(require.cache)) {
@@ -641,6 +655,13 @@ function patchVoiceSockets(state) {
     const media = r => { const h = hostOf(r && r.origin); return /discord\.media/.test(h) ? h : ""; };
     dc.subscribe("undici:request:headers", m => { const h = media(m.request); if (h && m.response.statusCode !== 101) failed.set(h, `HTTP ${m.response.statusCode}`); });
     dc.subscribe("undici:request:error", m => { const h = media(m.request); if (h) failed.set(h, (m.error && m.error.code) || causeOf(m.error)); });
+    // the library prints every socket error event with console.error, a bare event goes to the file only
+    const consoleError = console.error;
+    console.error = (...a) => {
+      const ev = a[0];
+      if (a.length !== 1 || !(ev instanceof Event) || ev.type !== "error") return consoleError.apply(console, a);
+      if (typeof ev.__say === "function") ev.__say(); else toFile(format(ev));
+    };
     class W extends NW {
       constructor(...a) {
         super(...a);
@@ -666,10 +687,10 @@ function patchVoiceSockets(state) {
             const why = failed.get(host) || (this.__byUs ? "closed here before it was open" : opened ? "the connection dropped" : "could not connect");
             failed.delete(host);
             // the library prints this event with console.error, which on its own shows none of this
-            const msg = `connection error (${host}: ${why})${last()}`;
-            ev[inspect.custom] = () => { toFile(`${kindOf(host).padEnd(8)} · ${msg}`); return logLine(kindOf(host), msg); };
+            ev.__say = () => sayError(this.__conn || kindOf(host), kindOf(host), `connection error (${host}: ${why})`, last());
           });
-          this.addEventListener("close", ev => (this.__byUs ? logDebug : log)(kindOf(host), `socket closed: code ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${this.__byUs ? " (closed here)" : last()}`));
+          // a socket that never opened says why in its error line already
+          this.addEventListener("close", ev => (this.__byUs || !opened ? logDebug : log)(kindOf(host), `socket closed: code ${ev.code}${ev.reason ? ` "${ev.reason}"` : ""}${this.__byUs ? " (closed here)" : last()}`));
         } catch {}
       }
       send(data) {
@@ -685,6 +706,50 @@ function patchVoiceSockets(state) {
     W.__tokerWs = true;
     globalThis.WebSocket = W;
     n++;
+  }
+  if (Base && Base.prototype && typeof Base.prototype.start === "function" && !Base.prototype.__tokerStart) {
+    const start = Base.prototype.start;
+    const kindOfConn = conn => ("streamKey" in conn ? "stream" : "voice");
+    const run = conn => {
+      // discord sends no address while it moves the connection to another server, the library would try "wss://null"
+      if (!conn.server && conn.status.hasToken) return logDebug(kindOfConn(conn), "no server address from discord, waiting for the next one");
+      const prev = conn.ws;
+      start.call(conn);
+      const ws = conn.ws;
+      if (!ws || ws === prev) return;
+      ws.__conn = conn;
+      const ok = ev => {
+        try { if (typeof ev.data !== "string" || ![2, 9].includes(JSON.parse(ev.data).op)) return; } catch { return; }
+        ws.removeEventListener("message", ok);
+        ws.__ok = true;
+        conn.__fails = 0;
+        errDone(conn);
+      };
+      ws.addEventListener("message", ok);
+    };
+    // the library tries a closed socket again at once, also after a try that failed, so a server that refuses it gets hundreds of tries a second
+    Base.prototype.start = function () {
+      const prev = this.ws;
+      if (this.__wait) { clearTimeout(this.__wait); this.__wait = null; }
+      else if (this.status.resuming && !this.status.started && prev && prev.readyState === 3 && !prev.__retried) {
+        prev.__retried = true;
+        this.__fails = prev.__ok ? 0 : (this.__fails || 0) + 1;
+        if (this.__fails >= 5) {
+          const kind = kindOfConn(this);
+          this.status.resuming = false;
+          this._closed = true;
+          try { this._webRtcWrapper.close(); } catch {}
+          errDone(this);
+          return log(kind, `${kind} connection to ${hostOf(prev.url)} failed ${this.__fails} times in a row, giving up on it`);
+        }
+        if (this.__fails) {
+          this.__wait = setTimeout(() => { this.__wait = null; if (!this._closed) run(this); }, 1000 * 2 ** (this.__fails - 1));
+          return;
+        }
+      }
+      run(this);
+    };
+    Base.prototype.__tokerStart = true;
   }
   logDebug("hook", n ? "voice socket hooks installed (" + n + ")" : "no websocket class found to hook");
 }
@@ -1056,7 +1121,7 @@ async function main() {
 
   const { Client } = require("@lng2004/discord.js-selfbot-v13");
   process.env.FFMPEG_PATH = CONFIG.ffmpeg;
-  const { Streamer, prepareStream, playStream, Utils, Encoders } = await import("@dank074/discord-video-stream");
+  const { Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection } = await import("@dank074/discord-video-stream");
   try { (await import("debug-level")).Log.options({ stream: libLog, colors: false, sonic: false }); } catch {}
 
   const expectId = ARGS.expect;
@@ -1342,7 +1407,7 @@ async function main() {
     runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
-  patchVoiceSockets(state);
+  patchVoiceSockets(state, BaseMediaConnection);
   let stopping = false;
   let hookTimer = null, liveTimer = null, tickTimer = null, statusTimer = null, qosTimer = null, wdTimer = null, badgeTimer = null;
 
@@ -1642,7 +1707,8 @@ async function main() {
       return failCycle(cyc, "stream-lost", sc && sc._closed ? "the stream connection was closed" : "no stream connection");
     }
     if (idle > (state.live ? CONFIG.freezeMs : CONFIG.firstFrameMs)) return failCycle(cyc, "frozen", `frame ${cyc.frame}, no new frame for ${Math.round(idle / 1000)}s`);
-    if (!streamer.voiceConnection && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", "voice connection is gone");
+    const vc = streamer.voiceConnection;
+    if ((!vc || vc._closed) && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", vc ? "the voice connection was closed" : "voice connection is gone");
     if (!gatewayReady()) {
       if (!state.gwDownSince) state.gwDownSince = now;
       if (now - state.gwDownSince > CONFIG.gatewayDownMs) { state.gwDownSince = 0; failCycle(cyc, "gateway-down", `gateway not ready for ${CONFIG.gatewayDownMs / 1000}s`); }
