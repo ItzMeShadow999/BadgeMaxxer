@@ -3675,7 +3675,7 @@ class ApplicationController:
         if options[idx] == "Until I stop it":
             return 0
         if options[idx] == "Custom minutes...":
-            return self._ask_number("Minutes to stream", minutes or 60, 1)
+            return self._ask_number("Minutes that count for the badge", minutes or 60, 1)
         return minutes
 
     def trigger_streaming(self) -> None:

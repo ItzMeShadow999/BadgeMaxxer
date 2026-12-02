@@ -807,7 +807,7 @@ async function readBadge(token, ident) {
   throw new Error("no Streaming badge in the response");
 }
 
-const newLedger = saved => ({ countedSec: 0, inflightSec: 0, lastBadge: null, holdBadge: null, capHold: false, ...(saved || {}) });
+const newLedger = saved => ({ countedSec: 0, inflightSec: 0, lastBadge: null, ...(saved || {}) });
 const commitLive = (L, sec) => { if (sec > 0) { const c = Math.min(sec, L.carrySec || 0); L.carrySec = (L.carrySec || 0) - c; L.countedSec += sec - c; } L.inflightSec = 0; };
 const budgetSec = L => capSec() - L.countedSec;
 function badgeSeen(L, cur) {
@@ -816,7 +816,7 @@ function badgeSeen(L, cur) {
   L.lastBadge = cur;
   return changed;
 }
-function releaseHold(L) { L.countedSec = 0; L.inflightSec = 0; L.capHold = false; L.holdBadge = null; }
+function releaseHold(L) { L.countedSec = 0; L.inflightSec = 0; }
 
 const https = require("https");
 const HARD_ERR = /^err (ENETUNREACH|EHOSTUNREACH|ENETDOWN|EAI_AGAIN|ENOTFOUND)$/;
@@ -1245,9 +1245,15 @@ async function main() {
   statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, key: ledgerKey };
   if (stats[oldKey] && !stats[ledgerKey]) {
     // the ledger had no account id before, the lock keeps two windows from both taking it over
-    const lock = CONFIG.statsFile + ".lock";
+    const lock = CONFIG.statsFile + ".lock", takeLock = () => fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
     try {
-      fs.writeFileSync(lock, "", { flag: "wx" });
+      try { takeLock(); } catch (e) {
+        const age = Date.now() - fs.statSync(lock).mtimeMs, pid = Number(fs.readFileSync(lock, "utf8"));
+        if (e.code !== "EEXIST" || (age < 60000 && (!pid || running(pid)))) throw e;
+        fs.unlinkSync(lock);
+        takeLock();
+        logDebug("ledger", "removed a stale lock of the ledger takeover");
+      }
       try {
         const cur = JSON.parse(fs.readFileSync(CONFIG.statsFile, "utf8"));
         if (cur[oldKey] && !cur[ledgerKey]) {
@@ -1261,7 +1267,6 @@ async function main() {
     } catch {}
   }
   const ledger = stats[ledgerKey] = newLedger(stats[ledgerKey]);
-  ledger.capHold = false; ledger.holdBadge = null;
   if (!Number.isFinite(ledger.breakUntil)) ledger.breakUntil = 0;
   const staleMs = 3 * CONFIG.ledgerCheckpointSec * 1000;
   if (ledger.inflightSec > 0 && Date.now() - (ledger.inflightAt || 0) < staleMs && running(ledger.inflightPid)) {
@@ -1297,11 +1302,7 @@ async function main() {
         log("badge", `streaming hours: ${b.current}`);
         badgeLogged = b.current;
       }
-      if (ledger.capHold && ledger.holdBadge === null) ledger.holdBadge = b.current;
-      if (ledger.capHold && ledger.holdBadge !== null && b.current !== ledger.holdBadge) {
-        log("ledger", `badge moved ${ledger.holdBadge} -> ${b.current}, hold released, new session`);
-        releaseHold(ledger);
-      } else if (changed && !ledger.capHold && !quickMode && b.current > prev && (ledger.countedSec > 0 || ledger.inflightSec > 0)) {
+      if (changed && !quickMode && b.current > prev && (ledger.countedSec > 0 || ledger.inflightSec > 0)) {
         const rise = (b.current - prev) * 3600, before = ledger.countedSec;
         const take = Math.min(before, rise);
         ledger.countedSec = before - take;
@@ -1309,7 +1310,7 @@ async function main() {
         ledger.carrySec = (ledger.carrySec || 0) + Math.min(rise - take, room);
         if (ledger.countedSec < (ledger.sawFrac ? 300 : 3600)) ledger.countedSec = 0;
         log("ledger", `badge rose ${prev} -> ${b.current} (+${hrs(rise)}h): stored ${hrs(before)}h -> ${hrs(ledger.countedSec)}h${ledger.carrySec > 0 ? `, ${hrs(ledger.carrySec)}h of the running session already shows` : ""}`);
-      } else if (changed && !ledger.capHold) {
+      } else if (changed) {
         log("ledger", "badge number changed");
       }
       saveStats(stats);
@@ -1321,7 +1322,7 @@ async function main() {
   for (let i = 1; i <= 6 && !gotBadge; i++) { gotBadge = await pollBadge(); if (!gotBadge && i < 6) await sleep(5000); }
   if (!gotBadge && ledger.lastBadge === null && !quickMode) { say(31, "cannot read the badge progress, so there is no baseline. check the token and the network, or pick one of the fixed modes, they do not need it"); await waitForEnter(); process.exit(1); }
   if (!gotBadge) log("badge", ledger.lastBadge === null ? "no reading, the fixed modes go on without it" : "no fresh reading, going on with the last saved one");
-  log("ledger", `counted this round ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge ${ledger.lastBadge}${ledger.capHold ? " · holding for a badge change" : ""}`);
+  log("ledger", `counted this round ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge ${ledger.lastBadge}`);
 
   const isVoice = c => c && (c.type === "GUILD_VOICE" || c.type === "GUILD_STAGE_VOICE");
   // servers discord sends as unavailable at login have no name and no channels in the library
@@ -1401,7 +1402,7 @@ async function main() {
 
   let durationMin = ARGS.minutes || 0;
   while (!quickMode && !ARGS.mode) {
-    const durIn = await ask("duration in streaming minutes (blank or 0 = until Ctrl+C): ");
+    const durIn = await ask("duration in minutes that count for the badge (blank or 0 = until Ctrl+C): ");
     if (!durIn.replace(/[\s,_]/g, "")) break;
     const n = asMinutes(durIn);
     if (n !== null) { durationMin = n; break; }
@@ -1442,7 +1443,7 @@ async function main() {
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
-    runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
+    runCounted: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
     elsewhere: elsewhereIn(channel.guild),
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
@@ -1647,14 +1648,14 @@ async function main() {
     else if (/^duration\b/.test(w)) {
       const arg = w.replace(/^duration\s*/, "");
       const num = parseFloat(arg.replace("+", ""));
-      if (!arg || !Number.isFinite(num) || num < 0) log("stream", `duration is ${durationMin ? durationMin + " min" : "unlimited"} · streamed ${(state.activeSec / 60).toFixed(1)} min · usage: duration 90 | duration +30 | duration 0`);
+      if (!arg || !Number.isFinite(num) || num < 0) log("stream", `duration is ${durationMin ? durationMin + " min" : "unlimited"} · counted ${(state.runCounted / 60).toFixed(1)} min · usage: duration 90 | duration +30 | duration 0`);
       else {
-        durationMin = arg.startsWith("+") ? durationMin + num : num;
+        durationMin = arg.startsWith("+") ? Math.round(((durationMin || state.runCounted / 60) + num) * 10) / 10 : num;
         durationSec = durationMin * 60;
-        log("stream", `duration now ${durationMin ? durationMin + " min" : "unlimited"} · streamed ${(state.activeSec / 60).toFixed(1)} min so far`);
+        log("stream", `duration now ${durationMin ? durationMin + " min" : "unlimited"} · counted ${(state.runCounted / 60).toFixed(1)} min so far`);
       }
     }
-    else if (w === "release") { releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
+    else if (w === "release") { commitCounted(); releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
   });
   log("stream", quickMode
     ? `${rhythm(fixedMode)} · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works`
@@ -1798,7 +1799,6 @@ async function main() {
     lastTick = mono;
     const gap = dt > 3;
     const cyc = state.cycle;
-    if (state.playing && !gap) state.activeSec += dt;
     const counting = !gap && state.live && cyc && !cyc.reason && streamer.voiceConnection && link.isUp() && !link.isSuspect() && gatewayReady()
       && now - cyc.frameAt < CONFIG.countFrameFreshMs && !state.streamDownSince
       && (!science || !CONFIG.requireSciAck || state.sciOk)
@@ -1817,13 +1817,13 @@ async function main() {
       } else state.presentSince = 0;
     }
     if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
-    if (durationSec > 0 && state.activeSec >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} min of streaming done`); controller.abort(); }
+    if (durationSec > 0 && state.runCounted >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} counted min done`); controller.abort(); }
     if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; ledger.inflightPid = process.pid; ledger.inflightAt = Date.now(); saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
     const t = `${fmtTimer(state.counted)} counted`;
-    const lim = ` · round ${hrs(ledger.countedSec + state.counted)}/${CONFIG.maxSessionHours}h`;
+    const lim = ` · round ${hrs(ledger.countedSec + state.counted - (ledger.carrySec || 0))}/${CONFIG.maxSessionHours}h`;
     const sci = science ? ` · science ${state.sciActive ? (state.sciOk ? "on" : "sending") : "waiting"} · watching ${state.viewerIds.size}` : "";
     if (ledger.breakUntil > Date.now() && !state.live && !state.inVoice) {
       if (Date.now() - state.holdLogAt > 300000) { state.holdLogAt = Date.now(); log("stream", `break · back in ${Math.ceil((ledger.breakUntil - Date.now()) / 60000)} min`); }
@@ -2000,7 +2000,7 @@ async function main() {
     if (!state.inVoice || !streamer.voiceConnection || streamer.voiceConnection._closed) {
       if (streamer.voiceConnection) leaveNow();
       if (!(await ensureVoice(firstJoin))) break;
-      if (firstJoin) say(32, `joined ${guild.name} / ${channel.name}, going live${durationMin ? ` for ${durationMin} min` : ""}`);
+      if (firstJoin) say(32, `joined ${guild.name} / ${channel.name}, going live${durationMin ? ` for ${durationMin} counted min` : ""}`);
       else log("voice", "joined again");
       firstJoin = false;
       await nap(CONFIG.preFeedMs);
