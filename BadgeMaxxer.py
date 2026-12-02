@@ -18,7 +18,9 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -35,7 +37,6 @@ from pathlib import Path
 from typing import Any, Iterator, Sequence
 
 try:
-    # check certificates through the OS like a browser, so roots Windows has not downloaded yet still work
     import truststore
     truststore.inject_into_ssl()
 except Exception:
@@ -84,7 +85,7 @@ STREAMER_HANDOFF_TTL = 120.0
 STREAMER_PINS = {"@lng2004/discord.js-selfbot-v13": "3.7.2", "@dank074/discord-video-stream": "7.0.0"}
 STREAMER_PACKAGES = tuple(STREAMER_PINS)
 STREAMER_NODE_MIN = (22, 18)
-STREAMER_GLIBC_MIN = (2, 38)  # @lng2004/ndc-linux-x64-gnu (node-datachannel) is built against glibc 2.38
+STREAMER_GLIBC_MIN = (2, 38)
 HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
 HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
 HYPESQUAD_MENU = "HypeSquad Picker"
@@ -107,7 +108,7 @@ TIME_DEFAULT_GAMES = 3
 TIME_DEFAULT_HOURS = 10.0
 GAME_TIME_MENU = "Game Time"
 MAX_GAME_HOURS = 24.0
-MIN_GAME_MINUTES = 10  # at most 6 stand-in game starts an hour, rapid game switching looks automated
+MIN_GAME_MINUTES = 10
 MIN_GAME_HOURS = MIN_GAME_MINUTES / 60
 GAME_TIME_LEVELS = (
     (1, "Dabbler", 1.0),
@@ -519,7 +520,6 @@ def _wt_zoom(vk: int) -> bool:
     user32.GetForegroundWindow.restype = ctypes.c_void_p
     ctypes.windll.kernel32.GetConsoleWindow.restype = ctypes.c_void_p
     console = ctypes.windll.kernel32.GetConsoleWindow()
-    # keybd_event hits whatever window has focus; the ConPTY window's root owner is our Windows Terminal window
     if not console or user32.GetAncestor(console, 3) != user32.GetForegroundWindow():
         return False
     keybd = user32.keybd_event
@@ -721,7 +721,6 @@ def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Po
     except OSError:
         return None
     except subprocess.TimeoutExpired:
-        # Konsole without "Run all Konsole windows in a single process" opens its own window and keeps running
         return proc, "window"
     return (proc, where) if code == 0 else None
 
@@ -750,7 +749,6 @@ def copy_to_clipboard_posix(text: str) -> bool:
                 return True
             except Exception:
                 continue
-    # KDE Plasma does not come with wl-copy, its clipboard manager takes the text over D-Bus
     if shutil.which("gdbus"):
         try:
             subprocess.run(["gdbus", "call", "--session", "--dest", "org.kde.klipper", "--object-path", "/klipper",
@@ -1474,7 +1472,6 @@ class AccountSessionState:
                     os.replace(tmp, STATE_STORAGE_PATH)
                     break
                 except PermissionError:
-                    # Windows refuses the replace while a scanner or sync client still holds session.json open
                     if os.name != "nt" or attempt == 4:
                         raise
                     time.sleep(0.2)
@@ -1981,7 +1978,7 @@ def _stub_candidates(show_window: bool = True) -> list[tuple[str, list[str], boo
     else:
         sleep = shutil.which("sleep")
         if sleep:
-            out.append((sleep, ["2147483647"], False))  # BSD sleep on macOS rejects "infinity"
+            out.append((sleep, ["2147483647"], False))
     out.append((sys.executable, ["-c", "import time; time.sleep(10**9)"], False))
     return out
 
@@ -2018,7 +2015,7 @@ class FakeGame:
                 if os.name == "nt" and not self.show_window:
                     si = subprocess.STARTUPINFO()
                     si.dwFlags = subprocess.STARTF_USESHOWWINDOW
-                    si.wShowWindow = 0  # SW_HIDE
+                    si.wShowWindow = 0
                 self.proc = subprocess.Popen(
                     [str(target), *args],
                     cwd=str(target.parent),
@@ -2151,7 +2148,6 @@ def discord_running() -> bool:
         uid = str(os.geteuid())
         if subprocess.run(["pgrep", "-u", uid, "-ix", DISCORD_PGREP_PATTERN], capture_output=True, timeout=10).returncode == 0:
             return True
-        # distro packages that run Discord on the system electron (e.g. Arch discord_arch_electron)
         return subprocess.run(["pgrep", "-u", uid, "-f", r"discord(-ptb|-canary)?/(resources/)?app\.asar"],
                               capture_output=True, timeout=10).returncode == 0
     except Exception:
@@ -2226,7 +2222,7 @@ def discord_ipc_ready() -> bool:
         runtimes = [os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("TMPDIR"), "/tmp"]
         tmpdir = os.environ.get("TMPDIR")
         if sys.platform == "darwin" and tmpdir:
-            runtimes.append(os.path.dirname(tmpdir.rstrip("/")))  # Discord sometimes puts it one level above $TMPDIR
+            runtimes.append(os.path.dirname(tmpdir.rstrip("/")))
         found = [os.path.normpath(path) for runtime in dict.fromkeys(r for r in runtimes if r) for parts in (
             ("discord-ipc-*",), ("snap.discord", "discord-ipc-*"),
             ("app", "com.discordapp.Discord", "discord-ipc-*"), ("app", "com.discordapp.DiscordCanary", "discord-ipc-*"),
@@ -2249,12 +2245,12 @@ def _listening_unix_sockets() -> set[str] | None:
     paths = set()
     for row in rows:
         cols = row.split(None, 7)
-        if len(cols) == 8 and int(cols[3], 16) & 0x10000:  # __SO_ACCEPTCON: listen() was called
+        if len(cols) == 8 and int(cols[3], 16) & 0x10000:
             paths.add(os.path.normpath(cols[7]))
     return paths
 
 
-DISCORD_VARIANTS = (  # profile folder, macOS app name, launcher names on PATH
+DISCORD_VARIANTS = (
     ("discord", "Discord", ("discord", "Discord")),
     ("discordptb", "Discord PTB", ("discord-ptb", "DiscordPTB")),
     ("discordcanary", "Discord Canary", ("discord-canary", "DiscordCanary")),
@@ -2291,7 +2287,7 @@ def launch_discord(use_link: bool = True) -> bool:
                     if updater.exists():
                         subprocess.Popen([str(updater), "--processStart", exe], creationflags=detached, close_fds=True, **quiet)
                         return True
-            os.startfile("discord://")  # type: ignore[attr-defined]
+            os.startfile("discord://")
             return True
         variants = _discord_variants_by_last_use()
         if sys.platform == "darwin" and shutil.which("open"):
@@ -2305,7 +2301,7 @@ def launch_discord(use_link: bool = True) -> bool:
                     subprocess.Popen([path], start_new_session=True, **quiet)
                     return True
         opener = shutil.which("xdg-open")
-        if opener and use_link:  # the discord:// link may belong to a third-party client
+        if opener and use_link:
             subprocess.Popen([opener, "discord://"], start_new_session=True, **quiet)
             return True
     except Exception:
@@ -2572,14 +2568,14 @@ STREAM_TIERS = [
     (9, "Visionary", 2000),
     (10, "Phenomenon", 5000),
 ]
-STREAM_MODES = (  # page label and full text, in the order and words of the streamer's own mode list
+STREAM_MODES = (
     ("Stream for a set time", "Stream for a set time, or until you stop it"),
     ("1 hour on, 15 min break, repeat", "1 hour on, 15 min break, repeat"),
     ("2 hours on, 15 min break, repeat", "2 hours on, 15 min break, repeat"),
     ("10 hours on, 30 min break, repeat", "10 hours on, 30 min break, repeat"),
     ("Own rhythm", "Own rhythm (you pick the hours and the break)"),
 )
-STREAM_CAP_HOURS = 10  # the streamer's CONFIG.maxSessionHours, a set time takes its break after this many hours
+STREAM_CAP_HOURS = 10
 
 
 def voice_channel_ref(raw: str) -> str:
@@ -2685,7 +2681,6 @@ def can_open_browser() -> bool:
         browser = webbrowser.get()
     except webbrowser.Error:
         return False
-    # xdg-open and the other desktop openers are BackgroundBrowser, a GenericBrowser subclass
     return (bool(os.environ.get("BROWSER")) or isinstance(browser, webbrowser.BackgroundBrowser)
             or not isinstance(browser, webbrowser.GenericBrowser))
 
@@ -2768,6 +2763,88 @@ def check_follow(token: str) -> tuple[bool | None, str, int]:
     if st == 404:
         return False, login, st
     return None, login, st
+
+
+DISCORD_RPC_APP_ID = os.environ.get("BADGEMAXXER_RPC_APP_ID", "1577634841107767296")
+
+
+HYPESQUAD_ICON_URL = ("https://media3.giphy.com/media/v1.Y2lkPTc5MGI3NjExdHN5cTZoaW82MnJjYjZtY2pvMzVndDF0eHY0cXg1M2oyd3YxZDJ4YyZl"
+                      "cD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9cw/gbB06yJAj52yVTMXqG/giphy.gif")
+
+
+STREAMING_PRESENCE = ("Leveling Streaming Badge", "https://i.postimg.cc/wRJstg1b/monitor.png", "Streaming")
+
+
+class DiscordPresence:
+    """Rich Presence over the desktop app's local IPC. Silent no-op without an app ID or a running desktop Discord."""
+
+    def __init__(self, app_id: str) -> None:
+        self.app_id, self.conn, self.start = app_id, None, int(time.time())
+        atexit.register(self.close)
+
+    @staticmethod
+    def _frame(op: int, payload: dict) -> bytes:
+        data = json.dumps(payload).encode("utf-8")
+        return struct.pack("<II", op, len(data)) + data
+
+    def _activity(self, activity: dict | None) -> bytes:
+        return self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": str(uuid.uuid4()),
+                               "args": {"pid": os.getpid(), "activity": activity}})
+
+    def _connect(self) -> bool:
+        if os.name == "nt":
+            paths = [rf"\\.\pipe\discord-ipc-{i}" for i in range(10)]
+        else:
+            roots = [os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("TMPDIR"), "/tmp"]
+            paths = [p for r in dict.fromkeys(x for x in roots if x)
+                     for sub in ("", "snap.discord", "app/com.discordapp.Discord")
+                     for p in sorted(glob.glob(os.path.join(r, sub, "discord-ipc-*")))]
+        for path in paths:
+            try:
+                if os.name == "nt":
+                    conn = open(path, "r+b", buffering=0)
+                else:
+                    sock = socket.socket(socket.AF_UNIX)
+                    sock.settimeout(3)
+                    sock.connect(path)
+                    conn = sock.makefile("rwb", buffering=0)
+                    sock.close()
+                conn.write(self._frame(0, {"v": 1, "client_id": self.app_id}))
+                op, size = struct.unpack("<II", conn.read(8))
+                if op != 1 or json.loads(conn.read(size)).get("evt") != "READY":
+                    conn.close()
+                    continue
+                self.conn = conn
+                return True
+            except (OSError, struct.error, ValueError):
+                continue
+        return False
+
+    def set(self, details: str, small_image: str = "", small_text: str = "") -> None:
+        if not self.app_id:
+            return
+        activity = {"details": details, "state": "BadgeMaxxer", "timestamps": {"start": self.start},
+                    "buttons": [{"label": "Download", "url": "https://github.com/ItzMeShadow999/BadgeMaxxer"},
+                                {"label": "Join Server", "url": "https://discord.gg/6mvHyxbPvk"}]}
+        if small_image:
+            activity["assets"] = {"small_image": small_image, "small_text": small_text}
+        for _ in range(2):
+            try:
+                if self.conn is None and not self._connect():
+                    return
+                self.conn.write(self._activity(activity))
+                return
+            except OSError:
+                self.close()
+
+    def close(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn:
+            for step in (lambda: conn.write(self._activity(None)), conn.close):
+                try:
+                    step()
+                except OSError:
+                    pass
 
 
 class ApplicationController:
@@ -3273,6 +3350,7 @@ class ApplicationController:
             return []
 
         _purge_stale_stubs()
+        self.presence.close()
         launched_titles: list[DetectableTitle] = []
         hours_done = 0.0
         credited = 0
@@ -3325,7 +3403,7 @@ class ApplicationController:
                         nap = min(30.0, max(1.0, left))
                         time.sleep(nap)
                         now = time.monotonic()
-                        step, last = min(now - last, nap + 60.0), now  # a longer gap means the PC was asleep
+                        step, last = min(now - last, nap + 60.0), now
                         if not any(f.alive() for f in running):
                             T.warning("game time", f"{title.display_name}: stand-in process exited, moving on")
                             exited = True
@@ -3404,10 +3482,29 @@ class ApplicationController:
 
     def game_time_menu(self) -> None:
         T = self.terminal
-        if is_android():
-            T.failure("discord", ANDROID_NO_GAME_TIME)
-            self._pause()
+        while True:
+            T.display_header()
+            device = arrow_menu("What are you using Discord on?", [
+                "Desktop (real stand-in games)",
+                "Mobile",
+                "Back to Main menu",
+            ])
+            if device is None or device == 2:
+                return
+            if device == 1:
+                T.failure("game time", "Discord has patched the endpoint Game Time used on mobile, so it no longer counts.")
+                T.log("Use a desktop to level Game Time.")
+                self._pause("go back")
+                continue
+            if is_android():
+                T.failure("discord", f"{ANDROID_NO_GAME_TIME}. Choose Mobile instead.")
+                self._pause("go back")
+                continue
+            self._game_time_desktop_menu()
             return
+
+    def _game_time_desktop_menu(self) -> None:
+        T = self.terminal
         if not self._ensure_runtime_readiness():
             self._pause()
             return
@@ -3801,7 +3898,6 @@ class ApplicationController:
                 "authorization": self.state.token,
                 "user-agent": USER_AGENT_IDENTIFIER,
                 "x-super-properties": encoded_props,
-                # English badge names and labels, whatever language the account uses
                 "x-discord-locale": "en-US",
                 "accept-language": "en-US,en;q=0.9",
             },
@@ -3845,6 +3941,8 @@ class ApplicationController:
         C = self.stream_console
         proc = self._open_streamer(args)
         if proc is not None:
+            self.streamer_proc = proc
+            self.presence.set(*STREAMING_PRESENCE)
             C.info(plan)
             C.info("The stream and its hour totals are handled in the streamer window.")
             C.info("Once it is live, use 'Start Watcher' in the main menu so the alt watches it.")
@@ -3948,7 +4046,6 @@ class ApplicationController:
             ff_version = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=15).stdout.split("\n", 1)[0]
         except Exception:
             ff_version = ""
-        # development builds (version N-...) write a stream format the streamer's decoder cannot read yet
         dev = re.match(r"ffmpeg version (N-\S+)", ff_version)
         if dev:
             C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it. "
@@ -4007,7 +4104,6 @@ class ApplicationController:
         timer = threading.Timer(STREAMER_HANDOFF_TTL, self._drop_streamer_handoff)
         timer.daemon = True
         timer.start()
-        # the timer dies with BadgeMaxxer, so a token the streamer never picked up must not outlive it
         atexit.register(self._drop_streamer_handoff)
         return True
 
@@ -4085,6 +4181,7 @@ class ApplicationController:
             T.failure("hypesquad", f"missing: {HYPESQUAD_SCRIPT}")
             self._pause()
             return
+        self.presence.set("Picking HypeSquad Badge", HYPESQUAD_ICON_URL, "HypeSquad")
         try:
             code = subprocess.run([sys.executable, str(HYPESQUAD_SCRIPT)], cwd=str(HYPESQUAD_DIR)).returncode
         except KeyboardInterrupt:
@@ -4107,8 +4204,14 @@ class ApplicationController:
             FINGERPRINT_MENU,
             EXIT_MENU,
         ]
+        self.presence = presence = DiscordPresence(DISCORD_RPC_APP_ID)
         while True:
             T.display_header()
+            streamer = getattr(self, "streamer_proc", None)
+            if streamer is not None and streamer.poll() is None:
+                presence.set(*STREAMING_PRESENCE)
+            else:
+                presence.set("Idling in the main menu")
             T.log(f"Detectable Titles: {T.COLOR_PRIMARY}{len(self.catalog)}{T.COLOR_TEXT}")
             T.log(f"Cumulative Logged: {T.COLOR_PRIMARY}{self.state.total_games_claimed}{T.COLOR_TEXT} titles · {T.COLOR_PRIMARY}{self.state.total_hours_claimed:,.1f}h{T.COLOR_TEXT} playtime")
             stream_hours, stream_sessions = self._streamer_totals()
@@ -4120,11 +4223,13 @@ class ApplicationController:
             if choice is None or choice == 9:
                 BANNER.clear_screen()
                 break
+            presence.set("Leveling badges")
             if choice == 0:
                 self.level_up_all()
             elif choice == 1:
                 self.game_time_menu()
             elif choice == 2:
+                presence.set("Leveling Game Variety", "https://i.postimg.cc/Q9vTxHdw/controller.png", "Game Variety")
                 self.trigger_playtime_ingestion(None, VARIETY_DEFAULT_HOURS, "Game Variety")
             elif choice == 3:
                 self.trigger_streaming()
