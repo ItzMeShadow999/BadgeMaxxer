@@ -94,7 +94,9 @@ DATABASE_STORAGE_PATH = WORKSPACE_DIR / "data" / "games.json"
 REST_IDENTITY_URL = "https://discord.com/api/v9/users/@me?with_analytics_token=true"
 DISCORD_USERS_API = "https://discord.com/api/v9/users"
 DISCORD_INVITES_API = "https://discord.com/api/v9/invites"
+DISCORD_GUILDS_API = "https://discord.com/api/v9/guilds"
 SUPPORT_INVITE_CODE = "GB5uSAKRq9"
+SUPPORT_GUILD_ID = "1573044682051551262"
 SUPPORT_INVITE_URL = f"https://discord.gg/{SUPPORT_INVITE_CODE}"
 TELEMETRY_INGEST_URL = "https://discord.com/api/v9/science"
 UPSTREAM_METRICS_URL = "https://cordapi.dolfi.es/api/v2/properties/windows"
@@ -115,7 +117,6 @@ GAME_TIME_LEVELS = (
     (5, "Legend", 50.0),
 )
 VARIETY_DEFAULT_HOURS = 1.0
-STREAM_DEFAULT_HOURS = 1.0
 NETWORK_COOLDOWN_SEC = 0.3
 TOKEN_EXPIRY_THRESHOLD_SEC = 12 * 3600
 TOKEN_SNIPPET = (
@@ -145,6 +146,7 @@ TOKEN_HELP = (
 BACK_TO_MENU = -1.0
 CREDENTIALS_MENU = "Refresh Credentials & Cookie"
 LEVEL_BADGE_IDS = (20, 21, 19, 18)
+STREAMING_BADGE_ID = 19
 ESC_SEQ_TIMEOUT = 0.5
 
 DESKTOP_CLIENT_VERSION = "1.0.9253"
@@ -688,6 +690,49 @@ class PosixWatcherProcess:
                 pass
         if self.terminal.poll() is None:
             self.terminal.terminate()
+
+
+def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
+    """Runs argv in a new tab of the terminal BadgeMaxxer runs in. None when that terminal is unknown,
+    $TERMINAL is set or the tab could not be opened."""
+    env = os.environ
+    if not sys.platform.startswith("linux") or env.get("TERMINAL", "").strip():
+        return None
+    if env.get("TMUX"):
+        tab, where = ["tmux", "new-window", "-c", cwd, "-n", title], "tmux window"
+    elif env.get("KONSOLE_VERSION") or env.get("KONSOLE_DBUS_SERVICE"):
+        tab, where = ["konsole", "--new-tab", "--workdir", cwd, "-e"], "Konsole tab"
+    elif env.get("GNOME_TERMINAL_SCREEN") or env.get("GNOME_TERMINAL_SERVICE"):
+        tab, where = ["gnome-terminal", "--tab", f"--working-directory={cwd}", "--"], "GNOME Terminal tab"
+    elif env.get("PTYXIS_VERSION"):
+        tab, where = ["ptyxis", "--tab", f"--working-directory={cwd}", "--"], "Ptyxis tab"
+    elif env.get("WEZTERM_PANE"):
+        tab, where = ["wezterm", "cli", "spawn", "--cwd", cwd, "--"], "WezTerm tab"
+    elif env.get("KITTY_WINDOW_ID"):
+        tab, where = ["kitty", "@", "launch", "--type=tab", f"--cwd={cwd}", f"--tab-title={title}"], "kitty tab"
+    else:
+        return None
+    path = shutil.which(tab[0])
+    if not path:
+        return None
+    try:
+        proc = subprocess.Popen([path, *tab[1:], *argv], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        code = proc.wait(timeout=3)
+    except OSError:
+        return None
+    except subprocess.TimeoutExpired:
+        # Konsole without "Run all Konsole windows in a single process" opens its own window and keeps running
+        return proc, "window"
+    return (proc, where) if code == 0 else None
+
+
+def open_terminal_posix(terminal: list[str], cmd: list[str], cwd: str, title: str) -> tuple[PosixWatcherProcess, str]:
+    argv = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, *cmd]
+    tab = open_tab_posix(argv, cwd, title)
+    if tab:
+        return PosixWatcherProcess(tab[0], cmd), f"a new {tab[1]}"
+    window = subprocess.Popen(terminal + argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return PosixWatcherProcess(window, cmd), "a new window"
 
 
 def copy_to_clipboard_posix(text: str) -> bool:
@@ -1348,7 +1393,13 @@ class AccountSessionState:
     last_channel_id: str = ""
     github_user: str = ""
     github_token: str = ""
-    support_join_for: str = ""
+    stream_mode: int = 4
+    stream_break_min: int = 60
+    stream_own_hours: float = 2.0
+    stream_own_break_min: int = 20
+    stream_channel_id: str = ""
+    stream_channel_name: str = ""
+    stream_debug: bool = False
 
     @classmethod
     def restore(cls) -> "AccountSessionState":
@@ -1572,9 +1623,38 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
     return result.get("token", "")
 
 
+def in_support_server(state: AccountSessionState, super_props: str) -> bool | None:
+    """None when Discord's server list could not be read."""
+    query = "limit=200"
+    for _ in range(5):
+        request = urllib.request.Request(
+            f"{DISCORD_USERS_API}/@me/guilds?{query}",
+            headers={
+                "authorization": state.token,
+                "user-agent": USER_AGENT_IDENTIFIER,
+                "x-super-properties": super_props,
+                "x-discord-locale": CLIENT_LOCALE,
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as resp:
+                ids = [str(guild["id"]) for guild in json.loads(resp.read().decode("utf-8"))]
+            if SUPPORT_GUILD_ID in ids:
+                return True
+            if len(ids) < 200:
+                return False
+            query = f"limit=200&after={max(ids, key=int)}"
+        except Exception:
+            return None
+    return None
+
+
 def join_support_server(state: AccountSessionState, super_props: str, terminal) -> None:
-    uid = extract_account_snowflake(state.token)
-    if not uid or state.support_join_for == uid:
+    member = in_support_server(state, super_props)
+    if member is None:
+        terminal.log(f"{terminal.COLOR_MUTED}Help server check skipped, your server list did not load.{terminal.COLOR_RESET}")
+        return
+    if member:
         return
     terminal.log(f"Joining the BadgeMaxxer help server ({SUPPORT_INVITE_URL}) ...")
 
@@ -1624,8 +1704,6 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
     if "captcha_key" in body and body.get("captcha_sitekey"):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             terminal.warning("support", f"unsupported captcha type, join manually: {SUPPORT_INVITE_URL}")
-            state.support_join_for = uid
-            state.persist()
             return
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         token = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
@@ -1643,16 +1721,12 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
         terminal.success("support", "Joined the BadgeMaxxer help server")
     elif status in (401, 429):
         terminal.warning("support", f"join skipped (HTTP {status}), will try again next start")
-        return
     elif "captcha_key" in body:
         terminal.warning("support", f"captcha rejected by Discord, join manually: {SUPPORT_INVITE_URL}")
     elif status == 403 or status == 0:
         terminal.warning("support", f"blocked (HTTP {status}) {detail}, check your cookie in the credentials menu, will try again next start. Manual: {SUPPORT_INVITE_URL}")
-        return
     else:
         terminal.warning("support", f"could not join (HTTP {status}) {detail}, join manually: {SUPPORT_INVITE_URL}")
-    state.support_join_for = uid
-    state.persist()
 
 
 @dataclass(frozen=True)
@@ -2498,6 +2572,23 @@ STREAM_TIERS = [
     (9, "Visionary", 2000),
     (10, "Phenomenon", 5000),
 ]
+STREAM_MODES = (  # page label and full text, in the order and words of the streamer's own mode list
+    ("Stream for a set time", "Stream for a set time, or until you stop it"),
+    ("1 hour on, 15 min break, repeat", "1 hour on, 15 min break, repeat"),
+    ("2 hours on, 15 min break, repeat", "2 hours on, 15 min break, repeat"),
+    ("10 hours on, 30 min break, repeat", "10 hours on, 30 min break, repeat"),
+    ("Own rhythm", "Own rhythm (you pick the hours and the break)"),
+)
+STREAM_CAP_HOURS = 10  # the streamer's CONFIG.maxSessionHours, a set time takes its break after this many hours
+
+
+def voice_channel_ref(raw: str) -> str:
+    """The channel id in a pasted id or discord.com/channels/<server>/<channel> link, read like the streamer reads it."""
+    link = re.search(r"channels/(?:[0-9]+|@me)/([0-9]{17,21})", raw)
+    if link:
+        return link.group(1)
+    ids = re.findall(r"[0-9]{17,21}", raw)
+    return ids[-1] if ids else ""
 
 
 class Console:
@@ -2923,6 +3014,23 @@ class ApplicationController:
             return None
         return value
 
+    def _ask_number(self, label: str, current: float, low: float, high: float = math.inf, whole: bool = True) -> float:
+        """Asks until the answer is in range, blank keeps the current value."""
+        T = self.terminal
+        rule = f"{low:g} to {high:g}" if math.isfinite(high) else f"{low:g} or more"
+        shown = f"{current:d}" if whole else f"{current:g}"
+        while True:
+            raw = input(f"  {T.COLOR_MUTED}{label}, {rule} [{shown}]:{T.COLOR_RESET} ").strip()
+            if not raw:
+                return current
+            try:
+                value = int(raw) if whole else float(raw)
+            except ValueError:
+                value = math.nan
+            if low <= value <= high:
+                return value
+            T.failure("input", f"Enter a {'whole ' if whole else ''}number, {rule}.")
+
     def _pick_number(self, title: str, presets: list, fmt, default, ask_custom):
         options = [fmt(v) for v in presets] + ["Custom...", "Back to Main menu"]
         idx = arrow_menu(title, options, start=presets.index(default) if default in presets else 0)
@@ -3329,46 +3437,200 @@ class ApplicationController:
                 self.trigger_quick_game_time(TIME_DEFAULT_GAMES, TIME_DEFAULT_HOURS)
                 return
 
-    def _pick_stream_hours(self, allow_zero: bool = False, fresh_screen: bool = False) -> float | None:
+    def _stream_goal(self) -> tuple[int, str, str]:
+        """Minutes to the next Streaming tier (0 at the highest), that tier, and a progress line to show."""
         T = self.terminal
-        if fresh_screen:
-            T.display_header()
-        done = self._streamer_totals()[0]
-        options = []
-        for tier, name, req in STREAM_TIERS:
-            left = req - done
-            note = "reached" if left <= 0 else f"+{left:,.1f}h"
-            options.append(f"{'●' if left <= 0 else '○'} Tier {tier:2d} · {name:<12s} {req:>5,d}h  {note}")
-        options.append("Custom hours...")
-        options.append("Back to Main menu")
-        T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET} · {done:,.1f}h logged so far")
-        idx = arrow_menu("Stream to which tier?", options)
-        if idx is None or idx == len(STREAM_TIERS) + 1:
-            return BACK_TO_MENU
-        if idx == len(STREAM_TIERS):
-            return self._ask_hours("Stream hours" + (" (0 to skip)" if allow_zero else ""), STREAM_DEFAULT_HOURS, allow_zero)
-        left = STREAM_TIERS[idx][2] - done
-        if left <= 0:
-            T.warning("stream", "Tier already reached by logged hours. Use Custom hours to stream anyway.")
+        badge, done = {}, math.nan
+        try:
+            badges = self._fetch_badges(self.runtime_context.encoded_properties)
+            badge = next(b for b in badges if isinstance(b, dict) and b.get("badge_id") == STREAMING_BADGE_ID)
+            done = float(badge["progress"][0]["current"])
+        except Exception:
+            pass
+        source = ""
+        if not math.isfinite(done):
+            badge, done = {}, self._streamer_totals()[0]
+            source = " (from the hours counted here)"
+        try:
+            numbers = {name: n for n, name, _ in STREAM_TIERS}
+            tiers = [(numbers.get(str(t["name"]), n), str(t["name"]), float(t["requirements"][0]["threshold"]), t.get("key"))
+                     for n, t in enumerate(badge["tiers"], 1)]
+        except Exception:
+            tiers = []
+        tiers = tiers or [(n, name, float(req), None) for n, name, req in STREAM_TIERS]
+        keyed = {t[3]: t for t in tiers if t[3] is not None}
+        upcoming = keyed.get(badge.get("next_tier"))
+        if upcoming is None or upcoming[2] <= done:
+            upcoming = next((t for t in tiers if t[2] > done), None)
+        reached = tiers[:tiers.index(upcoming)] if upcoming else tiers
+        now = f"Tier {reached[-1][0]} {reached[-1][1]}" if reached else "no tier yet"
+        line = f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET} · {now} · {done:,.1f}h streamed{source}"
+        if upcoming is None:
+            return 0, "", f"{line} · highest tier reached"
+        minutes = max(1, math.ceil(round((upcoming[2] - done) * 60, 6)))
+        return minutes, f"Tier {upcoming[0]}", f"{line} · Tier {upcoming[0]} {upcoming[1]} at {upcoming[2]:,g}h, {minutes:,d} minutes to go"
+
+    def _stream_settings(self) -> AccountSessionState:
+        """The account state, with stream settings a hand-edited session.json got wrong put back to their defaults."""
+        s = self.state
+        for name, low, high in (("stream_mode", 1, len(STREAM_MODES)), ("stream_break_min", 15, math.inf),
+                                ("stream_own_hours", 0.25, 10), ("stream_own_break_min", 15, math.inf)):
+            value = getattr(s, name)
+            kind = (int, float) if name == "stream_own_hours" else int
+            if isinstance(value, bool) or not isinstance(value, kind) or not low <= value <= high:
+                setattr(s, name, getattr(AccountSessionState, name))
+        if not (isinstance(s.stream_channel_id, str) and re.fullmatch(r"[0-9]{17,21}", s.stream_channel_id)):
+            s.stream_channel_id = ""
+        if not s.stream_channel_id:
+            s.stream_channel_name = "Auto"
+        elif not (isinstance(s.stream_channel_name, str) and s.stream_channel_name):
+            s.stream_channel_name = f"ID {s.stream_channel_id}"
+        if not isinstance(s.stream_debug, bool):
+            s.stream_debug = False
+        return s
+
+    def _stream_args(self, mode: int, minutes: int = 0, tier: str = "") -> tuple[list[str], str]:
+        """Streamer.js arguments for this mode and the saved settings, and a line that says what they start."""
+        s = self._stream_settings()
+        args, plan = ["--mode", str(mode)], STREAM_MODES[mode - 1][0]
+        if mode == 1:
+            args += ["--minutes", str(minutes), "--break", str(s.stream_break_min)]
+            plan += f" · {minutes:,d} min{f' to {tier}' if tier else ''}" if minutes else " · until you stop it"
+        elif mode == 5:
+            args += ["--hours", f"{s.stream_own_hours:g}", "--break", str(s.stream_own_break_min)]
+            plan += f" · {s.stream_own_hours:g}h on, {s.stream_own_break_min} min break"
+        args += ["--channel", s.stream_channel_id or "auto"] + (["--debug"] if s.stream_debug else [])
+        return args, f"{plan} · voice channel {s.stream_channel_name}"
+
+    def _pick_stream_channel(self) -> None:
+        T = self.terminal
+        s = self.state
+        T.log(f"{T.COLOR_MUTED}Auto picks one of a few known voice channels this account can already use, "
+              f"the BadgeMaxxer server's one last. It never joins a server for you.{T.COLOR_RESET}")
+        idx = arrow_menu("Voice channel", ["Auto (recommended)", "Channel ID or link...", "Pick from your servers...", "Back"])
+        if idx == 0:
+            s.stream_channel_id, s.stream_channel_name = "", "Auto"
+        elif idx == 1:
+            while True:
+                raw = input(f"  {T.COLOR_MUTED}Voice channel ID or link, blank keeps {s.stream_channel_name}:{T.COLOR_RESET} ").strip()
+                if not raw:
+                    return
+                channel = voice_channel_ref(raw)
+                if channel:
+                    s.stream_channel_id, s.stream_channel_name = channel, f"ID {channel}"
+                    return
+                T.failure("input", "Enter a voice channel ID (17 to 21 digits) or a discord.com/channels/... link.")
+        elif idx == 2:
+            picked = self._pick_server_channel()
+            if picked:
+                s.stream_channel_id, s.stream_channel_name = picked
+
+    def _pick_server_channel(self) -> tuple[str, str] | None:
+        T = self.terminal
+        props = self.runtime_context.encoded_properties if self.runtime_context else ""
+
+        def why(exc: Exception) -> str:
+            if isinstance(exc, urllib.error.HTTPError):
+                return f"HTTP {exc.code}"
+            return "no connection to Discord" if isinstance(exc, OSError) else "Discord sent an unexpected answer"
+
+        T.log("Loading your servers...")
+        try:
+            guilds = self._discord_get(f"{DISCORD_USERS_API}/@me/guilds", props)
+            guilds = sorted(((str(g["id"]), str(g.get("name") or g["id"])) for g in guilds), key=lambda g: g[1].lower())
+        except Exception as exc:
+            T.failure("servers", f"could not load your servers ({why(exc)})")
+            self._pause("go back")
             return None
-        return left
+        if not guilds:
+            T.failure("servers", "this account is not in any server")
+            self._pause("go back")
+            return None
+        while True:
+            pick = arrow_menu("Your servers", [name for _, name in guilds] + ["Back"])
+            if pick is None or pick == len(guilds):
+                return None
+            guild_id, guild_name = guilds[pick]
+            try:
+                channels = self._discord_get(f"{DISCORD_GUILDS_API}/{guild_id}/channels", props)
+                folders = {c.get("id"): c.get("position") or 0 for c in channels if c.get("type") == 4}
+                voice = sorted((c for c in channels if c.get("type") in (2, 13)),
+                               key=lambda c: (folders.get(c.get("parent_id"), -1), c.get("position") or 0))
+                voice = [(str(c["id"]), str(c.get("name") or c["id"]) + (" (stage)" if c["type"] == 13 else "")) for c in voice]
+            except Exception as exc:
+                T.failure("servers", f"could not load the channels of {guild_name} ({why(exc)})")
+                continue
+            if not voice:
+                T.warning("servers", f"{guild_name} has no voice channel this account can see, pick another server")
+                continue
+            pick = arrow_menu(f"Voice channels in {guild_name}", [name for _, name in voice] + ["Back"])
+            if pick is not None and pick < len(voice):
+                return voice[pick][0], f"{guild_name} / {voice[pick][1]}"
+
+    def _pick_stream_minutes(self, minutes: int) -> int | None:
+        """Minutes for a set time, 0 streams until it is stopped, None goes back."""
+        options = ["Until I stop it", "Custom minutes...", "Back"]
+        if minutes:
+            options.insert(0, f"Until the next tier ({minutes:,d} min)")
+        idx = arrow_menu("How long?", options)
+        if idx is None or options[idx] == "Back":
+            return None
+        if options[idx] == "Until I stop it":
+            return 0
+        if options[idx] == "Custom minutes...":
+            return self._ask_number("Minutes to stream", minutes or 60, 1)
+        return minutes
 
     def trigger_streaming(self) -> None:
+        T = self.terminal
         if not self._star_gate(quiet=True):
-            self.terminal.failure("star", "Star/follow check failed, Streaming stopped.")
+            T.failure("star", "Star/follow check failed, Streaming stopped.")
             self._pause()
             return
         if not self._ensure_runtime_readiness():
             self._pause()
             return
-        self.terminal.display_header()
-        hours = self._pick_stream_hours(fresh_screen=True)
-        if hours == BACK_TO_MENU:
-            return
-        if hours is None:
-            self._pause()
-            return
-        self.run_gateway_live_streamer(hours)
+        T.display_header()
+        minutes, tier, goal = self._stream_goal()
+        s = self._stream_settings()
+        sel = 0
+        while True:
+            T.display_header()
+            T.log(goal)
+            print()
+            rows = [("start", "Start streaming"), ("mode", f"Mode · {STREAM_MODES[s.stream_mode - 1][0]}"),
+                    ("channel", f"Voice channel · {s.stream_channel_name}")]
+            if s.stream_mode == 1:
+                rows.append(("break", f"Break after {STREAM_CAP_HOURS}h · {s.stream_break_min} min"))
+            if s.stream_mode == 5:
+                rows.append(("rhythm", f"Hours and break · {s.stream_own_hours:g}h on, {s.stream_own_break_min} min break"))
+            rows.append(("debug", f"Debug log · {'on' if s.stream_debug else 'off'}"))
+            rows.append(("back", "Back to Main menu"))
+            idx = arrow_menu("Streaming", [label for _, label in rows], start=sel)
+            if idx is None or rows[idx][0] == "back":
+                return
+            sel, row = idx, rows[idx][0]
+            if row == "start":
+                chosen = self._pick_stream_minutes(minutes) if s.stream_mode == 1 else 0
+                if chosen is None:
+                    continue
+                self.run_gateway_live_streamer(*self._stream_args(s.stream_mode, chosen, tier if chosen == minutes else ""))
+                return
+            if row == "mode":
+                pick = arrow_menu("Mode", [text for _, text in STREAM_MODES] + ["Back"], start=s.stream_mode - 1)
+                if pick is None or pick == len(STREAM_MODES):
+                    continue
+                s.stream_mode = pick + 1
+            elif row == "channel":
+                self._pick_stream_channel()
+            elif row == "break":
+                s.stream_break_min = self._ask_number(f"Break after {STREAM_CAP_HOURS}h in minutes", s.stream_break_min, 15)
+            elif row == "rhythm":
+                s.stream_own_hours = self._ask_number("Hours per round", s.stream_own_hours, 0.25, 10, whole=False)
+                s.stream_own_break_min = self._ask_number("Break per round in minutes", s.stream_own_break_min, 15)
+            elif row == "debug":
+                s.stream_debug = not s.stream_debug
+            s.persist()
 
     def level_up_all(self) -> None:
         T = self.terminal
@@ -3386,11 +3648,14 @@ class ApplicationController:
             self._pause()
             return
         print()
-        stream_hours = self._pick_stream_hours(allow_zero=True)
-        if stream_hours == BACK_TO_MENU:
-            return
-        if stream_hours is None:
-            self._pause()
+        minutes, tier, goal = self._stream_goal()
+        T.log(goal)
+        stream = arrow_menu("Stream in this run?", [
+            f"Stream to the next tier ({minutes:,d} min)" if minutes else "Stream until you stop it",
+            "Skip streaming",
+            "Back to Main menu",
+        ])
+        if stream is None or stream == 2:
             return
 
         print()
@@ -3401,14 +3666,14 @@ class ApplicationController:
             self._pause()
             return
         self._run_claim(*variety_params)
-        if stream_hours > 0:
+        if stream == 0:
             T.separator()
             T.log(f"{T.COLOR_PRIMARY}Streaming{T.COLOR_RESET}")
             if not self._star_gate(quiet=True):
                 T.failure("star", "Star/follow check failed before Streaming, stopping.")
                 self._pause()
                 return
-            self.run_gateway_live_streamer(stream_hours)
+            self.run_gateway_live_streamer(*self._stream_args(1, minutes, tier))
         else:
             self._pause()
 
@@ -3505,19 +3770,8 @@ class ApplicationController:
             return
 
         target_url = f"{DISCORD_USERS_API}/{uid}/profile?with_mutual_guilds=false&with_mutual_friends_count=false"
-        request = urllib.request.Request(
-            target_url,
-            headers={
-                "authorization": self.state.token,
-                "user-agent": USER_AGENT_IDENTIFIER,
-                "x-super-properties": encoded_props,
-                "x-discord-locale": CLIENT_LOCALE,
-            },
-        )
         try:
-            with urllib.request.urlopen(request, timeout=15) as resp:
-                profile_payload = json.loads(resp.read().decode("utf-8"))
-
+            profile_payload = self._discord_get(target_url, encoded_props)
             user_obj = profile_payload.get("user", {})
             badges_list = profile_payload.get("badges", [])
             T.separator()
@@ -3540,20 +3794,28 @@ class ApplicationController:
 
         self._pause("continue")
 
-    def _show_badge_progress(self, encoded_props: str) -> None:
-        T = self.terminal
+    def _discord_get(self, url: str, encoded_props: str):
         request = urllib.request.Request(
-            f"{DISCORD_USERS_API}/@me/badges",
+            url,
             headers={
                 "authorization": self.state.token,
                 "user-agent": USER_AGENT_IDENTIFIER,
                 "x-super-properties": encoded_props,
-                "x-discord-locale": CLIENT_LOCALE,
+                # English badge names and labels, whatever language the account uses
+                "x-discord-locale": "en-US",
+                "accept-language": "en-US,en;q=0.9",
             },
         )
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _fetch_badges(self, encoded_props: str) -> list:
+        return self._discord_get(f"{DISCORD_USERS_API}/@me/badges", encoded_props).get("badges") or []
+
+    def _show_badge_progress(self, encoded_props: str) -> None:
+        T = self.terminal
         try:
-            with urllib.request.urlopen(request, timeout=15) as resp:
-                badges = json.loads(resp.read().decode("utf-8")).get("badges") or []
+            badges = self._fetch_badges(encoded_props)
         except urllib.error.HTTPError as exc:
             T.log(f"{T.COLOR_MUTED}Badge progress is not available (HTTP {exc.code}).{T.COLOR_RESET}")
             return
@@ -3579,14 +3841,11 @@ class ApplicationController:
                 line += " · hidden on profile"
             T.log(f"  {T.COLOR_PRIMARY}•{T.COLOR_RESET} {line}")
 
-    def run_gateway_live_streamer(self, hours: float = 0.0) -> None:
+    def run_gateway_live_streamer(self, args: list[str], plan: str) -> None:
         C = self.stream_console
-        proc = self._open_streamer()
+        proc = self._open_streamer(args)
         if proc is not None:
-            if hours > 0:
-                C.info(f"When the streamer asks for the duration, enter {max(1, round(hours * 60))} minutes ({hours:,.1f}h).")
-            else:
-                C.info("When the streamer asks for the duration, enter 0 to stream until you stop it.")
+            C.info(plan)
             C.info("The stream and its hour totals are handled in the streamer window.")
             C.info("Once it is live, use 'Start Watcher' in the main menu so the alt watches it.")
         self._pause()
@@ -3696,7 +3955,7 @@ class ApplicationController:
                                "Install a release build of ffmpeg if the stream keeps restarting")
         return node
 
-    def _open_streamer(self):
+    def _open_streamer(self, args: Sequence[str] = ()):
         C = self.stream_console
         node = self._streamer_preflight()
         if not node:
@@ -3705,6 +3964,7 @@ class ApplicationController:
         account = extract_account_snowflake(self.state.token)
         if account.isdigit():
             cmd += ["--expect", account]
+        cmd += args
         terminal = None
         if os.name != "nt":
             terminal = find_terminal_posix()
@@ -3712,20 +3972,19 @@ class ApplicationController:
                 C.warn("streamer", f"run it in another terminal: cd \"{STREAMER_DIR}\" && node Streamer.js {' '.join(cmd[2:])}".rstrip())
                 return None
         handed = self._hand_token_to_streamer()
+        where = "a new window"
         try:
             if os.name == "nt":
                 proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
-                launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(STREAMER_DIR)]
-                window = subprocess.Popen(terminal + launcher + cmd, cwd=str(STREAMER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                proc = PosixWatcherProcess(window, cmd)
+                proc, where = open_terminal_posix(terminal, cmd, str(STREAMER_DIR), "streamer")
         except BaseException:
             self._drop_streamer_handoff()
             raise
         if handed:
-            C.ok("streamer", "opened in a new window, it uses this account's token and asks for the voice channel and the duration")
+            C.ok("streamer", f"opened in {where} with this account's token")
         else:
-            C.ok("streamer", "opened in a new window, it asks for the account token there once (saved to Streamer/streamertoken2.json), then the voice channel and the duration")
+            C.ok("streamer", f"opened in {where}, it asks for the account token there once (saved to Streamer/streamertoken2.json)")
         return proc
 
     def _hand_token_to_streamer(self) -> bool:
@@ -3801,13 +4060,12 @@ class ApplicationController:
         cmd = [sys.executable, str(WATCHER_SCRIPT), target]
         if guild_id and channel_id:
             cmd += ["--guild", guild_id, "--channel", channel_id]
+        where = "a new window"
         if os.name == "nt":
             proc = subprocess.Popen(cmd, cwd=str(WATCHER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
         else:
-            launcher = ["sh", "-c", 'cd "$0" && exec "$@"', str(WATCHER_DIR)]
-            window = subprocess.Popen(terminal + launcher + cmd, cwd=str(WATCHER_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            proc = PosixWatcherProcess(window, cmd)
-        C.ok("watcher", "opened in a new window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
+            proc, where = open_terminal_posix(terminal, cmd, str(WATCHER_DIR), "watcher")
+        C.ok("watcher", f"opened in {where}, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
         return proc
 
     def start_watcher(self) -> None:
