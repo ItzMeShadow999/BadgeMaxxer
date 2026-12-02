@@ -993,8 +993,9 @@ function readArgs() {
     if (v === "" || /^--/.test(v)) return { error: `--${m[1]} needs a value` };
     o[m[1]] = v;
   }
-  const r = { reset: !!o.reset, debug: !!o.debug, expect: /^\d+$/.test(o.expect || "") ? o.expect : "", mode: 0, minutes: null, brk: null, hours: null, channel: null };
+  const r = { reset: !!o.reset, debug: !!o.debug, expect: o.expect || "", mode: 0, minutes: null, brk: null, hours: null, channel: null };
   const bad = error => ({ error });
+  if (r.expect && !/^\d+$/.test(r.expect)) return bad("--expect: use the numeric id of the account");
   if (o.mode !== undefined && !(Number.isInteger(r.mode = Number(o.mode)) && r.mode >= 1 && r.mode <= OWN)) return bad(`--mode: use a number from 1 to ${OWN}`);
   if (o.minutes !== undefined && r.mode !== 1) return bad("--minutes only works with --mode 1");
   if (o.hours !== undefined && r.mode !== OWN) return bad(`--hours only works with --mode ${OWN}`);
@@ -1041,8 +1042,9 @@ async function main() {
     if (key.name === "backspace") { if (starN > 0) { starN--; process.stdout.write("\b \b"); } }
     else if (key.name !== "return" && key.name !== "enter" && !key.ctrl && !key.meta && s && s.length === 1 && s >= " ") { starN++; process.stdout.write("*"); }
   });
+  const askToken = ARGS.mode && process.stdin.isTTY;
   const ask = (q, hidden = false) => new Promise(res => {
-    if (ARGS.mode) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
+    if (ARGS.mode && !(askToken && q === "token: ")) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
     if (!rlOpen) return inputGone();
     rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
@@ -1133,7 +1135,7 @@ async function main() {
   let token = handed || loadToken(), saved = !handed && !!token, loginFails = 0;
   for (;;) {
     while (!token) {
-      if (ARGS.mode) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
+      if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
       token = (await ask("token: ", true)).replace(/^["'`]+|["'`]+$/g, "");
       saved = false;
     }
@@ -1152,7 +1154,7 @@ async function main() {
       if (handed) { handed = null; break; }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
-        if (!ARGS.mode) console.log("enter the token of the account BadgeMaxxer is logged in with");
+        if (!ARGS.mode || askToken) console.log("enter the token of the account BadgeMaxxer is logged in with");
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
         try { client.destroy(); } catch {}
         client = new Client();
@@ -1164,7 +1166,7 @@ async function main() {
     } catch (e) {
       say(31, "login failed:", e.message || e);
       if (/invalid|unauthor|401/i.test(String(e.message || e))) {
-        if (handed) console.log(ARGS.mode ? "BadgeMaxxer's token was rejected" : "BadgeMaxxer's token was rejected, enter the token here");
+        if (handed) console.log(ARGS.mode && !askToken ? "BadgeMaxxer's token was rejected" : "BadgeMaxxer's token was rejected, enter the token here");
         handed = null;
         token = null;
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
