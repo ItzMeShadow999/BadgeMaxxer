@@ -355,6 +355,13 @@ def _with_progress(cmd: list[str]):
     return cmd, None
 
 
+def upgrade_note() -> str:
+    """Said before the install question: on Arch the install is a full system update."""
+    if sys.platform.startswith("linux") and shutil.which("pacman") and not any(shutil.which(t) for t in ("apt-get", "dnf", "yum")):
+        return "Arch: the install runs pacman -Syu, which updates every package on this system, Arch does not support installing without it."
+    return ""
+
+
 def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> None:
     if sys.platform == "android" or os.environ.get("TERMUX_VERSION") or "com.termux" in os.environ.get("PREFIX", ""):
         pkgs = " ".join(dict.fromkeys({"node": "nodejs", "npm": "nodejs"}.get(n, n) for n in need))
@@ -373,8 +380,6 @@ def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> N
     if prefix == ["sudo"] and subprocess.run(["sudo", "-v"]).returncode != 0:
         log("err", "sudo did not accept the password, nothing was installed.")
         return
-    if shutil.which("pacman") and not shutil.which("apt-get") and not shutil.which("dnf") and not shutil.which("yum"):
-        log("info", "Arch: pacman -Syu also updates the rest of the system, Arch does not support installing without it.")
     label = ", ".join(need)
     for n, alternatives in enumerate(steps, 1):
         ok = False
