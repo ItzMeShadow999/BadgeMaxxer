@@ -8,8 +8,8 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/python-3.9%2B-EDCB40?style=for-the-badge&logo=python&logoColor=white&labelColor=1a1a1a" alt="Python 3.9+" />
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-EDCB40?style=for-the-badge&labelColor=1a1a1a" alt="Windows | Linux" />
-  <img src="https://img.shields.io/badge/dependencies-websockets%20%7C%20davey-C9A40E?style=for-the-badge&labelColor=1a1a1a" alt="websockets | davey" />
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20Android-EDCB40?style=for-the-badge&labelColor=1a1a1a" alt="Windows | Linux | Android" />
+  <img src="https://img.shields.io/badge/dependencies-websockets%20%7C%20davey%20%7C%20Node.js%20%7C%20ffmpeg-C9A40E?style=for-the-badge&labelColor=1a1a1a" alt="websockets | davey | Node.js | ffmpeg" />
   <a href="https://github.com/ItzMeShadow999/BadgeMaxxer/stargazers">
     <img src="https://img.shields.io/github/stars/ItzMeShadow999/BadgeMaxxer?style=for-the-badge&logo=github&logoColor=white&color=EDCB40&labelColor=1a1a1a" alt="GitHub stars" />
   </a>

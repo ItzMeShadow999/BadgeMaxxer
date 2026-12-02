@@ -633,9 +633,13 @@ DESKTOP_TERMINALS = {
 }
 
 
+TMUX_ONLY = ["tmux"]
+
+
 def find_terminal_posix() -> list[str] | None:
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        return None
+        in_tmux = os.environ.get("TMUX") and not os.environ.get("TERMINAL", "").strip() and shutil.which("tmux")
+        return TMUX_ONLY if in_tmux else None
     candidates = list(POSIX_TERMINALS.items())
     for desktop in reversed(os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")):
         for name in reversed(DESKTOP_TERMINALS.get(desktop, [])):
@@ -730,6 +734,8 @@ def open_terminal_posix(terminal: list[str], cmd: list[str], cwd: str, title: st
     tab = open_tab_posix(argv, cwd, title)
     if tab:
         return PosixWatcherProcess(tab[0], cmd), f"a new {tab[1]}"
+    if terminal == TMUX_ONLY:
+        raise OSError("tmux could not open a new window")
     window = subprocess.Popen(terminal + argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return PosixWatcherProcess(window, cmd), "a new window"
 
@@ -1420,6 +1426,11 @@ class AccountSessionState:
                 known_keys = set(cls().__dict__.keys())
                 instance = cls(**{k: v for k, v in raw_data.items() if k in known_keys and k != "used_games"})
                 instance.used_games = raw_data.get("used_games", [])
+                for key, kind in (("total_games_claimed", int), ("total_hours_claimed", float),
+                                  ("total_stream_hours_claimed", float), ("total_stream_sessions", int)):
+                    value = getattr(instance, key)
+                    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+                    setattr(instance, key, kind(value) if ok else kind())
                 migrate = False
                 unreadable = set()
                 for key in SECRET_FIELDS:
@@ -2575,6 +2586,8 @@ STREAM_MODES = (
     ("10 hours on, 30 min break, repeat", "10 hours on, 30 min break, repeat"),
     ("Own rhythm", "Own rhythm (you pick the hours and the break)"),
 )
+GUILD_PAGES_MAX = 25
+STREAM_BREAK_MAX = 525_600
 STREAM_CAP_HOURS = 10
 
 
@@ -3101,6 +3114,8 @@ class ApplicationController:
             if not raw:
                 return current
             try:
+                if not re.fullmatch(r"[0-9]+\.?[0-9]*|\.[0-9]+", raw):
+                    raise ValueError(raw)
                 value = int(raw) if whole else float(raw)
             except ValueError:
                 value = math.nan
@@ -3570,8 +3585,8 @@ class ApplicationController:
     def _stream_settings(self) -> AccountSessionState:
         """The account state, with stream settings a hand-edited session.json got wrong put back to their defaults."""
         s = self.state
-        for name, low, high in (("stream_mode", 1, len(STREAM_MODES)), ("stream_break_min", 15, math.inf),
-                                ("stream_own_hours", 0.25, 10), ("stream_own_break_min", 15, math.inf)):
+        for name, low, high in (("stream_mode", 1, len(STREAM_MODES)), ("stream_break_min", 15, STREAM_BREAK_MAX),
+                                ("stream_own_hours", 0.25, 10), ("stream_own_break_min", 15, STREAM_BREAK_MAX)):
             value = getattr(s, name)
             kind = (int, float) if name == "stream_own_hours" else int
             if isinstance(value, bool) or not isinstance(value, kind) or not low <= value <= high:
@@ -3633,7 +3648,13 @@ class ApplicationController:
 
         T.log("Loading your servers...")
         try:
-            guilds = self._discord_get(f"{DISCORD_USERS_API}/@me/guilds", props)
+            guilds, after = [], ""
+            for _ in range(GUILD_PAGES_MAX):
+                page = self._discord_get(f"{DISCORD_USERS_API}/@me/guilds?limit=200{after}", props)
+                guilds += page
+                if len(page) < 200:
+                    break
+                after = f"&after={max(int(g['id']) for g in page)}"
             guilds = sorted(((str(g["id"]), str(g.get("name") or g["id"])) for g in guilds), key=lambda g: g[1].lower())
         except Exception as exc:
             T.failure("servers", f"could not load your servers ({why(exc)})")
@@ -3675,7 +3696,7 @@ class ApplicationController:
         if options[idx] == "Until I stop it":
             return 0
         if options[idx] == "Custom minutes...":
-            return self._ask_number("Minutes to stream", minutes or 60, 1)
+            return self._ask_number("Minutes that count for the badge", minutes or 60, 1)
         return minutes
 
     def trigger_streaming(self) -> None:
@@ -3721,10 +3742,10 @@ class ApplicationController:
             elif row == "channel":
                 self._pick_stream_channel()
             elif row == "break":
-                s.stream_break_min = self._ask_number(f"Break after {STREAM_CAP_HOURS}h in minutes", s.stream_break_min, 15)
+                s.stream_break_min = self._ask_number(f"Break after {STREAM_CAP_HOURS}h in minutes", s.stream_break_min, 15, STREAM_BREAK_MAX)
             elif row == "rhythm":
                 s.stream_own_hours = self._ask_number("Hours per round", s.stream_own_hours, 0.25, 10, whole=False)
-                s.stream_own_break_min = self._ask_number("Break per round in minutes", s.stream_own_break_min, 15)
+                s.stream_own_break_min = self._ask_number("Break per round in minutes", s.stream_own_break_min, 15, STREAM_BREAK_MAX)
             elif row == "debug":
                 s.stream_debug = not s.stream_debug
             s.persist()
@@ -3958,6 +3979,9 @@ class ApplicationController:
         if not need:
             return
         C.warn("streamer", f"missing on this system: {', '.join(need)}. Installing them needs administrator/root rights.")
+        note = auto_install.upgrade_note()
+        if note:
+            C.warn("streamer", note)
         if arrow_menu("Install now?", ["Yes, install automatically", "No, I will install them myself"]) != 0:
             return
         def log(level: str, msg: str) -> None:
@@ -4032,7 +4056,9 @@ class ApplicationController:
                 C.err("streamer", f"npm install failed: {exc}")
                 return None
             if result.returncode != 0:
-                tail = (result.stdout or "").strip().splitlines()[-3:]
+                lines = [ln.strip() for ln in (result.stdout or "").splitlines() if ln.strip()]
+                errors = [ln for ln in lines if re.match(r"npm (error|ERR!)", ln) and "complete log" not in ln]
+                tail = (errors[:4] or lines[-3:])
                 C.err("streamer", f"npm install failed, run in {STREAMER_DIR}: npm install {' '.join(specs)}")
                 for line in tail:
                     C.info(line)
@@ -4075,6 +4101,10 @@ class ApplicationController:
                 proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
                 proc, where = open_terminal_posix(terminal, cmd, str(STREAMER_DIR), "streamer")
+        except OSError as exc:
+            self._drop_streamer_handoff()
+            C.err("streamer", f"could not open a terminal window ({exc})")
+            return None
         except BaseException:
             self._drop_streamer_handoff()
             raise
@@ -4090,6 +4120,8 @@ class ApplicationController:
         token = (self.state.token or "").strip()
         if not token:
             return False
+        if getattr(self, "_handoff_timer", None):
+            self._handoff_timer.cancel()
         self._drop_streamer_handoff()
         try:
             fd = os.open(STREAMER_HANDOFF, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -4101,7 +4133,7 @@ class ApplicationController:
             self._drop_streamer_handoff()
             self.stream_console.warn("streamer", f"could not pass the token to the streamer ({exc}), it asks for it instead")
             return False
-        timer = threading.Timer(STREAMER_HANDOFF_TTL, self._drop_streamer_handoff)
+        timer = self._handoff_timer = threading.Timer(STREAMER_HANDOFF_TTL, self._drop_streamer_handoff)
         timer.daemon = True
         timer.start()
         atexit.register(self._drop_streamer_handoff)
@@ -4117,7 +4149,10 @@ class ApplicationController:
     def _streamer_totals(self) -> tuple[float, int]:
         try:
             data = json.loads(STREAMER_STATS.read_text(encoding="utf-8"))
-            return float(data.get("totalHours") or 0.0), int(data.get("sessions") or 0)
+            hours = float(data.get("totalHours") or 0.0)
+            if not math.isfinite(hours):
+                raise ValueError(hours)
+            return hours, int(data.get("sessions") or 0)
         except Exception:
             return self.state.total_stream_hours_claimed, self.state.total_stream_sessions
 
@@ -4157,10 +4192,14 @@ class ApplicationController:
         if guild_id and channel_id:
             cmd += ["--guild", guild_id, "--channel", channel_id]
         where = "a new window"
-        if os.name == "nt":
-            proc = subprocess.Popen(cmd, cwd=str(WATCHER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
-        else:
-            proc, where = open_terminal_posix(terminal, cmd, str(WATCHER_DIR), "watcher")
+        try:
+            if os.name == "nt":
+                proc = subprocess.Popen(cmd, cwd=str(WATCHER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
+            else:
+                proc, where = open_terminal_posix(terminal, cmd, str(WATCHER_DIR), "watcher")
+        except OSError as exc:
+            C.err("watcher", f"could not open a terminal window ({exc})")
+            return None
         C.ok("watcher", f"opened in {where}, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
         return proc
 
