@@ -751,6 +751,15 @@ function patchVoiceSockets(state, Base) {
     };
     Base.prototype.__tokerStart = true;
   }
+  if (Base && Base.prototype && typeof Base.prototype.setSession === "function" && !Base.prototype.__tokerSession) {
+    const setSession = Base.prototype.setSession;
+    // the library takes the session of every voice state of the account, also of other devices and servers
+    Base.prototype.setSession = function (id) {
+      if (this.session_id && id && id !== this.session_id) return logDebug("voice", "ignored the voice session of another device");
+      return setSession.call(this, id);
+    };
+    Base.prototype.__tokerSession = true;
+  }
   logDebug("hook", n ? "voice socket hooks installed (" + n + ")" : "no websocket class found to hook");
 }
 
@@ -1313,6 +1322,15 @@ async function main() {
   if ([...client.guilds.cache.values()].some(g => !g.name)) {
     try { for (const o of (await client.guilds.fetch()).values()) { const g = client.guilds.cache.get(o.id); if (g && !g.name) g.name = o.name; } } catch {}
   }
+  const ourSession = () => {
+    const vc = streamer.voiceConnection;
+    if (vc && vc.session_id) return vc.session_id;
+    try { return client.ws.shards.first().sessionId || ""; } catch { return ""; }
+  };
+  const elsewhereIn = g => {
+    const vs = g && g.voiceStates && g.voiceStates.cache && g.voiceStates.cache.get(client.user.id);
+    return vs && vs.channelId && vs.sessionId !== ourSession() ? vs.channelId : "";
+  };
   // only servers the account is already in, it never joins one
   const voiceIn = async (gid, cid) => {
     const g = client.guilds.cache.get(gid);
@@ -1334,8 +1352,17 @@ async function main() {
     autoOrder.splice(from + Math.floor(Math.random() * (autoOrder.length - from + 1)), 0, a);
   }
   const nextAuto = async after => {
-    for (const a of autoOrder.slice(after ? autoOrder.findIndex(x => x.channel === after.id) + 1 : 0)) { const c = await voiceIn(a.guild, a.channel); if (c) return c; }
-    return null;
+    let busy = null;
+    for (const a of autoOrder.slice(after ? autoOrder.findIndex(x => x.channel === after.id) + 1 : 0)) {
+      const c = await voiceIn(a.guild, a.channel);
+      if (!c) continue;
+      if (!elsewhereIn(c.guild)) {
+        if (busy) log("voice", `auto join: your account is in a voice channel of ${busy.guild.name} on another device, so not there`);
+        return c;
+      }
+      busy = busy || c;
+    }
+    return busy;
   };
   const byId = async id => {
     let c = client.channels.cache.get(id);
@@ -1410,6 +1437,7 @@ async function main() {
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
     runCounted: 0, activeSec: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
+    elsewhere: elsewhereIn(channel.guild),
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state, BaseMediaConnection);
@@ -1433,7 +1461,10 @@ async function main() {
   };
   const leaveVoice = () => {
     state.leftAt = Date.now();
+    // a leave would drop the account on the other device
+    if (state.elsewhere) streamer.signalLeaveVoice = () => {};
     try { streamer.leaveVoice(); } catch {}
+    delete streamer.signalLeaveVoice;
   };
   const leaveNow = () => {
     state.inVoice = false;
@@ -1449,6 +1480,7 @@ async function main() {
     leaveNow();
     channel = next;
     guild = next.guild;
+    state.elsewhere = elsewhereIn(guild);
     state.deadStarts = 0; state.badStreak = 0; state.feedFails = [];
     return true;
   };
@@ -1626,6 +1658,17 @@ async function main() {
   client.on("raw", p => {
     if (!p || !p.t) return;
     const d = p.d || {};
+    const own = p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && (!d.guild_id || d.guild_id === channel.guild.id);
+    const other = own && !!d.session_id && !!ourSession() && d.session_id !== ourSession();
+    if (other) {
+      const was = state.elsewhere;
+      state.elsewhere = d.channel_id || "";
+      if (state.elsewhere && !was) {
+        state.holdLogAt = Date.now();
+        log("voice", "your account joined a voice channel of this server on another device, the stream waits until it leaves (one voice channel per server)");
+        failCycle(state.cycle, "voice-elsewhere");
+      } else if (!state.elsewhere && was) log("voice", "your account left the voice channel on the other device");
+    }
     if (p.t === "VOICE_SERVER_UPDATE") state.voiceHost = hostOf(d.endpoint);
     else if (p.t === "STREAM_SERVER_UPDATE" && mine(d.stream_key)) state.streamHost = hostOf(d.endpoint);
     else if ((p.t === "STREAM_CREATE" || p.t === "STREAM_UPDATE") && mine(d.stream_key)) {
@@ -1637,8 +1680,7 @@ async function main() {
         sendGw({ op: 22, d: { stream_key: d.stream_key, paused: false } });
         logDebug("stream", "stream marked unpaused (op 22 paused=false)");
       }
-    } else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && !d.channel_id
-               && state.playing && Date.now() - state.leftAt > 5000) {
+    } else if (own && !other && !d.channel_id && state.playing && Date.now() - state.leftAt > 5000) {
       state.inVoice = false;
       failCycle(state.cycle, "voice-dropped", "VOICE_STATE_UPDATE channel_id null");
     } else if (p.t === "STREAM_DELETE" && mine(d.stream_key)) {
@@ -1770,6 +1812,9 @@ async function main() {
       if (Date.now() - state.holdLogAt > 300000) { state.holdLogAt = Date.now(); log("stream", `break · back in ${Math.ceil((ledger.breakUntil - Date.now()) / 60000)} min`); }
     }
     else if (!link.isUp()) log("net", `down ${Math.round(link.downFor() / 1000)}s · left voice, rejoining when it is back · ${t}${lim}`);
+    else if (state.elsewhere) {
+      if (state.holdLogAt && Date.now() - state.holdLogAt > 300000) { state.holdLogAt = Date.now(); log("voice", "still waiting until your account leaves the voice channel on the other device"); }
+    }
     else if (state.live && n > 0) log("stream", `LIVE (${n} viewer${n === 1 ? "" : "s"}) · ${t}${lim}${sci}`);
     else if (state.live) log("stream", `LIVE (0 viewers, hours paused) · ${t}${lim} · waiting for a viewer${sci}`);
     else if (streamer.voiceConnection) log("stream", `starting stream · ${t}${lim}`);
@@ -1917,6 +1962,13 @@ async function main() {
   let firstJoin = true, rounds = 0;
   while (!controller.signal.aborted) {
     if (!(await budgetGate())) break;
+    if (state.elsewhere) {
+      if (state.inVoice || streamer.voiceConnection) leaveNow();
+      if (Date.now() - state.holdLogAt > 5000) log("voice", `your account is in a voice channel of ${guild.name} on another device, the stream starts when it leaves (one voice channel per server)`);
+      state.holdLogAt = Date.now();
+      while (state.elsewhere && !controller.signal.aborted) await nap(1000);
+      continue;
+    }
     const head = `  ── stream ${++rounds} · ${new Date().toTimeString().slice(0, 8)} `;
     say(90, head + "─".repeat(Math.max(3, Math.min(60, (process.stdout.columns || 61) - 1) - head.length)));
     if (!state.inVoice || !streamer.voiceConnection) {
@@ -1926,13 +1978,14 @@ async function main() {
       firstJoin = false;
       await nap(CONFIG.preFeedMs);
       if (controller.signal.aborted) break;
+      if (state.elsewhere) continue;
     }
     const started = performance.now(), liveCount = state.cycleId;
     const reason = await runCycle();
     endCycle().catch(() => {});
     try { streamer.stopStream(); } catch {}
     const lived = performance.now() - started;
-    state.badStreak = lived < 60000 && !["cap", "net-down", "stopping"].includes(reason) ? state.badStreak + 1 : 0;
+    state.badStreak = lived < 60000 && !["cap", "net-down", "stopping", "voice-elsewhere"].includes(reason) ? state.badStreak + 1 : 0;
     const feedFail = lived < 60000 && FEED_FAILS.includes(reason);
     if (lived >= 60000) state.feedFails = []; else if (feedFail) state.feedFails.push(reason);
     if (state.cycleId !== liveCount) state.deadStarts = 0; else if (DEAD_STARTS.includes(reason)) state.deadStarts++;
@@ -1940,6 +1993,7 @@ async function main() {
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
     if (reason === "cap") { startBreak(); continue; }
     if (reason === "net-down") continue;
+    if (reason === "voice-elsewhere") { leaveNow(); continue; }
     if (state.deadStarts >= 3 && (await switchAuto(`the stream did not start in ${guild.name} / ${channel.name} 3 times in a row`))) { firstJoin = true; continue; }
     const why = [...new Set(state.feedFails)].join(", ");
     const hint = state.feedFails.every(r => r === "stream-lost")
@@ -1951,12 +2005,14 @@ async function main() {
       shutdown(1);
       break;
     }
-    if (reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3) leaveNow();
+    const leave = reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3;
     if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
     // a stream connection that dropped often works again on the next try, waiting longer does not help it
     const wait = reason === "stream-lost" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
     console.log(`stream ended, restarting in ${wait / 1000}s`);
     await nap(wait);
+    // when another device took the voice, its voice state arrives during the wait and the leave stays local
+    if (leave) leaveNow();
   }
 
   if (!stopping) say("38;5;43", "done");
