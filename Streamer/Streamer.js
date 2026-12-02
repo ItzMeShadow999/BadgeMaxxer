@@ -74,9 +74,11 @@ const CONFIG = {
   netGatewayFreshMs: 10000,
   netFlapWindowMs: 300000, netFlapLimit: 3, netStableProbes: 3,
   gatewayDownMs: 20000,
+  gatewayGiveUpMs: 1800000,
   freezeMs: 12000,
   firstFrameMs: 30000,
   streamLostMs: 5000,
+  socketSilentMs: 90000,
   countFrameFreshMs: 4000,
   requireSciAck: true,
   abortGraceMs: 4000,
@@ -673,9 +675,11 @@ function patchVoiceSockets(state, Base) {
           // "<" received, ">" sent, "b" binary (DAVE), heartbeats left out
           this.__op = op => { ops.push(op); if (ops.length > 8) ops.shift(); };
           this.__host = host;
+          this.__heardAt = Date.now();
           const last = () => (ops.length ? ` · last ops ${ops.join(" ")}` : "");
           this.addEventListener("open", () => { opened = true; });
           this.addEventListener("message", ev => {
+            this.__heardAt = Date.now();
             try {
               if (typeof ev.data !== "string") return this.__op("<b" + new Uint8Array(ev.data)[2]);
               const msg = JSON.parse(ev.data);
@@ -729,6 +733,8 @@ function patchVoiceSockets(state, Base) {
     };
     // the library tries a closed socket again at once, also after a try that failed, so a server that refuses it gets hundreds of tries a second
     Base.prototype.start = function () {
+      // the library's own stop() closes the socket on purpose
+      if (this._closed) return;
       const prev = this.ws;
       if (this.__wait) { clearTimeout(this.__wait); this.__wait = null; }
       else if (this.status.resuming && !this.status.started && prev && prev.readyState === 3 && !prev.__retried) {
@@ -836,7 +842,7 @@ function probeUrl(tg) {
 }
 function makeLink() {
   const S = { up: true, suspect: false, fails: 0, oks: 0, downSince: 0, drops: [], stopped: false, why: "" };
-  const waiters = [];
+  const waiters = new Set();
   let wake = null;
   let lagMax = 0, lagLast = Date.now();
   const lagTimer = setInterval(() => { const n = Date.now(); lagMax = Math.max(lagMax, n - lagLast - 100); lagLast = n; }, 100);
@@ -862,7 +868,7 @@ function makeLink() {
     downFor: () => (S.up ? 0 : Date.now() - S.downSince),
     kick: () => { if (wake) wake(); },
     stop: () => { S.stopped = true; clearInterval(lagTimer); if (wake) wake(); },
-    nextDown: () => new Promise(r => waiters.push(r)),
+    nextDown: () => { let w; const p = new Promise(r => waiters.add(w = r)); p.drop = () => waiters.delete(w); return p; },
     start: async () => {
       while (!S.stopped) {
         let r = { ok: false, why: "probe error" };
@@ -880,7 +886,7 @@ function makeLink() {
           if (S.up && S.fails >= need && api.corroborate()) { S.fails = need - 1; api.onSuppress(S.why); }
           else if (S.up && S.fails >= need) {
             S.up = false; S.downSince = Date.now(); S.drops.push(S.downSince); S.drops = S.drops.slice(-20);
-            waiters.splice(0).forEach(r => r());
+            const woken = [...waiters]; waiters.clear(); woken.forEach(r => r());
             try { api.onDown(); } catch {}
           }
         }
@@ -1695,6 +1701,12 @@ async function main() {
   client.on("debug", m => { m = String(m); if (/VOICE|acknowledged|zombie|\[CLOSE\]/.test(m)) sayDebug("[+" + (Date.now() - t0) + "ms]", m.slice(0, 140)); });
 
   for (const ev of ["shardDisconnect", "shardError", "shardReconnecting"]) client.on(ev, () => link.kick());
+  // the library does not reconnect after these, a token that stopped working closes with 4004
+  const gatewayGone = why => { if (stopping) return; log("gateway", why); shutdown(1); };
+  client.on("shardDisconnect", ev => gatewayGone(ev && ev.code === 4004
+    ? `discord does not accept the token any more (code 4004), stopping. ${ARGS.mode ? "log in again in BadgeMaxxer and start Streaming there" : "start the streamer again and enter a new token"}`
+    : `discord closed the gateway connection for good (code ${ev && ev.code}), stopping`));
+  client.on("invalidated", () => gatewayGone("discord ended the session and it cannot be resumed, stopping"));
   state.gwAt = 0;
   client.on("raw", () => { state.gwAt = Date.now(); });
   client.on("debug", m => { if (typeof m === "string" && /Heartbeat acknowledged/.test(m)) state.gwAt = Date.now(); });
@@ -1756,6 +1768,11 @@ async function main() {
     if (idle > (state.live ? CONFIG.freezeMs : CONFIG.firstFrameMs)) return failCycle(cyc, "frozen", `frame ${cyc.frame}, no new frame for ${Math.round(idle / 1000)}s`);
     const vc = streamer.voiceConnection;
     if ((!vc || vc._closed) && now - cyc.spawnAt > 8000) return failCycle(cyc, "voice-lost", vc ? "the voice connection was closed" : "voice connection is gone");
+    // not even heartbeat acks: the library would wait on this socket for good
+    for (const [kind, conn] of [["voice", vc], ["stream", sc]]) {
+      const ws = conn && !conn._closed && conn.ws, quiet = ws && ws.__heardAt && ws.readyState <= 1 ? now - ws.__heardAt : 0;
+      if (quiet > CONFIG.socketSilentMs) return failCycle(cyc, `${kind}-silent`, `nothing from ${hostOf(ws.url)} for ${Math.round(quiet / 1000)}s`);
+    }
     if (!gatewayReady()) {
       if (!state.gwDownSince) state.gwDownSince = now;
       if (now - state.gwDownSince > CONFIG.gatewayDownMs) { state.gwDownSince = 0; failCycle(cyc, "gateway-down", `gateway not ready for ${CONFIG.gatewayDownMs / 1000}s`); }
@@ -1859,6 +1876,7 @@ async function main() {
     controller.signal.addEventListener("abort", onStop, { once: true });
     state.cycle = cyc;
     state.streamDownSince = 0;
+    state.gwDownSince = 0;
     state.msid.stream = "";
     state.streamKey = "";
     state.viewerIds = new Set();
@@ -1901,10 +1919,17 @@ async function main() {
   };
 
   const waitOnline = async () => {
-    let told = false;
+    let told = false, since = 0;
     while (!controller.signal.aborted) {
       if (link.isUp() && gatewayReady()) return true;
       if (link.isUp() && !told) { told = true; log("net", "internet is up, waiting for the discord gateway to reconnect"); }
+      if (!link.isUp()) since = 0;
+      else if (!since) since = Date.now();
+      else if (Date.now() - since > CONFIG.gatewayGiveUpMs) {
+        log("gateway", `the discord gateway did not come back in ${CONFIG.gatewayGiveUpMs / 60000} min although the internet works, stopping. open discord in a browser and check this account (locked, needs a verification)`);
+        shutdown(1);
+        return false;
+      }
       await nap(250);
     }
     return false;
@@ -1914,23 +1939,24 @@ async function main() {
     for (let attempt = 1; !controller.signal.aborted; attempt++) {
       if (!(await waitOnline())) return false;
       log("voice", firstJoin && attempt === 1 ? "joining..." : "joining again...");
+      const down = link.nextDown();
       try {
         await Promise.race([
           withTimeout(streamer.joinVoice(guild.id, channel.id), CONFIG.joinTimeoutMs, `joinVoice timed out after ${CONFIG.joinTimeoutMs / 1000}s`),
-          link.nextDown().then(() => { throw new Error("network went down during the join"); }),
+          down.then(() => { throw new Error("network went down during the join"); }),
         ]);
         state.inVoice = true;
         return true;
       } catch (e) {
         log("voice", `join attempt ${attempt} failed: ${e.message || e}`);
         leaveVoice();
-        if (link.isUp()) fails++;
-        if (firstJoin && CONFIG.joinTries > 0 && fails >= CONFIG.joinTries) {
+        if (link.isUp() && CONFIG.joinTries > 0 && ++fails % CONFIG.joinTries === 0) {
           if (await switchAuto(`could not join ${guild.name} / ${channel.name} ${CONFIG.joinTries} times`)) { fails = 0; continue; }
-          log("voice", `giving up after ${CONFIG.joinTries} attempts`); shutdown(1); return false;
+          if (firstJoin) { log("voice", `giving up after ${CONFIG.joinTries} attempts`); shutdown(1); return false; }
+          log("voice", `could not join ${guild.name} / ${channel.name} ${fails} times in a row, still trying. check that the channel still exists and this account may join it`);
         }
         await nap(Math.min(CONFIG.rejoinBackoffMaxMs, 3000 * attempt));
-      }
+      } finally { down.drop(); }
     }
     return false;
   };
@@ -1954,7 +1980,7 @@ async function main() {
 
   const FEED_FAILS = ["ffmpeg-exit", "ffmpeg-error", "frozen", "stream-lost", "error", "ended"];
   // these point to the channel or its stream server, not to ffmpeg
-  const DEAD_STARTS = ["frozen", "stream-lost", "stream-deleted", "voice-dropped", "voice-lost"];
+  const DEAD_STARTS = ["frozen", "stream-lost", "stream-silent", "stream-deleted", "voice-dropped", "voice-lost", "voice-silent"];
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   state.settling = true;
   await nap(CONFIG.settleMs);
@@ -1971,14 +1997,15 @@ async function main() {
     }
     const head = `  ── stream ${++rounds} · ${new Date().toTimeString().slice(0, 8)} `;
     say(90, head + "─".repeat(Math.max(3, Math.min(60, (process.stdout.columns || 61) - 1) - head.length)));
-    if (!state.inVoice || !streamer.voiceConnection) {
+    if (!state.inVoice || !streamer.voiceConnection || streamer.voiceConnection._closed) {
+      if (streamer.voiceConnection) leaveNow();
       if (!(await ensureVoice(firstJoin))) break;
       if (firstJoin) say(32, `joined ${guild.name} / ${channel.name}, going live${durationMin ? ` for ${durationMin} min` : ""}`);
       else log("voice", "joined again");
       firstJoin = false;
       await nap(CONFIG.preFeedMs);
       if (controller.signal.aborted) break;
-      if (state.elsewhere) continue;
+      if (!state.inVoice || state.elsewhere) continue;
     }
     const started = performance.now(), liveCount = state.cycleId;
     const reason = await runCycle();
@@ -2005,10 +2032,10 @@ async function main() {
       shutdown(1);
       break;
     }
-    const leave = reason === "gateway-down" || reason === "voice-lost" || reason === "voice-dropped" || state.badStreak === 3;
+    const leave = ["gateway-down", "voice-lost", "voice-silent", "voice-dropped"].includes(reason) || state.badStreak === 3;
     if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
     // a stream connection that dropped often works again on the next try, waiting longer does not help it
-    const wait = reason === "stream-lost" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
+    const wait = reason === "stream-lost" || reason === "stream-silent" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
     console.log(`stream ended, restarting in ${wait / 1000}s`);
     await nap(wait);
     // when another device took the voice, its voice state arrives during the wait and the leave stays local
