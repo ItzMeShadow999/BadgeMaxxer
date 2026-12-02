@@ -124,7 +124,7 @@ For stream time to count:
 1. A second account or a friend must sit in the voice channel. Streaming alone in an empty channel is not counted.
 2. **Use data to personalize my Discord experience** must be on (User Settings > Data & Privacy).
 
-The streamer picks the voice channel itself (**auto**): it tries the voice channels listed under `autoJoin` in `Streamer.js` in a random order, and the last one, in the BadgeMaxxer server where a Watcher already sits, always last. It takes the first one the account can see, join and go live in, and only in servers the account is already in. It never joins a server for you. If it cannot join a channel 5 times or the stream does not start there 3 times in a row, it moves on to the next one. A channel set with `--channel` is never left.
+The streamer picks the voice channel itself (**auto**): it tries the voice channels listed under `autoJoin` in `Streamer.js` server by server in the listed order, the channels of one server in a random order. The last one is in the BadgeMaxxer server, where a Watcher already sits. It takes the first one the account can see, join and go live in, and only in servers the account is already in. It never joins a server for you. If it cannot join a channel 5 times or the stream does not start there 3 times in a row, it moves on to the next one. A channel set with `--channel` is never left.
 
 Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 hours on, 30 min break) and the duration. With `--mode` it asks nothing, a missing or wrong value stops it with a message (Streaming in BadgeMaxxer starts it this way):
 

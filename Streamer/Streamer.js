@@ -1324,10 +1324,13 @@ async function main() {
     if (cannot) log("voice", `auto join: this account cannot ${cannot} ${c.guild.name} / ${c.name}`);
     return cannot ? null : c;
   };
-  // the last entry is BadgeMaxxer's channel and stays last, the others are tried in a new order on every start
-  const autoOrder = CONFIG.autoJoin.slice(0, -1);
-  for (let i = autoOrder.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [autoOrder[i], autoOrder[j]] = [autoOrder[j], autoOrder[i]]; }
-  autoOrder.push(...CONFIG.autoJoin.slice(-1));
+  // servers in the listed order, channels of the same server in a random order
+  const autoOrder = [];
+  for (const a of CONFIG.autoJoin) {
+    let from = autoOrder.length;
+    while (from > 0 && autoOrder[from - 1].guild === a.guild) from--;
+    autoOrder.splice(from + Math.floor(Math.random() * (autoOrder.length - from + 1)), 0, a);
+  }
   const nextAuto = async after => {
     for (const a of autoOrder.slice(after ? autoOrder.findIndex(x => x.channel === after.id) + 1 : 0)) { const c = await voiceIn(a.guild, a.channel); if (c) return c; }
     return null;
