@@ -1420,6 +1420,11 @@ class AccountSessionState:
                 known_keys = set(cls().__dict__.keys())
                 instance = cls(**{k: v for k, v in raw_data.items() if k in known_keys and k != "used_games"})
                 instance.used_games = raw_data.get("used_games", [])
+                for key, kind in (("total_games_claimed", int), ("total_hours_claimed", float),
+                                  ("total_stream_hours_claimed", float), ("total_stream_sessions", int)):
+                    value = getattr(instance, key)
+                    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+                    setattr(instance, key, kind(value) if ok else kind())
                 migrate = False
                 unreadable = set()
                 for key in SECRET_FIELDS:
@@ -2575,6 +2580,7 @@ STREAM_MODES = (
     ("10 hours on, 30 min break, repeat", "10 hours on, 30 min break, repeat"),
     ("Own rhythm", "Own rhythm (you pick the hours and the break)"),
 )
+STREAM_BREAK_MAX = 525_600
 STREAM_CAP_HOURS = 10
 
 
@@ -3101,6 +3107,8 @@ class ApplicationController:
             if not raw:
                 return current
             try:
+                if not re.fullmatch(r"[0-9]+\.?[0-9]*|\.[0-9]+", raw):
+                    raise ValueError(raw)
                 value = int(raw) if whole else float(raw)
             except ValueError:
                 value = math.nan
@@ -3570,8 +3578,8 @@ class ApplicationController:
     def _stream_settings(self) -> AccountSessionState:
         """The account state, with stream settings a hand-edited session.json got wrong put back to their defaults."""
         s = self.state
-        for name, low, high in (("stream_mode", 1, len(STREAM_MODES)), ("stream_break_min", 15, math.inf),
-                                ("stream_own_hours", 0.25, 10), ("stream_own_break_min", 15, math.inf)):
+        for name, low, high in (("stream_mode", 1, len(STREAM_MODES)), ("stream_break_min", 15, STREAM_BREAK_MAX),
+                                ("stream_own_hours", 0.25, 10), ("stream_own_break_min", 15, STREAM_BREAK_MAX)):
             value = getattr(s, name)
             kind = (int, float) if name == "stream_own_hours" else int
             if isinstance(value, bool) or not isinstance(value, kind) or not low <= value <= high:
@@ -3721,10 +3729,10 @@ class ApplicationController:
             elif row == "channel":
                 self._pick_stream_channel()
             elif row == "break":
-                s.stream_break_min = self._ask_number(f"Break after {STREAM_CAP_HOURS}h in minutes", s.stream_break_min, 15)
+                s.stream_break_min = self._ask_number(f"Break after {STREAM_CAP_HOURS}h in minutes", s.stream_break_min, 15, STREAM_BREAK_MAX)
             elif row == "rhythm":
                 s.stream_own_hours = self._ask_number("Hours per round", s.stream_own_hours, 0.25, 10, whole=False)
-                s.stream_own_break_min = self._ask_number("Break per round in minutes", s.stream_own_break_min, 15)
+                s.stream_own_break_min = self._ask_number("Break per round in minutes", s.stream_own_break_min, 15, STREAM_BREAK_MAX)
             elif row == "debug":
                 s.stream_debug = not s.stream_debug
             s.persist()
@@ -4117,7 +4125,10 @@ class ApplicationController:
     def _streamer_totals(self) -> tuple[float, int]:
         try:
             data = json.loads(STREAMER_STATS.read_text(encoding="utf-8"))
-            return float(data.get("totalHours") or 0.0), int(data.get("sessions") or 0)
+            hours = float(data.get("totalHours") or 0.0)
+            if not math.isfinite(hours):
+                raise ValueError(hours)
+            return hours, int(data.get("sessions") or 0)
         except Exception:
             return self.state.total_stream_hours_claimed, self.state.total_stream_sessions
 
