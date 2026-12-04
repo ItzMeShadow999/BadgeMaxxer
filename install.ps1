@@ -3,7 +3,7 @@ $Repo   = "badgemaxxer"
 $Tag    = $env:BADGEMAXXER_TAG
 $Releases = "https://github.com/$Owner/$Repo/releases"
 $Dir    = Join-Path $env:USERPROFILE "BadgeMaxxer"
-$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "HypeSquad/HypeSquad_Picker.py", "HypeSquad/icons/balance_spin.gif", "HypeSquad/icons/bravery_spin.gif", "HypeSquad/icons/brilliance_spin.gif", "HypeSquad/icons/Exit.png", "HypeSquad/icons/Leave.png")
+$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "HypeSquad/HypeSquad_Picker.py", "HypeSquad/icons/balance_spin.gif", "HypeSquad/icons/bravery_spin.gif", "HypeSquad/icons/brilliance_spin.gif", "HypeSquad/icons/Exit.png", "HypeSquad/icons/Leave.png", "GameTime/GameTime.py", "GameTime/StandIns.py")
 $Packages = @("websockets", "davey")
 
 function Write-Step($text) { Write-Host "  $text" -ForegroundColor Yellow }
@@ -75,6 +75,7 @@ function Install-BadgeMaxxer {
     New-Item -ItemType Directory -Force -Path (Join-Path $Dir "Watcher") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $Dir "lib") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $Dir "Streamer") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dir "GameTime") | Out-Null
 
     foreach ($file in $Files) {
         $target = Join-Path $Dir ($file -replace "/", "\")
