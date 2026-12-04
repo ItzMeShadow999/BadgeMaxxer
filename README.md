@@ -17,11 +17,11 @@
 
 <p align="center">
   <img src="https://github.com/mezotv/discord-badges/raw/main/assets/game-time/eternal.svg" alt="Game Time icon" height="20" />
-  <img src="https://img.shields.io/badge/Game%20Time-Patched-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Game Time" />
+  <img src="https://img.shields.io/badge/Game%20Time-Supported-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Game Time" />
   <img src="https://github.com/mezotv/discord-badges/raw/main/assets/game-variety/universalist.svg" alt="Game Variety icon" height="20" />
-  <img src="https://img.shields.io/badge/Game%20Variety-supported-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Game Variety" />
+  <img src="https://img.shields.io/badge/Game%20Variety-Supported-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Game Variety" />
   <img src="https://github.com/mezotv/discord-badges/raw/main/assets/streaming/phenomenon.svg" alt="Streaming icon" height="20" />
-  <img src="https://img.shields.io/badge/Go%20Live%20Streaming-supported-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Go Live Streaming" />
+  <img src="https://img.shields.io/badge/Go%20Live%20Streaming-Supported-EDCB40?style=flat-square&labelColor=1a1a1a" alt="Go Live Streaming" />
 <a href="https://discord.gg/DTEBqvv9fb">
   <img src="https://img.shields.io/discord/1573044682051551262?label=BadgeMaxxer%20Inc.&style=flat-square&logo=discord&logoColor=white&color=EDCB40&labelColor=1a1a1a" alt="BadgeMaxxer Inc. Discord" />
 </a>
@@ -34,7 +34,7 @@
 
 ## Features
 
-- **Game Time** (patched by Discord): few titles, long sessions. Defaults to 3 games for 10h each. Discord stopped counting these sessions in November 2026, so progress will most likely not move. The option stays in case that changes.
+- **Game Time**: two ways to send playtime, and Discord counts at most 24h of it a day. The **Endpoint run** (recommended) sends the whole detectable catalog title by title, 0.472h each, with no Discord app needed. Run it by hand, or set up a daily task (Windows Task Scheduler or Linux cron) that continues where the last run stopped. **Stand-ins** run a few real stand-in games on the Discord desktop app for hours, and default to 3 games for 10h each. See [Game Time](#game-time).
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each.
 - **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them. For a set time it first asks how long, the streamer itself asks nothing.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
@@ -59,7 +59,7 @@ PowerShell:
 irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.ps1 | iex
 ```
 
-This downloads BadgeMaxxer, the Watcher, the streamer and the HypeSquad picker into `%USERPROFILE%\BadgeMaxxer`, installs the Python packages that are missing (packages you already have are skipped), and starts it. Your `session.json` is never overwritten.
+This downloads BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker into `%USERPROFILE%\BadgeMaxxer`, installs the Python packages that are missing (packages you already have are skipped), and starts it. Your `session.json` is never overwritten.
 
 Linux:
 
@@ -67,9 +67,9 @@ Linux:
 curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | sh
 ```
 
-This downloads BadgeMaxxer, the Watcher, the streamer and the HypeSquad picker into `~/BadgeMaxxer`, installs the Python packages that are missing into a virtual environment at `~/BadgeMaxxer/.venv` (packages already there are skipped), and starts it. Your `session.json` is never overwritten. On Debian and Ubuntu it first installs missing system packages (`python3-venv`, `curl`, `nodejs`, `npm`, `ffmpeg`) with `sudo apt-get`. The Watcher and the streamer open in a new tab of the terminal BadgeMaxxer runs in (tmux, Konsole, GNOME Terminal, Ptyxis, WezTerm, kitty with remote control), otherwise in a new window of your desktop's terminal. Set `TERMINAL` to always use a new window of that terminal.
+This downloads BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker into `~/BadgeMaxxer`, installs the Python packages that are missing into a virtual environment at `~/BadgeMaxxer/.venv` (packages already there are skipped), and starts it. Your `session.json` is never overwritten. On Debian and Ubuntu it first installs missing system packages (`python3-venv`, `curl`, `nodejs`, `npm`, `ffmpeg`) with `sudo apt-get`. The Watcher and the streamer open in a new tab of the terminal BadgeMaxxer runs in (tmux, Konsole, GNOME Terminal, Ptyxis, WezTerm, kitty with remote control), otherwise in a new window of your desktop's terminal. Set `TERMINAL` to always use a new window of that terminal.
 
-On Android, run the Linux command in Termux. Plain Termux cannot run the streamer, so for Streaming install `proot-distro` Debian and run the command inside it. Game Time needs the Discord desktop app on the same device and does not work on a phone.
+On Android, run the Linux command in Termux. Plain Termux cannot run the streamer, so for Streaming install `proot-distro` Debian and run the command inside it. Game Time Stand-ins need the Discord desktop app on the same device and do not work on a phone. The Game Time Endpoint run needs no Discord app.
 
 ### Update
 
@@ -113,7 +113,7 @@ On first run it asks for your account token and a cookie (pasted, or fetched aut
 | Menu option | What it does |
 |---|---|
 | Level up all | Game Variety and Streaming in one run, Game Time has its own menu |
-| Game Time (patched by Discord) | Long sessions on a few games, progress will most likely not move |
+| Game Time | Endpoint run (daily or by hand) or long sessions on a few real stand-in games |
 | Game Variety | Short sessions across many games |
 | Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window |
@@ -122,6 +122,40 @@ On first run it asks for your account token and a cookie (pasted, or fetched aut
 | Refresh Credentials & Cookie | Updates cookie and analytics token |
 | Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit |
+
+## Game Time
+
+Pick one of two modes in the **Game Time** menu. Discord counts at most 24h of Game Time a day, and nothing in this tool can lift that.
+
+| Mode | What it does |
+|---|---|
+| Endpoint run (recommended) | Sends 0.472h for each title of the detectable catalog, up to 24h a day. No Discord app needed |
+| Stand-ins | Runs real stand-in games on the Discord desktop app for hours |
+
+### Endpoint run
+
+- **Manual** runs today's batch now.
+- **Auto** sets up a daily task (time of day, default 09:00) in Windows Task Scheduler or Linux cron. Each run fetches a fresh cookie, continues with the next titles and stops when every title has been submitted once. Remove the task from the same menu.
+- It needs a saved account token and a passed GitHub star and follow check, so run `BadgeMaxxer.py` once and log in first.
+- Progress is kept in `GameTime/gametime_auto.json`, and only one run can be active at a time.
+
+You can also run it without the menu, for example from your own scheduler:
+
+```bash
+python GameTime/GameTime.py --run
+```
+
+| Option | Meaning |
+|---|---|
+| `--run` | Run today's batch now (the default) |
+| `--install` | Create the daily task |
+| `--remove` | Delete the daily task |
+| `--status` | Show progress and whether the daily task exists |
+| `--at HH:MM` | Start time for `--install` (default 09:00) |
+
+### Stand-ins
+
+Runs the chosen games on the Discord desktop app of the same device, the same time for every game or a different time for each. Levels: 1h (Dabbler), 3h (Regular), 10h (Grinder) or 24h (No-Lifer) per game, or custom hours up to 24. The default is 3 games for 10h each. On Linux, start BadgeMaxxer without `sudo`, because Discord only sees the games of its own user. The Mobile choice in this menu no longer counts, because Discord patched the endpoint it used.
 
 ## Streaming requirements
 
@@ -151,6 +185,11 @@ Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 h
 | `lib/secret_store.py` | Keeps tokens out of plaintext: Windows DPAPI, Linux desktop keyring, and the masked token prompt. The `lib/` folder must sit next to `BadgeMaxxer.py` |
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `HypeSquad/HypeSquad_Picker.py` | The HypeSquad house picker, started from the menu |
+| `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
+| `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
+| `GameTime/gametime_auto.json` | Progress of the Endpoint run, created on its first run |
+| `GameTime/gametime_auto.lock` | Keeps two Endpoint runs from overlapping while one is active |
+| `lib/badgemaxxer_stub_*.exe` | Small stand-in program that Stand-ins builds on first use on Windows |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
@@ -174,7 +213,7 @@ Started on its own, `node Streamer.js` asks for the mode (Enter alone takes 10 h
 - On every start BadgeMaxxer checks your server list and joins the BadgeMaxxer help server if the account is not in it, the Watcher joins it once per account (a captcha may open in the browser). Both fetch current Discord client properties from `cordapi.dolfi.es`.
 - `CERTIFICATE_VERIFY_FAILED` on Windows: open https://github.com once in your browser so Windows downloads the missing root certificate, run the installer again to get `truststore`, or turn off HTTPS scanning in your antivirus.
 - If the stream keeps restarting or the streamer stops with "the stream failed within a minute 5 times in a row", check the `[ffmpeg]` lines and run `ffmpeg -version`: a development build (version `N-...`) is the usual cause, install a release build.
-- The Watcher needs all three files in `Watcher/`. `Streamer/Streamer.js` and `Streamer/package.json` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
+- The Watcher needs all three files in `Watcher/`. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py` and `GameTime/StandIns.py` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 
 ## Disclaimer
 
