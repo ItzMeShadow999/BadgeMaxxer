@@ -12,6 +12,7 @@ Files (keep them in the same folder):
   stream_watcher.py   this file: the watcher logic and the command line
   watcher_voice.py    VoiceLink, one voice websocket with UDP discovery and DAVE
   watcher_common.py   constants, redacted debug log, token storage, helpers
+They also need lib/secret_store.py one folder up, as the installers put it.
 
 Built to keep going:
   * reconnects and resumes the Discord gateway when the connection drops
@@ -20,25 +21,24 @@ Built to keep going:
   * waits for the target to go live and re-watches when the stream restarts
   * writes a redacted debug log (watcher_debug.log) you can paste when asked
 
-Token handling: read from the DISCORD_ALT_TOKEN environment variable (the old
-DISCORD_MAIN_TOKEN name still works), else from watcher_session.json (saved on
-first run), else typed at a prompt that shows * and saved there. A token from the
-environment variable is never saved. The
+Token handling: read from the DISCORD_ALT_TOKEN environment variable, else from
+watcher_session.json (saved on first run), else typed at a prompt that shows *
+and saved there. A token from the environment variable is never saved. The
 token is never written to the debug log, and is deliberately NOT read from
 BadgeMaxxer's session.json (that file holds the other account's token). A
-rejected token (4004) is deleted automatically; --reset-token forgets it.
+rejected saved token (4004) is deleted automatically; --reset-token forgets it.
 watcher_session.json and watcher_debug.log are git-ignored, never commit them.
 
 Requires the packages websockets and davey, which the BadgeMaxxer installers
 install. BadgeMaxxer starts the watcher from its Start Watcher menu entry.
 
 Usage, from the BadgeMaxxer folder with the Python that runs BadgeMaxxer
-(Linux: the installer's .venv/bin/python, Windows: py -3):
+(Linux, macOS and Android: the installer's .venv/bin/python, Windows: py -3):
   .venv/bin/python Watcher/stream_watcher.py
   .venv/bin/python Watcher/stream_watcher.py 1065604516399026176
   .venv/bin/python Watcher/stream_watcher.py 1065604516399026176 --guild 123 --channel 456
-Stop with Ctrl+C (leaves the stream and the voice channel cleanly). On Linux,
-closing the terminal window or a SIGTERM does the same.
+Stop with Ctrl+C (leaves the stream and the voice channel cleanly). On Linux and
+macOS, closing the terminal window or a SIGTERM does the same.
 """
 
 import argparse
@@ -72,6 +72,7 @@ from watcher_common import (
     async_input,
     close_code,
     davey,
+    env_token,
     exit_pause,
     forget_token,
     get_token,
@@ -106,6 +107,7 @@ class StreamWatcher:
         self.session_ok = False
         self.locator_started = False
 
+        self.preset = preset
         self.target_loc = preset
         self.target_live = bool(preset)
         self.live_since = 0.0
@@ -285,8 +287,11 @@ class StreamWatcher:
                 if code in FATAL_GATEWAY_CODES:
                     self.fatal = True
                     if code == 4004:
-                        forget_token()
-                        log("Saved token removed. Run the watcher again to enter a new one.")
+                        if self.token == env_token():
+                            log("The token in DISCORD_ALT_TOKEN was rejected, set a new one.")
+                        else:
+                            forget_token()
+                            log("Saved token removed. Run the watcher again to enter a new one.")
                 elif code in (4007, 4009):
                     self.session_id = self.seq = self.resume_url = None
                 return f"closed {code}"
@@ -318,7 +323,7 @@ class StreamWatcher:
 
 
     async def dispatch(self, name, d):
-        if name in LOGGED_EVENTS:
+        if name in LOGGED_EVENTS and (name != "VOICE_STATE_UPDATE" or d.get("user_id") in (self.me, self.target_id)):
             DBG.frame("gateway", "<", {"t": name, "d": d})
         else:
             DBG.write("gateway", f"< {name} (omitted)")
@@ -390,6 +395,12 @@ class StreamWatcher:
             self.supervisor = None
         self.reset_attempt_state()
         self.voice_session_id = None
+        self.target_loc = self.preset
+        self.target_live = bool(self.preset)
+        if self.preset:
+            self.live_event.set()
+        else:
+            self.live_event.clear()
 
     def scan_guild(self, guild):
         if guild.get("unavailable"):
@@ -412,7 +423,7 @@ class StreamWatcher:
             self.live_since = time.monotonic()
         self.target_live = live
         if first:
-            log(f"Target is in voice channel {channel_id} (guild {guild_id}), "
+            log(f"Target is in voice channel {channel_id} (server {guild_id}), "
                 f"{'streaming' if live else 'not streaming yet'}.")
         if live:
             self.live_event.set()
@@ -435,9 +446,9 @@ class StreamWatcher:
         if self.target_loc:
             return
         log("The target is not in a voice channel the alt account can see (maybe a break between rounds).")
-        print("Press Enter to keep waiting, or enter the guild ID and voice channel ID if it should be there.")
+        print("Press Enter to keep waiting, or enter the server ID and voice channel ID (Discord: turn on Developer Mode, then right-click > Copy ID).")
         try:
-            guild_id = (await async_input("Guild ID: ")).strip()
+            guild_id = (await async_input("Server ID: ")).strip()
             if not guild_id:
                 log("Waiting for the target to appear in voice.")
                 return
@@ -447,7 +458,7 @@ class StreamWatcher:
         if not (guild_id.isdigit() and channel_id.isdigit()):
             log("Those IDs are not numeric. Waiting for the target to appear in voice.")
             return
-        self.target_loc = (guild_id, channel_id)
+        self.target_loc = self.preset = (guild_id, channel_id)
         self.target_live = True
         self.live_event.set()
 
@@ -556,8 +567,6 @@ class StreamWatcher:
         log(f"Giving up after {self.max_attempts} attempts. What happened:")
         for line in self.history[-self.max_attempts:]:
             log(f"  {line}")
-        if DBG.path:
-            log(f"Debug log (tokens removed): {DBG.path}")
         self.fatal = True
         if self.ws:
             await self.ws.close()
@@ -680,11 +689,12 @@ class StreamWatcher:
 def parse_args():
     ap = argparse.ArgumentParser(description="Watch a Go Live stream from an alt account.")
     ap.add_argument("user_id", nargs="?", help="user ID of the account that is streaming")
-    ap.add_argument("--guild", help="guild ID (skips auto-detection)")
+    ap.add_argument("--guild", help="server ID (skips auto-detection)")
     ap.add_argument("--channel", help="voice channel ID (skips auto-detection)")
     ap.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS,
                     help="how many attempts before giving up")
-    ap.add_argument("--log", default="watcher_debug.log", help="debug log path")
+    ap.add_argument("--log", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "watcher_debug.log"),
+                    help="debug log path")
     ap.add_argument("--reset-token", action="store_true", help="forget the saved token and ask again")
     return ap.parse_args()
 
@@ -705,7 +715,8 @@ def prepare(args):
     retries = 0
     while token_user_id(token) == target_id:
         print("That token belongs to the account being watched. The watcher needs the token of a different (alt) account.")
-        forget_token()
+        if token != env_token():
+            forget_token()
         if retries == 3:
             raise SystemExit("Still the same account as the one being watched, stopping.")
         retries += 1
@@ -748,6 +759,11 @@ if __name__ == "__main__":
         asyncio.run(main(args, token, target_id, preset))
     except (KeyboardInterrupt, asyncio.CancelledError):
         log("Stopped.")
+    except SystemExit as exc:
+        if not exc.code:
+            raise
+        if isinstance(exc.code, str):
+            log(exc.code)
     except EOFError:
         log("No interactive terminal (stdin closed). Run the watcher from a terminal window.")
     except Exception as exc:
