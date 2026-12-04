@@ -9,43 +9,26 @@ Files, keep them in one folder:
 
 ## Using it
 
-From BadgeMaxxer, pick **HypeSquad Picker** in the main menu.
+From BadgeMaxxer, pick **HypeSquad Picker** in the main menu. Move with the arrow keys and press Enter: **Bravery**, **Brilliance** or **Balance** joins that house, **Leave house** leaves HypeSquad, **Exit** closes the picker. The result of each action is printed under the banner.
 
-To run it yourself, start it from the BadgeMaxxer folder with the Python that runs BadgeMaxxer. On Linux that is the installer's virtual environment:
+To run it yourself, start it with the Python that runs BadgeMaxxer. On Linux, macOS and Android:
 
 ```
 ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/HypeSquad/HypeSquad_Picker.py
 ```
 
-On Windows: `python HypeSquad\HypeSquad_Picker.py`.
+On Windows, from the BadgeMaxxer folder: `py -3 HypeSquad\HypeSquad_Picker.py` (or `python` instead of `py -3`).
 
-The menu has five entries, move with the arrow keys and press Enter:
+It uses the token saved in `session.json` next to `BadgeMaxxer.py`, read through `lib/secret_store.py`, so `lib/` must sit next to `HypeSquad/`. Without a saved token, or when Discord rejects it, it asks for one and hides it while you type.
 
-| Entry | What it does |
-|---|---|
-| Bravery | Joins house 1 |
-| Brilliance | Joins house 2 |
-| Balance | Joins house 3 |
-| Leave house | Leaves HypeSquad |
-| Exit | Closes the picker |
+## Icons
 
-The result of each action is printed under the banner.
+The icons need `pillow` and a terminal with 24-bit color. The picker installs `pillow`, and `truststore` on Python 3.10 or newer, on its first start (no `pillow` in Termux). Without `pillow` it runs without icons. Set `BADGEMAXXER_ICONS=1` to force the icons on or `BADGEMAXXER_ICONS=0` to turn them off.
 
-## Token
-
-If `session.json` sits next to `BadgeMaxxer.py`, the picker reads the saved token from it (decrypted through `lib/secret_store.py`), checks it and uses that account. Otherwise, or if the saved token is rejected, it asks for a token, shown as `*` while you type. The folder `lib/` must sit next to `HypeSquad/` for the saved token to be read.
-
-It sends `POST` or `DELETE` to `discord.com/api/v9/hypesquad/online`. A rate limit is waited out (up to 30 seconds, 3 tries). Errors are shown as `401` (token rejected), `403` (blocked by a Cloudflare challenge or an account restriction), a network error, or the HTTP status.
-
-## Requirements
-
-- Python 3.9 or newer
-- `pillow` for the icons. The picker installs it on its first start when the `icons/` folder is there. Without it the picker runs without icons
-- `truststore` on Python 3.10 or newer, installed the same way, so certificates are checked through the system
-
-The icons need a terminal with 24-bit color. They are switched on automatically where it is detected. Set `BADGEMAXXER_ICONS=1` to force them on or `BADGEMAXXER_ICONS=0` to turn them off.
+Step by step: [Windows](../docs/windows.md#hypesquad), [Linux](../docs/linux.md#hypesquad), [macOS](../docs/macos.md#hypesquad), [Android](../docs/android.md#hypesquad)
 
 ## Notes
 
-- Changing HypeSquad with a user token violates Discord's Terms of Service. Use a throwaway account. See the disclaimer in the main README.
+- It sends `POST` or `DELETE` to `discord.com/api/v9/hypesquad/online`. A rate limit is waited out (up to 30 seconds, 3 tries). Errors show as `401` (token rejected), `403` (blocked by a Cloudflare challenge or an account restriction), a network error, or the HTTP status.
+- Changing HypeSquad with a user token violates Discord's Terms of Service. Use a throwaway account. See the [disclaimer](../README.md#disclaimer) in the main README.
 - Never share or commit `session.json`.
