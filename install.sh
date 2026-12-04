@@ -6,7 +6,7 @@ REPO="badgemaxxer"
 TAG="${BADGEMAXXER_TAG:-}"
 RELEASES="https://github.com/$OWNER/$REPO/releases"
 DIR="$HOME/BadgeMaxxer"
-FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json HypeSquad/HypeSquad_Picker.py HypeSquad/icons/balance_spin.gif HypeSquad/icons/bravery_spin.gif HypeSquad/icons/brilliance_spin.gif HypeSquad/icons/Exit.png HypeSquad/icons/Leave.png"
+FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json HypeSquad/HypeSquad_Picker.py HypeSquad/icons/balance_spin.gif HypeSquad/icons/bravery_spin.gif HypeSquad/icons/brilliance_spin.gif HypeSquad/icons/Exit.png HypeSquad/icons/Leave.png GameTime/GameTime.py GameTime/StandIns.py"
 PACKAGES="websockets davey"
 
 if [ -t 1 ]; then
@@ -172,7 +172,7 @@ install_badgemaxxer() {
         return 1
     fi
 
-    if ! mkdir -p "$DIR/Watcher" "$DIR/lib" "$DIR/Streamer"; then
+    if ! mkdir -p "$DIR/Watcher" "$DIR/lib" "$DIR/Streamer" "$DIR/GameTime"; then
         bad "Could not create $DIR"
         return 1
     fi
