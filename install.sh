@@ -54,8 +54,15 @@ resolve_tag() {
         echo "$TAG"
         return 0
     fi
-    fetch "https://api.github.com/repos/$OWNER/$REPO/releases/latest" "$1"
-    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' "$1" | head -n 1
+    if command -v curl >/dev/null 2>&1; then
+        latest="$(curl -fsSIL -o /dev/null -w '%{url_effective}' -H "User-Agent: BadgeMaxxer-installer" "$RELEASES/latest")" || return 1
+    else
+        latest="$(wget -S --spider --header="User-Agent: BadgeMaxxer-installer" "$RELEASES/latest" 2>&1 | tr -d '\r' | sed -n 's|.*\(/releases/tag/[A-Za-z0-9._-]*\).*|\1|p' | tail -n 1)"
+    fi
+    case "$latest" in
+        */releases/tag/?*) echo "${latest##*/releases/tag/}" ;;
+        *) return 1 ;;
+    esac
 }
 
 is_termux() {
@@ -68,8 +75,8 @@ ensure_termux_packages() {
     need=""
     if ! command -v python3 >/dev/null 2>&1 && ! command -v python >/dev/null 2>&1; then
         need="$need python"
-    elif ! "$(find_python || echo python3)" -c 'import venv, ensurepip' >/dev/null 2>&1; then
-        need="$need python-pip"
+    elif ! ls "${PREFIX:-}"/lib/python3*/ensurepip/_bundled/pip-*.whl >/dev/null 2>&1; then
+        need="$need python-ensurepip-wheels"
     fi
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         need="$need curl"
@@ -89,9 +96,42 @@ ensure_termux_packages() {
     step "Plain Termux cannot run the Streamer (no Android build of node-av), use proot-distro Debian for Streaming"
 }
 
+node_too_old() {
+    node_version="$(node --version 2>/dev/null | sed 's/^v//')"
+    node_major="${node_version%%.*}"
+    node_minor="${node_version#*.}"
+    node_minor="${node_minor%%.*}"
+    case "$node_major.$node_minor" in
+        .*|*.|*[!0-9.]*) return 1 ;;
+    esac
+    [ "$node_major" -lt 22 ] || { [ "$node_major" -eq 22 ] && [ "$node_minor" -lt 18 ]; }
+}
+
+check_macos_tools() {
+    need=""
+    if ! command -v node >/dev/null 2>&1 || node_too_old; then
+        need="$need node"
+    fi
+    if ! command -v ffmpeg >/dev/null 2>&1; then
+        need="$need ffmpeg"
+    fi
+    if [ -n "$need" ]; then
+        # Homebrew's installer stops on Intel Macs, an existing brew still works there
+        if [ "$(uname -m)" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ] && ! command -v brew >/dev/null 2>&1; then
+            step "Streaming needs Node.js 22.18 or newer (https://nodejs.org) and ffmpeg with libx264 (https://ffmpeg.org/download.html). Homebrew does not install on Intel Macs any more."
+        else
+            step "Streaming needs Node.js 22.18 or newer and ffmpeg. Install with Homebrew (https://brew.sh): brew install$need"
+        fi
+    fi
+}
+
 ensure_system_packages() {
     if is_termux; then
         ensure_termux_packages
+        return 0
+    fi
+    if [ "$(uname -s)" = "Darwin" ]; then
+        check_macos_tools
         return 0
     fi
     command -v apt-get >/dev/null 2>&1 || return 0
@@ -103,12 +143,6 @@ ensure_system_packages() {
     fi
     if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
         need="$need curl"
-    fi
-    if ! command -v node >/dev/null 2>&1; then
-        need="$need nodejs"
-    fi
-    if ! command -v npm >/dev/null 2>&1; then
-        need="$need npm"
     fi
     if ! command -v ffmpeg >/dev/null 2>&1; then
         need="$need ffmpeg"
@@ -129,14 +163,8 @@ ensure_system_packages() {
         fi
         ok "System packages installed:$need"
     fi
-    if command -v node >/dev/null 2>&1; then
-        node_major="$(node --version 2>/dev/null | sed 's/^v//; s/\..*//')"
-        case "$node_major" in
-            ""|*[!0-9]*) ;;
-            *) if [ "$node_major" -lt 22 ]; then
-                   bad "Node.js $(node --version) is too old, the Streamer needs Node.js 22.18 or newer (use NodeSource or nvm)"
-               fi ;;
-        esac
+    if command -v node >/dev/null 2>&1 && node_too_old; then
+        step "Node.js v$node_version is too old for the Streamer (needs 22.18 or newer), BadgeMaxxer checks this again when you start Streaming"
     fi
 }
 
@@ -149,10 +177,10 @@ install_badgemaxxer() {
 
     sums="$(mktemp)"
     trap 'rm -f "$sums"' EXIT
-    ref="$(resolve_tag "$sums" 2>/dev/null)" || ref=""
+    ref="$(resolve_tag)" || ref=""
     case "$ref" in
         "")
-            bad "Could not load release checksums, nothing was installed: could not find the latest release (set BADGEMAXXER_TAG to pick one)"
+            bad "Could not load release checksums, nothing was installed: could not find the latest release on github.com. Check your connection, or set BADGEMAXXER_TAG to a tag from the Releases page."
             return 1
             ;;
         *[!A-Za-z0-9._-]*)
@@ -163,12 +191,12 @@ install_badgemaxxer() {
     base="https://raw.githubusercontent.com/$OWNER/$REPO/$ref"
     step "Release $ref, fetching SHA256SUMS ..."
     if ! fetch "$RELEASES/download/$ref/SHA256SUMS" "$sums" || ! grep -Eq '^[0-9a-fA-F]{64}[[:space:]]' "$sums"; then
-        bad "Could not load release checksums, nothing was installed: SHA256SUMS is empty or unreadable"
+        bad "Could not load release checksums, nothing was installed: SHA256SUMS of release $ref is missing or unreadable. Check that the tag exists on $RELEASES and that github.com is reachable."
         return 1
     fi
 
     if ! py="$(find_python)"; then
-        bad "Python 3.9 or newer is required. Install it with your package manager (for example: sudo pacman -S python, or sudo apt install python3 python3-venv), then run this again."
+        bad "Python 3.9 or newer is required. Install it with your package manager (for example: sudo apt install python3 python3-venv, sudo dnf install python3 or sudo pacman -S python), on macOS from https://www.python.org/downloads/, then run this again."
         return 1
     fi
 
@@ -216,8 +244,12 @@ install_badgemaxxer() {
     ok "Files saved to $DIR (your session.json is never touched)"
 
     if ! "$DIR/.venv/bin/python" -m pip --version >/dev/null 2>&1 && ! "$py" -m venv --clear "$DIR/.venv"; then
-        bad "Could not create a virtual environment in $DIR/.venv. On Debian or Ubuntu install python3-venv, then run this again."
+        bad "Could not create a virtual environment in $DIR/.venv. On Debian or Ubuntu install python3-venv, on Termux python-ensurepip-wheels, then run this again."
         return 1
+    fi
+    # davey has no Android build, the Watcher runs in proot-distro Debian there
+    if is_termux; then
+        PACKAGES="websockets"
     fi
     # truststore needs Python 3.10, BadgeMaxxer runs without it
     if "$DIR/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
@@ -232,7 +264,7 @@ install_badgemaxxer() {
     # watcher_voice.py needs davey 0.2.0 (prepare_transition), older installs keep 0.1.x otherwise
     case "$missing" in
         *davey*) ;;
-        *) if ! "$DIR/.venv/bin/python" -c 'import davey, sys; sys.exit(not hasattr(davey.DaveSession, "prepare_transition"))' >/dev/null 2>&1; then
+        *) if ! is_termux && ! "$DIR/.venv/bin/python" -c 'import davey, sys; sys.exit(not hasattr(davey.DaveSession, "prepare_transition"))' >/dev/null 2>&1; then
                missing="$missing davey>=0.2.0"
            fi ;;
     esac

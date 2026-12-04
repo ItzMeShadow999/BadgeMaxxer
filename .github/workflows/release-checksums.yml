@@ -17,9 +17,38 @@ jobs:
           ref: ${{ github.event.release.tag_name }}
 
       - name: Generate SHA256SUMS
+        shell: bash
         run: |
           find BadgeMaxxer.py lib Watcher Streamer HypeSquad GameTime -type f | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
+
+      - name: Check the installers against SHA256SUMS
+        shell: bash
+        run: |
+          export LC_ALL=C
+          sh_files=$(sed -n 's/^FILES="\(.*\)"$/\1/p' install.sh | tr ' ' '\n' | sed '/^$/d' | sort)
+          ps_files=$(grep '^\$Files ' install.ps1 | grep -o '"[^"]*"' | tr -d '"' | sort)
+          if [ -z "$sh_files" ] || [ -z "$ps_files" ]; then
+            echo "::error::Could not read the file lists, keep FILES=\"...\" in install.sh and \$Files = @(...) in install.ps1 on one line each"
+            exit 1
+          fi
+          listed=$(printf '%s\n%s\n' "$sh_files" "$ps_files" | sort -u)
+          summed=$(cut -d ' ' -f 3- SHA256SUMS | sort)
+          code=$(git ls-files '*.py' '*.js' | sort)
+          fail=0
+          for f in $(comm -13 <(echo "$sh_files") <(echo "$ps_files")); do
+            echo "::error::$f is listed in install.ps1 (\$Files) but not in install.sh (FILES), add it to FILES"; fail=1
+          done
+          for f in $(comm -23 <(echo "$sh_files") <(echo "$ps_files")); do
+            echo "::error::$f is listed in install.sh (FILES) but not in install.ps1 (\$Files), add it to \$Files"; fail=1
+          done
+          for f in $(comm -23 <(echo "$listed") <(echo "$summed")); do
+            echo "::error::$f is in the installer lists but not in SHA256SUMS: the file is missing from the repo, or its folder is missing from the find line in Generate SHA256SUMS"; fail=1
+          done
+          for f in $(comm -23 <(echo "$code") <(echo "$listed")); do
+            echo "::error::$f is in the repo but neither installer downloads it, add it to FILES in install.sh and \$Files in install.ps1 (if users do not need it, exclude it in the git ls-files line of this step)"; fail=1
+          done
+          exit $fail
 
       - name: Attach to release
         env:
