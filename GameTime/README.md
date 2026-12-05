@@ -9,51 +9,33 @@ Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 
 Created while it runs:
 
-- `gametime_auto.json` progress of the Endpoint run
+- `gametime_auto.json` progress of the Endpoint run, for each account used on this install
 - `gametime_auto.lock` keeps two Endpoint runs from overlapping
 
 ## Endpoint run
 
-Sends 0.472 hours of play for each title of the detectable games catalog, one title after another, up to 24 hours a day (50 titles). It needs no Discord app. Every title is sent once. When all of them are done it says so and you can remove the daily task.
+Sends 0.472 hours of play for each title of the detectable games catalog, one title after another, up to 24 hours a day (50 titles). It needs no Discord app, also not on a phone. **Manual** runs today's batch now, **Auto** sets up a daily task (Windows Task Scheduler, or cron on a Linux desktop).
 
-In the **Game Time** menu pick **Endpoint run**:
-
-- **Manual** runs today's batch now.
-- **Auto** sets up a daily task (time of day, default 09:00), removes it, or shows its status.
-
-Each run reuses your saved token, fetches a fresh cookie from discord.com (a saved `cf_clearance` is kept) and continues with the next titles after the last one sent. If a batch is refused, the run stops and the next one continues from that title. A `401` or `403` means the credentials need a refresh: run `BadgeMaxxer.py` and use **Refresh Credentials & Cookie**. The run also needs the GitHub star and follow check to have passed once, so run `BadgeMaxxer.py` and log in with GitHub first.
-
-### Without the menu
-
-For your own scheduler or a quick check:
+To run it without the menu, start it from the BadgeMaxxer folder with the Python that runs BadgeMaxxer. On Linux, macOS and Android:
 
 ```
-python GameTime/GameTime.py --run
+.venv/bin/python GameTime/GameTime.py --run
 ```
 
-| Option | Meaning |
-|---|---|
-| `--run` | Run today's batch now (the default) |
-| `--install` | Create the daily task |
-| `--remove` | Delete the daily task |
-| `--status` | Show progress and whether the daily task exists |
-| `--at HH:MM` | Start time for `--install` (default 09:00) |
-
-The daily task is called `BadgeMaxxer Game Time` in Windows Task Scheduler. On Linux it is a cron line marked `# BadgeMaxxer Game Time`, so `crontab` has to be installed. On other systems start `--run` from your own scheduler in a terminal.
-
-Exit codes: 0 done, 1 failed, 2 wrong usage, 3 another run is already active.
+On Windows: `py -3 GameTime\GameTime.py --run` (or `python` instead of `py -3`). `--install`, `--remove` and `--status` handle the daily task, `--at HH:MM` sets its time. All options and exit codes: [Without the menu](../README.md#without-the-menu).
 
 ## Stand-ins
 
-Runs real stand-in games on the Discord desktop app of the same device, so Discord sees you playing them. For each game it copies a small harmless program into a temporary folder under the game's executable name and runs it. On Windows the program is built once from source with the `csc.exe` that ships with .NET Framework and kept as `lib/badgemaxxer_stub_<hash>.exe`. If that does not work it falls back to a system program.
+Runs real stand-in games on the Discord desktop app of the same computer, so Discord sees you playing them. It does not work on a phone (Termux), use the Endpoint run there.
 
-- Pick the same time for every game or a different time for each. Levels are 1h (Dabbler), 3h (Regular), 10h (Grinder) and 24h (No-Lifer) per game, or custom hours up to 24 with 10 minutes as the minimum. The default is 3 games for 10 hours each.
-- The Discord desktop app has to be open, and BadgeMaxxer checks that it sees the games. On Linux, start BadgeMaxxer without `sudo`, because Discord only sees the games of its own user.
-- It does not work on a phone (Termux). Use the Endpoint run there.
-- The **Mobile** choice in this menu no longer counts, because Discord patched the endpoint it used.
+## Guides
+
+- Both modes, the daily task and the progress per account: [Game Time](../README.md#game-time)
+- Step by step: [Windows](../docs/windows.md#game-time), [Linux](../docs/linux.md#game-time), [macOS](../docs/macos.md#game-time), [Android](../docs/android.md#game-time)
+- Problems: [Game Time says missing](../docs/troubleshooting.md#game-time-says-missing), [Stand-ins on a phone](../docs/troubleshooting.md#stand-ins-on-a-phone)
 
 ## Notes
 
 - Badge progress usually syncs within 24 to 48 hours.
 - **Level up all** in BadgeMaxxer does not include Game Time, run it from its own menu.
-- Sending playtime that was not played violates Discord's Terms of Service. Use a throwaway account. See the disclaimer in the main README.
+- Sending playtime that was not played violates Discord's Terms of Service. Use a throwaway account. See the [disclaimer](../README.md#disclaimer) in the main README.

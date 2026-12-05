@@ -22,6 +22,7 @@ import ssl
 import struct
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import threading
 import time
@@ -56,6 +57,7 @@ except ImportError:
 SECRET_FIELDS = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
 
 SYSTEM_PYTHON_POSIX = os.name != "nt" and sys.prefix == sys.base_prefix
+STARTUP_PATH = os.environ.get("PATH", "")
 
 
 def _install_package(name: str) -> bool:
@@ -71,12 +73,12 @@ def _install_package(name: str) -> bool:
 
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
-LIB_DIR = WORKSPACE_DIR / "lib"
 STATE_STORAGE_PATH = WORKSPACE_DIR / "session.json"
 WATCHER_DIR = WORKSPACE_DIR / "Watcher"
 WATCHER_SCRIPT = WATCHER_DIR / "stream_watcher.py"
 WATCHER_FILES = ("stream_watcher.py", "watcher_voice.py", "watcher_common.py")
 WATCHER_PACKAGES = ("websockets", "davey")
+DAVEY_PROBE = "import davey, sys; sys.exit(not hasattr(davey.DaveSession, 'prepare_transition'))"
 STREAMER_DIR = WORKSPACE_DIR / "Streamer"
 STREAMER_SCRIPT = STREAMER_DIR / "Streamer.js"
 STREAMER_STATS = STREAMER_DIR / "streamer_stats.json"
@@ -88,7 +90,7 @@ STREAMER_NODE_MIN = (22, 18)
 STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
-APP_VERSION = "1.3.9"
+APP_VERSION = "1.4.0"
 HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
 HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
 HYPESQUAD_MENU = "HypeSquad Picker"
@@ -119,7 +121,7 @@ TOKEN_SNIPPET = (
 COOKIE_HELP = (
     "How to get your cookie (it is in the @me request in the Network tab):",
     "1. Open https://discord.com/app in your browser and log in.",
-    "2. Press F12 (Ctrl+Shift+I) and open the Network tab.",
+    "2. Press F12 (Ctrl+Shift+I, Cmd+Option+I on a Mac) and open the Network tab.",
     "3. Type @me in the filter box, then reload the page (F5) so the request shows up.",
     "4. Click the @me request (discord.com/api/v9/users/@me).",
     "5. Headers > Request Headers > find cookie and copy its whole value.",
@@ -130,7 +132,7 @@ COOKIE_HELP = (
 TOKEN_HELP = (
     "Or get your token from the Network tab:",
     "1. Open https://discord.com/app in your browser and log in.",
-    "2. Press F12 (Ctrl+Shift+I) and open the Network tab.",
+    "2. Press F12 (Ctrl+Shift+I, Cmd+Option+I on a Mac) and open the Network tab.",
     "3. Type /api in the filter box, then click around Discord (switch a channel) to trigger requests.",
     "4. Click any request to discord.com/api (for example library, science or messages).",
     "5. Headers > Request Headers > find authorization and copy its value.",
@@ -635,11 +637,14 @@ DESKTOP_TERMINALS = {
 
 
 TMUX_ONLY = ["tmux"]
+MACOS_TERMINAL = ["osascript"]
 
 
 def find_terminal_posix() -> list[str] | None:
+    in_tmux = os.environ.get("TMUX") and shutil.which("tmux")
+    if sys.platform == "darwin" and not in_tmux and not (os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY")) and shutil.which("osascript"):
+        return MACOS_TERMINAL
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-        in_tmux = os.environ.get("TMUX") and not os.environ.get("TERMINAL", "").strip() and shutil.which("tmux")
         return TMUX_ONLY if in_tmux else None
     candidates = list(POSIX_TERMINALS.items())
     for desktop in reversed(os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")):
@@ -656,7 +661,7 @@ def find_terminal_posix() -> list[str] | None:
         path = shutil.which(name)
         if path:
             return [path, *args]
-    return None
+    return TMUX_ONLY if in_tmux and not preferred else None
 
 
 class PosixWatcherProcess:
@@ -670,7 +675,7 @@ class PosixWatcherProcess:
         try:
             entries = os.listdir("/proc")
         except OSError:
-            return pids
+            return self._ps_pids()
         for entry in entries:
             if not entry.isdigit():
                 continue
@@ -682,27 +687,29 @@ class PosixWatcherProcess:
                 pass
         return pids
 
+    def _ps_pids(self) -> list[int]:
+        try:
+            out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        args = " " + " ".join(self.cmdline.split("\0")[1:])
+        return [int(pid) for pid, _, command in (line.strip().partition(" ") for line in out.splitlines())
+                if pid.isdigit() and command.rstrip().endswith(args)]
+
     def poll(self) -> int | None:
         if self.terminal.poll() is None or self._watcher_pids() or time.time() - self.started < 15:
             return None
         return self.terminal.poll()
 
-    def terminate(self) -> None:
-        for pid in self._watcher_pids():
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        if self.terminal.poll() is None:
-            self.terminal.terminate()
-
 
 def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
     env = os.environ
-    if not sys.platform.startswith("linux") or env.get("TERMINAL", "").strip():
+    if env.get("TERMINAL", "").strip() and (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         return None
     if env.get("TMUX"):
         tab, where = ["tmux", "new-window", "-c", cwd, "-n", title], "tmux window"
+    elif not sys.platform.startswith("linux"):
+        return None
     elif env.get("KONSOLE_VERSION") or env.get("KONSOLE_DBUS_SERVICE"):
         tab, where = ["konsole", "--new-tab", "--workdir", cwd, "-e"], "Konsole tab"
     elif env.get("GNOME_TERMINAL_SCREEN") or env.get("GNOME_TERMINAL_SERVICE"):
@@ -728,15 +735,39 @@ def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Po
     return (proc, where) if code == 0 else None
 
 
-def open_terminal_posix(terminal: list[str], cmd: list[str], cwd: str, title: str) -> tuple[PosixWatcherProcess, str]:
-    argv = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, *cmd]
+def open_terminal_posix(terminal: list[str], cmd: list[str], cwd: str, title: str,
+                        extra_env: dict[str, str] | None = None) -> tuple[PosixWatcherProcess, str]:
+    launch = ["env", *(f"{k}={v}" for k, v in extra_env.items()), *cmd] if extra_env else cmd
+    argv = ["sh", "-c", 'cd "$0" && exec "$@"', cwd, *launch]
     tab = open_tab_posix(argv, cwd, title)
     if tab:
         return PosixWatcherProcess(tab[0], cmd), f"a new {tab[1]}"
     if terminal == TMUX_ONLY:
         raise OSError("tmux could not open a new window")
+    if terminal == MACOS_TERMINAL:
+        return open_terminal_macos(cmd, cwd, extra_env), "a new Terminal window"
     window = subprocess.Popen(terminal + argv, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return PosixWatcherProcess(window, cmd), "a new window"
+
+
+def open_terminal_macos(cmd: list[str], cwd: str, extra_env: dict[str, str] | None = None) -> PosixWatcherProcess:
+    path = os.environ.get("PATH", "")
+    pairs = ({"PATH": path} if path != STARTUP_PATH else {}) | (extra_env or {})
+    env = "env " + "".join(f"{k}={shlex.quote(v)} " for k, v in pairs.items()) if pairs else ""
+    line = f"cd {shlex.quote(cwd)} && exec {env}{shlex.join(cmd)}"
+    proc = subprocess.Popen(["osascript", "-e", "on run argv", "-e", 'tell application "Terminal"', "-e", "activate",
+                             "-e", "do script (item 1 of argv)", "-e", "end tell", "-e", "end run", line],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        err = proc.communicate(timeout=60)[1] or ""
+    except subprocess.TimeoutExpired:
+        return PosixWatcherProcess(proc, cmd)
+    if proc.returncode != 0:
+        if "-1743" in err:
+            raise OSError("macOS did not allow it, let the app you run BadgeMaxxer in control Terminal under "
+                          "System Settings > Privacy & Security > Automation")
+        raise OSError((err.strip().splitlines() or [f"osascript exit code {proc.returncode}"])[-1])
+    return PosixWatcherProcess(proc, cmd)
 
 
 def copy_to_clipboard_posix(text: str) -> bool:
@@ -829,7 +860,7 @@ def menu_capacity() -> int:
     return max(3, rows - BANNER.region_top - 1 - BANNER.reserved)
 
 
-def arrow_menu(title: str, options: Sequence[str], hint: str = "↑/↓ move · enter select", start: int = 0) -> int | None:
+def arrow_menu(title: str, options: Sequence[str], start: int = 0) -> int | None:
     n = len(options)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(f"  {title}")
@@ -849,7 +880,7 @@ def arrow_menu(title: str, options: Sequence[str], hint: str = "↑/↓ move · 
         room = max(20, shutil.get_terminal_size((120, 30)).columns - 8)
         for i in range(off, off + view):
             raw = options[i]
-            opt = raw if len(raw) <= room else raw[: room - 1] + "…"
+            opt = raw if _cells(raw) <= room else _fit_cells(raw, room).rstrip()
             base = GOLD_BOLD if i == sel else "\x1b[37m"
             if opt.startswith("Recommended"):
                 opt = "\x1b[92mRecommended" + base + opt[len("Recommended"):]
@@ -872,7 +903,7 @@ def arrow_menu(title: str, options: Sequence[str], hint: str = "↑/↓ move · 
         sys.stdout.flush()
 
     sys.stdout.write("\x1b[?25l")
-    sys.stdout.write(f"  {GOLD_BOLD}{title}{ANSI_RESET}  \x1b[90m{hint}{ANSI_RESET}\n")
+    sys.stdout.write(f"  {GOLD_BOLD}{title}{ANSI_RESET}  \x1b[90m↑/↓ move · enter select{ANSI_RESET}\n")
     paint(True)
     try:
         while True:
@@ -925,7 +956,6 @@ class LineLoader:
         self.dl_mb: float = 0.0
         self.total_mb: float = 0.0
         self.sub: str = ""
-        self.cur: str = ""
         self.force_bar: bool = False
         self.indeterminate: bool = False
         self.show_size: bool = True
@@ -1028,7 +1058,7 @@ class NpmProgress:
         self.script = ""
 
 
-def _parse_npm_progress(line: str, loader: "LineLoader", prog: "NpmProgress") -> None:
+def _parse_npm_progress(line: str, prog: "NpmProgress") -> None:
     run = _NPM_RUN_RE.search(line)
     if run:
         prog.script = f"{run.group(1)} {run.group(2)}"
@@ -1047,6 +1077,10 @@ def _parse_npm_progress(line: str, loader: "LineLoader", prog: "NpmProgress") ->
         prog.cur = path
 
 
+def is_musl() -> bool:
+    return "musl" in (platform.libc_ver()[0] or "").lower() or Path("/etc/alpine-release").exists()
+
+
 def _npm_expected_from_lock(cwd: str | None) -> int:
     try:
         lock = json.loads(Path(cwd or os.getcwd(), "package-lock.json").read_text(encoding="utf-8"))
@@ -1057,7 +1091,7 @@ def _npm_expected_from_lock(cwd: str | None) -> int:
         mach, "arm" if mach.startswith("arm") else mach)
     libc = None
     if sys.platform.startswith("linux"):
-        libc = "musl" if "musl" in (platform.libc_ver()[0] or "").lower() or Path("/etc/alpine-release").exists() else "glibc"
+        libc = "musl" if is_musl() else "glibc"
 
     def fits(values: object, current: str | None) -> bool:
         if not values or current is None:
@@ -1140,7 +1174,7 @@ def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeo
         for raw in stream:
             store.append(raw)
             if parse:
-                _parse_npm_progress(raw, loader, prog)
+                _parse_npm_progress(raw, prog)
             elif not is_npm:
                 _feed(raw)
 
@@ -1317,7 +1351,7 @@ class TerminalInterface:
 
 _HELP_TOKENS = re.compile(
     r"(?P<url>https://[^\s,]+?(?=[.,]?(?:\s|$)))"
-    r"|(?P<key>Ctrl\+Shift\+I|F12|cookie|Network tab|Request Headers|authorization|@me)"
+    r"|(?P<key>Ctrl\+Shift\+I|Cmd\+Option\+I|F12|cookie|Network tab|Request Headers|authorization|@me)"
 )
 
 
@@ -1392,8 +1426,6 @@ class AccountSessionState:
     total_hours_claimed: float = 0.0
     total_stream_hours_claimed: float = 0.0
     total_stream_sessions: int = 0
-    last_guild_id: str = ""
-    last_channel_id: str = ""
     github_user: str = ""
     github_token: str = ""
     stream_mode: int = 4
@@ -1415,7 +1447,7 @@ class AccountSessionState:
                 broken = STATE_STORAGE_PATH.with_name(f"{STATE_STORAGE_PATH.name}.broken-{int(time.time())}")
                 try:
                     os.replace(STATE_STORAGE_PATH, broken)
-                    print(f"  session.json could not be read ({exc}), moved it to {broken.name} and started fresh.", file=sys.stderr)
+                    secret_store._warn("session", f"session.json could not be read ({exc}), moved it to {broken.name} and started fresh.")
                 except OSError:
                     pass
                 return cls()
@@ -1560,11 +1592,13 @@ def request_analytics_credential(auth_token: str, super_properties_b64: str) -> 
         if exc.code == 401:
             raise TokenRejected("Discord rejected the account token (HTTP 401). It is incomplete or Discord reset it "
                                 "(logout, password change), a fresh token is needed.") from exc
-        raise RuntimeError(f"Authentication rejected by endpoint (HTTP {exc.code})") from exc
+        raise RuntimeError(f"Discord refused the account check (HTTP {exc.code}), update the cookie or token in '{CREDENTIALS_MENU}'") from exc
+    except OSError as exc:
+        raise RuntimeError(f"Could not reach Discord ({getattr(exc, 'reason', exc)}), check the internet connection") from exc
 
     credential = parsed.get("analytics_token")
     if not credential:
-        raise RuntimeError("Upstream response omitted analytics_token field.")
+        raise RuntimeError("Discord sent no analytics token, try again in a few minutes.")
     return credential
 
 
@@ -1616,11 +1650,12 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{port}/"
-    terminal.log(f"Captcha page: {url} (opened in your browser, waiting up to {int(timeout)}s)")
     try:
-        webbrowser.open(url)
+        opened = can_open_browser() and webbrowser.open(url)
     except Exception:
-        pass
+        opened = False
+    where = "opened in your browser" if opened else "open it in a browser on this device"
+    terminal.log(f"Captcha page: {url} ({where}, waiting up to {int(timeout)}s)")
     deadline = time.time() + timeout
     while time.time() < deadline and not result.get("token"):
         time.sleep(0.3)
@@ -1711,6 +1746,9 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             terminal.warning("support", f"unsupported captcha type, join manually: {SUPPORT_INVITE_URL}")
             return
+        if not can_open_browser():
+            terminal.warning("support", f"Discord wants a captcha and no browser can open here, join manually: {SUPPORT_INVITE_URL}")
+            return
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         token = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
         if not token:
@@ -1729,8 +1767,8 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
         terminal.warning("support", f"join skipped (HTTP {status}), will try again next start")
     elif "captcha_key" in body:
         terminal.warning("support", f"captcha rejected by Discord, join manually: {SUPPORT_INVITE_URL}")
-    elif status == 403 or status == 0:
-        terminal.warning("support", f"blocked (HTTP {status}) {detail}, check your cookie in the credentials menu, will try again next start. Manual: {SUPPORT_INVITE_URL}")
+    elif status == 403:
+        terminal.warning("support", f"blocked (HTTP {status}) {detail}, check your cookie in '{CREDENTIALS_MENU}', will try again next start. Manual: {SUPPORT_INVITE_URL}")
     else:
         terminal.warning("support", f"could not join (HTTP {status}) {detail}, join manually: {SUPPORT_INVITE_URL}")
 
@@ -2039,7 +2077,7 @@ class IngestionPipeline:
             elif http_status in (401, 403):
                 self.terminal.failure(
                     f"batch {batch_index}",
-                    f"[{http_status}] Authentication failed. Use '{CREDENTIALS_MENU}' in the menu to update your token/cookie."
+                    f"[{http_status}] Authentication failed, update the token or cookie in '{CREDENTIALS_MENU}'"
                 )
                 return processed_successfully
             else:
@@ -2273,8 +2311,9 @@ STREAMING_PRESENCE = ("Leveling Streaming Badge", "https://i.postimg.cc/wRJstg1b
 
 class DiscordPresence:
 
-    def __init__(self, app_id: str) -> None:
-        self.app_id, self.conn, self.start = app_id, None, int(time.time())
+    def __init__(self, app_id: str, account: Any) -> None:
+        self.app_id, self.account, self.conn, self.start = app_id, account, None, int(time.time())
+        self.user, self.retry_at = "", 0.0
         atexit.register(self.close)
 
     @staticmethod
@@ -2286,13 +2325,29 @@ class DiscordPresence:
         return self._frame(1, {"cmd": "SET_ACTIVITY", "nonce": str(uuid.uuid4()),
                                "args": {"pid": os.getpid(), "activity": activity}})
 
+    @staticmethod
+    def _wait_answer(conn: Any) -> None:
+        if os.name != "nt":
+            return
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        handle, avail, end = wintypes.HANDLE(msvcrt.get_osfhandle(conn.fileno())), wintypes.DWORD(0), time.monotonic() + 3
+        while ctypes.windll.kernel32.PeekNamedPipe(handle, None, 0, None, ctypes.byref(avail), None):
+            if avail.value >= 8:
+                return
+            if time.monotonic() > end:
+                break
+            time.sleep(0.05)
+        raise OSError("Discord did not answer")
+
     def _connect(self) -> bool:
         if os.name == "nt":
             paths = [rf"\\.\pipe\discord-ipc-{i}" for i in range(10)]
         else:
             roots = [os.environ.get("XDG_RUNTIME_DIR"), os.environ.get("TMPDIR"), "/tmp"]
             paths = [p for r in dict.fromkeys(x for x in roots if x)
-                     for sub in ("", "snap.discord", "app/com.discordapp.Discord")
+                     for sub in ("", "snap.discord", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary")
                      for p in sorted(glob.glob(os.path.join(r, sub, "discord-ipc-*")))]
         for path in paths:
             try:
@@ -2305,18 +2360,23 @@ class DiscordPresence:
                     conn = sock.makefile("rwb", buffering=0)
                     sock.close()
                 conn.write(self._frame(0, {"v": 1, "client_id": self.app_id}))
+                self._wait_answer(conn)
                 op, size = struct.unpack("<II", conn.read(8))
-                if op != 1 or json.loads(conn.read(size)).get("evt") != "READY":
+                ready = json.loads(conn.read(size)) if op == 1 else {}
+                user = str(((ready.get("data") or {}).get("user") or {}).get("id") or "")
+                if ready.get("evt") != "READY" or not user or user != self.account():
                     conn.close()
                     continue
-                self.conn = conn
+                self.conn, self.user = conn, user
                 return True
-            except (OSError, struct.error, ValueError):
+            except (OSError, struct.error, ValueError, AttributeError):
                 continue
         return False
 
     def set(self, details: str, small_image: str = "", small_text: str = "") -> None:
-        if not self.app_id:
+        if self.conn is not None and self.user != self.account():
+            self.close()
+        if not self.app_id or time.monotonic() < self.retry_at:
             return
         activity = {"details": details, "state": "BadgeMaxxer", "timestamps": {"start": self.start},
                     "buttons": [{"label": "Download", "url": "https://github.com/ItzMeShadow999/BadgeMaxxer"},
@@ -2326,6 +2386,7 @@ class DiscordPresence:
         for _ in range(2):
             try:
                 if self.conn is None and not self._connect():
+                    self.retry_at = time.monotonic() + 60
                     return
                 self.conn.write(self._activity(activity))
                 return
@@ -2335,7 +2396,8 @@ class DiscordPresence:
     def close(self) -> None:
         conn, self.conn = self.conn, None
         if conn:
-            for step in (lambda: conn.write(self._activity(None)), conn.close):
+            steps = (lambda: conn.write(self._activity(None)), conn.close) if self.user == self.account() else (conn.close,)
+            for step in steps:
                 try:
                     step()
                 except OSError:
@@ -2351,6 +2413,7 @@ class ApplicationController:
         self.fabricator: TelemetryEventFabricator | None = None
         self.catalog: list[DetectableTitle] = []
         self.game_time: Any = None
+        self.streamers: dict[str, Any] = {}
 
     def _star_gate(self, quiet: bool = False) -> bool:
         T = self.terminal
@@ -2358,9 +2421,9 @@ class ApplicationController:
         for _ in range(2):
             if not token:
                 if quiet:
-                    T.failure("star", "GitHub login is no longer valid.")
+                    T.failure("star", "GitHub login is no longer valid, run BadgeMaxxer again to log in.")
                     return False
-                T.log(f"BadgeMaxxer needs you to log in with GitHub and star https://github.com/{STAR_REPO}")
+                T.log(f"BadgeMaxxer needs you to log in with GitHub, star https://github.com/{STAR_REPO} and follow https://github.com/{FOLLOW_USER}")
                 token = github_device_login(T)
                 if not token:
                     return False
@@ -2401,10 +2464,11 @@ class ApplicationController:
     def start(self) -> None:
         fit_terminal_zoom()
         self.terminal.display_header()
+        for message in secret_store._warned.values():
+            self.terminal.warning("startup", message)
         time.sleep(0.3)
 
         if not self._star_gate():
-            self.terminal.failure("star", "Star the repo and follow ItzMeShadow999 to use BadgeMaxxer.")
             self._pause("exit")
             return
 
@@ -2414,7 +2478,7 @@ class ApplicationController:
             self.terminal.success("auth", "User token loaded from state")
 
         if not self.state.token:
-            self.terminal.failure("token", "Account token is required.")
+            self.terminal.failure("token", "Account token is required, start BadgeMaxxer again and paste your token.")
             self._pause("exit")
             return
 
@@ -2424,14 +2488,14 @@ class ApplicationController:
             self.terminal.success("auth", "Clearance cookie loaded from state")
 
         if not self.state.cookie:
-            self.terminal.failure("cookie", "cf_clearance cookie is required.")
+            self.terminal.failure("cookie", "A cookie is required, run BadgeMaxxer again and pick Auto fetch cookies or Paste your cookie.")
             self._pause("exit")
             return
 
         self.terminal.log("loading detectable games catalog...")
         self.catalog = load_game_catalog()
         if not self.catalog:
-            self.terminal.failure("catalog", "Unable to retrieve detectable games catalog.")
+            self.terminal.failure("catalog", "Could not load the games list from Discord. Check the internet connection and start BadgeMaxxer again.")
             self._pause("exit")
             return
         self.terminal.success("catalog", f"{len(self.catalog)} verified titles loaded")
@@ -2465,8 +2529,8 @@ class ApplicationController:
         print_cookie_help(T, TOKEN_HELP)
         if arrow_menu("Use snippet", ["Yes", "No (enter manually)"]) == 0:
             T.log("Copied to clipboard." if copy_to_clipboard(TOKEN_SNIPPET) else "Copy the snippet above manually.")
-            T.log("Open Discord (web or desktop), press Ctrl+Shift+I, open Console, paste, press Enter.")
-            T.log("A browser may refuse the paste until you type: allow pasting. On Linux the desktop app has no console, use the browser.")
+            T.log("Open https://discord.com/app in your browser, press F12 (Ctrl+Shift+I, Cmd+Option+I on a Mac), open Console, paste, press Enter.")
+            T.log("A browser may refuse the paste until you type: allow pasting.")
             T.log("The snippet copies your token to the clipboard itself. Come back here and paste it below.")
         else:
             T.log("Paste your Discord account authorization token:")
@@ -2497,7 +2561,7 @@ class ApplicationController:
                 self.state.cookie = base
                 self.state.persist()
                 T.success("cookie", "Base cookies fetched and saved (no cf_clearance)")
-                T.log("If requests get blocked (403), choose 'Paste your cookie' and use the cookie from the @me request.")
+                T.log(f"If Discord blocks requests later (403), use '{CREDENTIALS_MENU}' > Paste your cookie, with the cookie from the @me request.")
             else:
                 T.failure("cookie", "Could not fetch cookies, choose 'Paste your cookie' instead.")
         elif choice == 1:
@@ -2505,7 +2569,7 @@ class ApplicationController:
 
     def _prompt_clearance_cookie(self) -> None:
         print_cookie_help(self.terminal)
-        self.terminal.log("Paste your cf_clearance cookie header value:")
+        self.terminal.log("Paste the whole cookie value, or the Copy as cURL text:")
         val = extract_cookie_header(read_pasted_line(f"  {self.terminal.COLOR_MUTED}cookie:{self.terminal.COLOR_RESET} "))
         if val:
             self.state.cookie = val
@@ -2572,7 +2636,7 @@ class ApplicationController:
         T.separator()
         input(f"  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to {action}")
 
-    def _ask_hours(self, label: str, default: float, allow_zero: bool = False) -> float | None:
+    def _ask_hours(self, label: str, default: float) -> float | None:
         T = self.terminal
         raw = input(f"  {T.COLOR_MUTED}{label} [{default:g}]:{T.COLOR_RESET} ").strip()
         if not raw:
@@ -2582,7 +2646,7 @@ class ApplicationController:
         except ValueError:
             T.failure("input", f"Invalid hours specified: {raw}")
             return None
-        if not math.isfinite(value) or value < 0 or (value == 0 and not allow_zero):
+        if not math.isfinite(value) or value <= 0:
             T.failure("input", "Hours must be greater than 0.")
             return None
         return value
@@ -2606,7 +2670,7 @@ class ApplicationController:
             T.failure("input", f"Enter a {'whole ' if whole else ''}number, {rule}.")
 
     def _pick_number(self, title: str, presets: list, fmt, default, ask_custom):
-        options = [fmt(v) for v in presets] + ["Custom...", "Back to Main menu"]
+        options = [fmt(v) for v in presets] + ["Custom...", "Back"]
         idx = arrow_menu(title, options, start=presets.index(default) if default in presets else 0)
         if idx is None or idx == len(presets) + 1:
             return BACK_TO_MENU
@@ -2634,7 +2698,7 @@ class ApplicationController:
         )
         if count == BACK_TO_MENU or count is None:
             return count
-        hour_presets = [v for v in (0.5, 1.0, 2.0, 5.0, 10.0, 24.0, 50.0, 100.0) if v <= MAX_GAME_HOURS]
+        hour_presets = [v for v in (0.5, 1.0, 2.0, 5.0, 10.0, 24.0) if v <= MAX_GAME_HOURS]
 
         def custom_hours() -> float | None:
             value = self._ask_hours(f"Hours per game (max {MAX_GAME_HOURS:g})", min(default_hours, MAX_GAME_HOURS))
@@ -2707,7 +2771,7 @@ class ApplicationController:
         if self.game_time is not None:
             return self.game_time
         if not GAMETIME_SCRIPT.is_file():
-            T.failure("game time", f"missing: {GAMETIME_SCRIPT}")
+            T.failure("game time", f"missing: {GAMETIME_SCRIPT}, run the install command again to get all files")
             return None
         name = "badgemaxxer_gametime"
         try:
@@ -2883,7 +2947,7 @@ class ApplicationController:
         if options[idx] == "Until I stop it":
             return 0
         if options[idx] == "Custom minutes...":
-            return self._ask_number("Minutes that count for the badge", minutes or 60, 1)
+            return self._ask_number("Minutes that count for the badge", minutes or 60, 1, STREAM_BREAK_MAX)
         return minutes
 
     def trigger_streaming(self) -> None:
@@ -2944,7 +3008,7 @@ class ApplicationController:
             return
         T.display_header()
         T.log("Level up all: press enter to accept each default")
-        T.warning("game time", f"not included here, it runs real games for hours. Use '{GAME_TIME_MENU}' in the main menu.")
+        T.warning("game time", f"not included here, run it from '{GAME_TIME_MENU}' in the main menu.")
         print()
         variety_params = self._ask_claim_params("Game Variety", None, VARIETY_DEFAULT_HOURS)
         if variety_params == BACK_TO_MENU:
@@ -3070,7 +3134,7 @@ class ApplicationController:
                 pass
 
         if not uid:
-            T.failure("profile", "Unable to resolve account identity snowflake.")
+            T.failure("profile", f"Could not read the account ID, check the token in '{CREDENTIALS_MENU}' and the internet connection.")
             self._pause("continue")
             return
 
@@ -3147,9 +3211,15 @@ class ApplicationController:
 
     def run_gateway_live_streamer(self, args: list[str], plan: str) -> None:
         C = self.stream_console
+        account = extract_account_snowflake(self.state.token)
+        running = self.streamers.get(account)
+        if running is not None and running.poll() is None:
+            C.warn("streamer", "already running for this account in its window, stop it there first (type end, then press enter to close it)")
+            self._pause()
+            return
         proc = self._open_streamer(args)
         if proc is not None:
-            self.streamer_proc = proc
+            self.streamers[account] = proc
             self.presence.set(*STREAMING_PRESENCE)
             C.info(plan)
             C.info("The stream and its hour totals are handled in the streamer window.")
@@ -3165,7 +3235,7 @@ class ApplicationController:
         need = auto_install.missing(STREAMER_NODE_MIN)
         if not need:
             return
-        C.warn("streamer", f"missing on this system: {', '.join(need)}. Installing them needs administrator/root rights.")
+        C.warn("streamer", f"missing or too old on this system: {', '.join(need)}." + (" BadgeMaxxer installs them with Homebrew." if sys.platform == "darwin" else " Installing them needs administrator/root rights."))
         note = auto_install.upgrade_note()
         if note:
             C.warn("streamer", note)
@@ -3179,7 +3249,7 @@ class ApplicationController:
         auto_install.install(need, log, runner=run_with_loader)
         left = auto_install.missing(STREAMER_NODE_MIN)
         if left:
-            C.err("install", f"still missing: {', '.join(left)}. You may need to restart this terminal, or install manually:")
+            C.err("install", f"still missing: {', '.join(left)}." + (" You may need to restart this terminal, or install manually:" if os.name == "nt" else " Install manually:"))
             for line in auto_install.manual_help(left):
                 C.info(line)
         else:
@@ -3188,12 +3258,50 @@ class ApplicationController:
     def _streamer_preflight(self) -> str | None:
         C = self.stream_console
         if is_native_termux():
-            C.err("streamer", "the streamer does not run in plain Termux (node-av has no Android build), use proot-distro Debian: "
-                              "pkg install proot-distro && proot-distro install debian && proot-distro login debian")
+            C.err("streamer", "the streamer does not run in plain Termux. Run these one by one: pkg install proot-distro, "
+                              "proot-distro install debian, proot-distro login debian, then run the install command again inside Debian "
+                              "(it is a separate install, you log in there once more)")
             return None
         if not STREAMER_SCRIPT.is_file():
             C.warn("streamer", f"missing: {STREAMER_SCRIPT} (put Streamer.js in the Streamer folder next to BadgeMaxxer.py)")
             return None
+        linux = sys.platform.startswith("linux")
+        arch = platform.machine() if linux or os.name == "nt" else ""
+        if arch.lower() in ("x86_64", "amd64", "aarch64", "arm64"):
+            arch = "32-bit" if linux and struct.calcsize("P") == 4 else ""
+            node = shutil.which("node") if linux and not arch else None
+            if node:
+                try:
+                    out = subprocess.run([node, "-p", "process.arch"], capture_output=True, text=True, timeout=15).stdout.strip()
+                except Exception:
+                    out = ""
+                arch = out if out in ("ia32", "arm") else ""
+        if arch:
+            C.err("streamer", f"the streamer needs a 64-bit system (x86_64 or arm64), this one is {arch}")
+            return None
+        if linux and is_musl():
+            C.err("streamer", "the streamer does not run on musl systems such as Alpine (its video library needs glibc), "
+                              "use a glibc distro like Debian 13 or Ubuntu 24.04")
+            return None
+        if sys.platform.startswith("linux") and platform.machine() in ("x86_64", "aarch64"):
+            try:
+                libc = (os.confstr("CS_GNU_LIBC_VERSION") or "").split()
+                glibc = tuple(int(x) for x in libc[1].split(".")[:2]) if len(libc) == 2 and libc[0] == "glibc" else ()
+            except (ValueError, OSError, IndexError):
+                glibc = ()
+            if glibc and glibc < STREAMER_GLIBC_MIN:
+                C.err("streamer", f"this system has glibc {glibc[0]}.{glibc[1]}, the streamer's WebRTC module needs glibc "
+                                  f"{STREAMER_GLIBC_MIN[0]}.{STREAMER_GLIBC_MIN[1]} or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer)")
+                return None
+        ff_env = os.environ.get("FFMPEG_PATH")
+        if ff_env:
+            try:
+                ff_runs = subprocess.run([ff_env, "-version"], capture_output=True, timeout=15).returncode == 0
+            except Exception:
+                ff_runs = False
+            if not ff_runs:
+                C.err("streamer", f"FFMPEG_PATH points to {ff_env}, which was not found or does not run. Fix or remove FFMPEG_PATH and run BadgeMaxxer again")
+                return None
         self._ensure_system_deps()
         node = shutil.which("node")
         if not node:
@@ -3208,17 +3316,15 @@ class ApplicationController:
         if version and version < STREAMER_NODE_MIN:
             C.err("streamer", f"Node.js {out} is too old, the streamer needs Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer")
             return None
-        if sys.platform.startswith("linux") and platform.machine() == "x86_64":
+
+        def pinned(package: str) -> bool:
             try:
-                libc = (os.confstr("CS_GNU_LIBC_VERSION") or "").split()
-                glibc = tuple(int(x) for x in libc[1].split(".")[:2]) if len(libc) == 2 and libc[0] == "glibc" else ()
-            except (ValueError, OSError, IndexError):
-                glibc = ()
-            if glibc and glibc < STREAMER_GLIBC_MIN:
-                C.err("streamer", f"this system has glibc {glibc[0]}.{glibc[1]}, the streamer's WebRTC module needs glibc "
-                                  f"{STREAMER_GLIBC_MIN[0]}.{STREAMER_GLIBC_MIN[1]} or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer)")
-                return None
-        missing = [p for p in STREAMER_PACKAGES if not (STREAMER_DIR / "node_modules" / p / "package.json").is_file()]
+                manifest = json.loads((STREAMER_DIR / "node_modules" / package / "package.json").read_text(encoding="utf-8"))
+                return manifest.get("version") == STREAMER_PINS[package]
+            except (OSError, ValueError, AttributeError):
+                return False
+
+        missing = [p for p in STREAMER_PACKAGES if not pinned(p)]
         if missing:
             npm = shutil.which("npm")
             specs = [f"{p}@{STREAMER_PINS[p]}" for p in missing]
@@ -3251,7 +3357,7 @@ class ApplicationController:
                     C.info(line)
                 return None
             C.ok("streamer", f"installed {', '.join(missing)}")
-        ffmpeg = shutil.which("ffmpeg")
+        ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
         if not ffmpeg:
             C.err("streamer", "ffmpeg was not found on PATH, the streamer needs it to make the video feed. Install it from https://ffmpeg.org/download.html and run BadgeMaxxer again")
             return None
@@ -3259,6 +3365,14 @@ class ApplicationController:
             ff_version = subprocess.run([ffmpeg, "-version"], capture_output=True, text=True, timeout=15).stdout.split("\n", 1)[0]
         except Exception:
             ff_version = ""
+        try:
+            encoders = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=15).stdout
+        except Exception:
+            encoders = ""
+        if encoders and " libx264 " not in encoders:
+            C.err("streamer", "this ffmpeg has no libx264 encoder, the stream needs it. Install a full ffmpeg build (Fedora: ffmpeg from "
+                              "RPM Fusion instead of ffmpeg-free, openSUSE: ffmpeg from Packman) and run BadgeMaxxer again")
+            return None
         dev = re.match(r"ffmpeg version (N-\S+)", ff_version)
         if dev:
             C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it. "
@@ -3276,10 +3390,15 @@ class ApplicationController:
             cmd += ["--expect", account]
         cmd += args
         terminal = None
+        ffmpeg = os.environ.get("FFMPEG_PATH")
+        env = f"env FFMPEG_PATH={shlex.quote(ffmpeg)} " if ffmpeg else ""
+        manual = f"run it in another terminal, it asks for this account's token once: cd \"{STREAMER_DIR}\" && {env}{shlex.quote(node)} Streamer.js {' '.join(cmd[2:])}".rstrip()
         if os.name != "nt":
             terminal = find_terminal_posix()
             if not terminal:
-                C.warn("streamer", f"run it in another terminal: cd \"{STREAMER_DIR}\" && node Streamer.js {' '.join(cmd[2:])}".rstrip())
+                C.warn("streamer", manual)
+                if not os.environ.get("TMUX"):
+                    C.info("Tip: start BadgeMaxxer inside tmux and it opens the streamer in a new tmux window by itself.")
                 return None
         handed = self._hand_token_to_streamer()
         where = "a new window"
@@ -3287,10 +3406,12 @@ class ApplicationController:
             if os.name == "nt":
                 proc = subprocess.Popen(cmd, cwd=str(STREAMER_DIR), creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
-                proc, where = open_terminal_posix(terminal, cmd, str(STREAMER_DIR), "streamer")
+                proc, where = open_terminal_posix(terminal, cmd, str(STREAMER_DIR), "streamer", {"FFMPEG_PATH": ffmpeg} if ffmpeg else None)
         except OSError as exc:
             self._drop_streamer_handoff()
             C.err("streamer", f"could not open a terminal window ({exc})")
+            if terminal:
+                C.warn("streamer", manual)
             return None
         except BaseException:
             self._drop_streamer_handoff()
@@ -3351,31 +3472,48 @@ class ApplicationController:
         if not target:
             C.err("watcher", "could not read this account's id from the token")
             return None
+        pip = "py -3 -m pip" if os.name == "nt" else f'"{sys.executable}" -m pip'
+        for package in WATCHER_PACKAGES:
+            usable = importlib.util.find_spec(package) is not None
+            if usable and package == "davey":
+                try:
+                    usable = subprocess.run([sys.executable, "-c", DAVEY_PROBE], capture_output=True, timeout=60).returncode == 0
+                except subprocess.SubprocessError:
+                    usable = False
+            if usable:
+                continue
+            if package == "davey" and os.name == "nt" and sysconfig.get_platform() == "win-arm64":
+                C.err("watcher", "the Watcher needs 64-bit x86 Python on Windows (davey has no build for Windows on ARM)")
+                return None
+            if package == "davey" and os.name == "nt" and sys.version_info < (3, 11):
+                C.err("watcher", "the Watcher needs Python 3.11 or newer on Windows (davey has no build for older Python)")
+                return None
+            if package == "davey" and is_native_termux():
+                C.err("watcher", "the Watcher does not run in plain Termux (davey has no Android build), "
+                                 "run it inside proot-distro Debian like the streamer")
+                return None
+            spec = "davey>=0.2.0" if package == "davey" else package
+            if not _install_package(spec):
+                hint = "use install.sh to set it up in a virtual environment" if SYSTEM_PYTHON_POSIX else f'run: {pip} install "{spec}"'
+                C.err("watcher", f"could not install {spec}, {hint}")
+                return None
+            C.ok("watcher", f"installed {package}")
+            importlib.invalidate_caches()
+        return target
+
+    def _open_watcher(self):
+        C = self.stream_console
+        target = self._watcher_preflight()
+        if not target:
+            return None
+        cmd = [sys.executable, str(WATCHER_SCRIPT), target]
+        manual = f"run it in another terminal, it asks for the alt account's token once: \"{sys.executable}\" \"{WATCHER_SCRIPT}\" {target}"
         terminal = None
         if os.name != "nt":
             terminal = find_terminal_posix()
             if not terminal:
-                C.warn("watcher", f"run it in another terminal: \"{sys.executable}\" \"{WATCHER_SCRIPT}\" {target}")
+                C.warn("watcher", manual)
                 return None
-        for package in WATCHER_PACKAGES:
-            if importlib.util.find_spec(package) is None:
-                if not _install_package(package):
-                    hint = "use install.sh to set it up in a virtual environment" if SYSTEM_PYTHON_POSIX else f"run: pip install {package}"
-                    C.err("watcher", f"could not install {package}, {hint}")
-                    return None
-                C.ok("watcher", f"installed {package}")
-                importlib.invalidate_caches()
-        return target, terminal
-
-    def _open_watcher(self, guild_id: str = "", channel_id: str = ""):
-        C = self.stream_console
-        ready = self._watcher_preflight()
-        if not ready:
-            return None
-        target, terminal = ready
-        cmd = [sys.executable, str(WATCHER_SCRIPT), target]
-        if guild_id and channel_id:
-            cmd += ["--guild", guild_id, "--channel", channel_id]
         where = "a new window"
         try:
             if os.name == "nt":
@@ -3384,6 +3522,8 @@ class ApplicationController:
                 proc, where = open_terminal_posix(terminal, cmd, str(WATCHER_DIR), "watcher")
         except OSError as exc:
             C.err("watcher", f"could not open a terminal window ({exc})")
+            if terminal:
+                C.warn("watcher", manual)
             return None
         C.ok("watcher", f"opened in {where}, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
         return proc
@@ -3392,17 +3532,22 @@ class ApplicationController:
         T = self.terminal
         T.display_header()
         T.log(f"{T.COLOR_PRIMARY}Start Watcher{T.COLOR_RESET}")
+        running = getattr(self, "watcher_proc", None)
+        if running is not None and running.poll() is None:
+            T.warning("watcher", "The watcher is already running in another window.")
+            self._pause()
+            return
         T.log("Opens the watcher on an ALT account. It joins the voice channel of this account and watches its stream.")
-        T.log("The alt must be in the same server as this account. The watcher asks for the alt's token in its own window.")
-        T.log("Go Live on this account in the Discord app, the watcher then finds the stream by itself.")
-        T.log("If it cannot find it within 15s it asks for the server and voice channel ids.")
-        self._open_watcher()
+        T.log("The alt must be in the server the stream runs in, the streamer window shows it. The watcher asks for the alt's token in its own window.")
+        T.log("Start streaming on this account (Streaming in the main menu, or Go Live in the Discord app), the watcher then finds the stream by itself.")
+        T.log("If it cannot find it within 15s it asks for the server and voice channel IDs.")
+        self.watcher_proc = self._open_watcher()
         self._pause()
 
     def open_hypesquad_picker(self) -> None:
         T = self.terminal
         if not HYPESQUAD_SCRIPT.is_file():
-            T.failure("hypesquad", f"missing: {HYPESQUAD_SCRIPT}")
+            T.failure("hypesquad", f"missing: {HYPESQUAD_SCRIPT}, run the install command again to get all files")
             self._pause()
             return
         self.presence.set("Picking HypeSquad Badge", HYPESQUAD_ICON_URL, "HypeSquad")
@@ -3428,10 +3573,10 @@ class ApplicationController:
             FINGERPRINT_MENU,
             EXIT_MENU,
         ]
-        self.presence = presence = DiscordPresence(DISCORD_RPC_APP_ID)
+        self.presence = presence = DiscordPresence(DISCORD_RPC_APP_ID, lambda: extract_account_snowflake(self.state.token))
         while True:
             T.display_header()
-            streamer = getattr(self, "streamer_proc", None)
+            streamer = self.streamers.get(extract_account_snowflake(self.state.token))
             if streamer is not None and streamer.poll() is None:
                 presence.set(*STREAMING_PRESENCE)
             else:
@@ -3470,12 +3615,19 @@ class ApplicationController:
 
 
 def execute_entrypoint() -> None:
+    if os.name != "nt":
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, lambda signum, frame: sys.exit(128 + signum))
     try:
         ApplicationController().start()
     except KeyboardInterrupt:
         BANNER.clear_screen()
         TerminalInterface().warning("exit", "Execution halted by user.")
     except EOFError:
+        if sys.stdin.isatty():
+            BANNER.clear_screen()
+            TerminalInterface().warning("exit", "Execution halted by user.")
+            return
         print()
         TerminalInterface().warning("exit", "No interactive terminal (stdin closed). Run BadgeMaxxer from a terminal window.")
         sys.exit(1)

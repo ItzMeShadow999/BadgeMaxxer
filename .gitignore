@@ -13,6 +13,11 @@ Streamer/streamer_stats.json*
 Streamer/streamer_debug.log*
 Streamer/node_modules/
 Streamer/package-lock.json
+Streamer/assets/
+GameTime/gametime_auto.json*
+GameTime/gametime_auto.lock
+lib/stubs/
+lib/badgemaxxer_stub*
 
 # python
 __pycache__/

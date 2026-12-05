@@ -27,9 +27,20 @@ function Find-Python {
 
 function Resolve-Tag {
     if ($Tag) { return $Tag }
-    $api = "https://api.github.com/repos/$Owner/$Repo/releases/latest"
-    $release = Invoke-RestMethod -UseBasicParsing -Uri $api -Headers @{ "User-Agent" = "BadgeMaxxer-installer" }
-    return $release.tag_name
+    try {
+        $request = [Net.WebRequest]::Create("$Releases/latest")
+        $request.Method = "HEAD"
+        $request.UserAgent = "BadgeMaxxer-installer"
+        $response = $request.GetResponse()
+        $latest = $response.ResponseUri.AbsoluteUri
+        $response.Close()
+    } catch {
+        throw "could not reach github.com to find the latest release ($($_.Exception.GetBaseException().Message)). Check your connection, or set BADGEMAXXER_TAG to a tag from the Releases page."
+    }
+    if ($latest -notmatch '/releases/tag/([^/?#]+)$') {
+        throw "could not find the latest release on github.com. Set BADGEMAXXER_TAG to a tag from the Releases page."
+    }
+    return $Matches[1]
 }
 
 function Install-BadgeMaxxer {
@@ -47,11 +58,13 @@ function Install-BadgeMaxxer {
         if ($Ref -notmatch '^[A-Za-z0-9._-]+$') { throw "invalid release tag '$Ref'" }
         $Base = "https://raw.githubusercontent.com/$Owner/$Repo/$Ref"
         Write-Step "Release $Ref, fetching SHA256SUMS ..."
-        Invoke-WebRequest -UseBasicParsing -Uri "$Releases/download/$Ref/SHA256SUMS" -OutFile $sumsTemp
-        foreach ($line in Get-Content -Path $sumsTemp) {
-            if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') { $expected[$Matches[2]] = $Matches[1].ToLower() }
-        }
-        if ($expected.Count -eq 0) { throw "SHA256SUMS is empty or unreadable" }
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri "$Releases/download/$Ref/SHA256SUMS" -OutFile $sumsTemp
+            foreach ($line in Get-Content -Path $sumsTemp) {
+                if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') { $expected[$Matches[2]] = $Matches[1].ToLower() }
+            }
+        } catch { $expected.Clear() }
+        if ($expected.Count -eq 0) { throw "SHA256SUMS of release $Ref is missing or unreadable. Check that the tag exists on $Releases and that github.com is reachable." }
     } catch {
         Write-Bad "Could not load release checksums, nothing was installed: $($_.Exception.Message)"
         return
@@ -102,7 +115,7 @@ function Install-BadgeMaxxer {
 
     # truststore needs Python 3.10, BadgeMaxxer runs without it
     & $py.Exe @($py.Pre) -c "import sys; sys.exit(sys.version_info < (3, 10))" 2>&1 | Out-Null
-    if ($LASTEXITCODE -eq 0) { $Packages += "truststore" }
+    if ($LASTEXITCODE -eq 0) { $Packages = $Packages + "truststore" }
     $Missing = @()
     foreach ($pkg in $Packages) {
         & $py.Exe @($py.Pre) -c "import importlib.util, sys; sys.exit(importlib.util.find_spec('$pkg') is None)" 2>&1 | Out-Null
