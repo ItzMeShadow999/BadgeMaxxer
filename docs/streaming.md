@@ -156,7 +156,7 @@ Pick the **Voice channel** row. BadgeMaxxer says: `Auto picks one of a few known
 - **Pick from your servers...**: shows your servers, then the voice channels in the one you pick. Stage channels show `(stage)`.
 - **Back**
 
-A channel you pick yourself is never switched. Your alt with the Watcher, or your friend, must be in the same server.
+A channel you pick yourself is never switched, only a move by someone else changes it. Your alt with the Watcher, or your friend, must be in the same server.
 
 ### Start
 
@@ -420,8 +420,13 @@ It watches the account BadgeMaxxer is logged in with. It also finds a Go Live yo
    [14:05:10] Target is in voice channel 345678901234567890 (server 456789012345678901), streaming.
    [14:05:11] Attempt 1/8: joining voice channel (muted).
    [14:05:16] Requesting to watch the stream.
-   [14:05:18] Watching the stream. Press Ctrl+C to stop.
+   ...
+   [14:05:19] NOTE: the bio and status are temporary. They go back to normal when the watcher stops.
+   [14:05:19] NOTE: if they do not (crash, closed window), run Restore-profile.py: .venv/bin/python Watcher/Restore-profile.py
+   [14:05:19] Watching the stream. Press Ctrl+C to stop.
    ```
+
+   Where the `...` is, a `Profile` block shows what it changed on the alt, see [The alt's bio and status](#the-alts-bio-and-status).
 
 6. Leave the Watcher window open.
 
@@ -471,13 +476,26 @@ The first time an alt starts the Watcher, the Watcher joins the BadgeMaxxer help
 
 Watching works either way. Once the join is done, or failed for good, `Watcher/watcher_support.json` remembers it for each alt. Delete that file to try the join again.
 
+### The alt's bio and status
+
+While the Watcher watches, it changes the alt's Discord profile:
+
+- **Bio:** the BadgeMaxxer bio with a link to the repo and the help server.
+- **Custom status:** `Watching <name>'s Stream` with an eyes emoji, `<name>` is the username of the account that streams. After 30, 50 or 60 minutes, picked at random each time, it switches to `Use BadgeMaxxer for Streaming / Game time badge` with a star and back.
+
+Before it changes anything it saves the alt's own bio and status to `Watcher/Alt-BiSa-<alt account ID>.json.bak`, one file per alt. A bio or status the alt does not have is not saved, it is just cleared afterwards. It also writes `Watcher/Restore-profile.py`.
+
+It puts the saved bio and status back and deletes the backup each time a watch ends: when the stream ends, at a break, when the connection drops, at the 9.5-hour renewal, and when you stop the Watcher with Ctrl+C (on Linux and macOS also when you close its window). It says `Previous status and bio restored.` (or `Status and bio cleared.` when the alt had none) and sets the BadgeMaxxer ones again when it watches the next time.
+
+If the alt still shows the BadgeMaxxer bio or status after the Watcher stopped, see [The alt still shows the BadgeMaxxer bio](troubleshooting.md#the-alt-still-shows-the-badgemaxxer-bio).
+
 ### Stop the Watcher
 
 1. Click into the Watcher window and press Ctrl+C.
-2. It leaves the stream and the voice channel and says `Stopped.`
+2. It puts the alt's bio and status back, leaves the stream and the voice channel and says `Stopped.`
 3. At `Press Enter to exit...` press Enter.
 
-On Linux and macOS, closing the Watcher window does the same. On Windows use Ctrl+C: closing the window ends the Watcher without leaving the voice channel cleanly.
+On Linux and macOS, closing the Watcher window does the same. On Windows use Ctrl+C: closing the window ends the Watcher without leaving the voice channel cleanly and without putting the alt's bio and status back.
 
 The Watcher does not stop when the stream ends, it waits for the next one. Stop it when you are done.
 
@@ -606,12 +624,23 @@ If the saved token belongs to another account than BadgeMaxxer's (`--expect`), t
 
 With Auto (the default) the streamer picks the voice channel like this:
 
-1. It has a short list of known voice channels in three servers (`autoJoin` in the `CONFIG` block at the top of `Streamer/Streamer.js`). The channel in the BadgeMaxxer server comes last. A Watcher already sits there.
-2. It tries the servers in that order. Channels of the same server come in a random order.
+1. It has a short list of known voice channels in two servers (`autoJoin` in the `CONFIG` block at the top of `Streamer/Streamer.js`). The BadgeMaxxer server comes last. It has two Watcher channels, one with its voice server in Rotterdam and one in the US, each with its own Watcher.
+2. It tries the servers in that order.
 3. It only uses servers this account is already in. It never joins a server for you.
 4. It skips channels this account cannot see, join or go live in, for example `voice · auto join: this account cannot go live in <server> / <channel>`.
 5. It avoids a server where your account already sits in a voice channel on another device (your phone or the Discord app). One account can be in only one voice channel per server. If that server is the only choice at the start, it takes it and waits until you leave voice there.
-6. It names its pick: `voice · auto join: <server> / <channel>`.
+6. In the BadgeMaxxer server it picks one of the two Watcher channels (see below).
+7. It names its pick: `voice · auto join: <server> / <channel>`.
+
+How it picks between the two Watcher channels:
+
+- The US channel only counts while someone is in it. While it is empty, its Watcher is not there and the streamer takes the Rotterdam channel.
+- It asks Discord for your best voice region and takes the channel nearer to it. Europe, Africa, the Middle East and Asia get Rotterdam, North and South America and Australia get the US channel.
+- If that channel has more than 15 people more in it than the other one, it takes the other one (`autoJoinGap` in the `CONFIG` block).
+- If Discord does not tell the region, it takes the Rotterdam channel, unless that one has more than 15 people more.
+- It writes what it saw: `voice · auto join: your best voice region is <region>, <channel> (<region>) has <n> in voice, <channel> (<region>) has <n> in voice`.
+
+The pick holds for the whole run, breaks and new rounds included. If someone moves your account to another voice channel of the same server, the streamer stays there: `voice · moved to <server> / <channel>, staying there`. A move into the AFK channel does not count, it goes back: `voice · moved out of <server> / <channel>, going back`.
 
 It switches to the next channel in the list when:
 
@@ -625,7 +654,7 @@ It only moves on to channels further down the list, and never into a server wher
 
 When Auto finds no channel at all, a streamer started from BadgeMaxxer stops with `no voice channel to join, set one in BadgeMaxxer under Streaming`. Started by hand without `--mode`, it asks you for a channel.
 
-Your alt with the Watcher, or your friend, must be in the server Auto picked. If the alt is not in it, pick a channel yourself in Streaming > Voice channel, in a server both accounts are in. A channel you pick yourself is never switched.
+Your alt with the Watcher, or your friend, must be in the server Auto picked. If the alt is not in it, pick a channel yourself in Streaming > Voice channel, in a server both accounts are in. A channel you pick yourself is never switched, only a move by someone else changes it.
 
 ## Files
 
@@ -643,6 +672,8 @@ All in the BadgeMaxxer folder (`%USERPROFILE%\BadgeMaxxer` on Windows, `~/BadgeM
 | `Watcher/watcher_session.json` | The alt token. On Windows encrypted for your Windows user, on Linux with `secret-tool` in the desktop keyring, otherwise plain text that only your user can read | Yes. The Watcher asks again (same as `--reset-token`) |
 | `Watcher/watcher_debug.log` | The Watcher's log, tokens removed. Starts new at every Watcher start | Yes |
 | `Watcher/watcher_support.json` | Remembers every alt the Watcher tried the help server join with | Yes. The Watcher tries the join again |
+| `Watcher/Alt-BiSa-<alt account ID>.json.bak` | The alt's own bio and status while the Watcher shows the BadgeMaxxer ones, one file per alt. Deleted once they are back | No. Without it the alt's own bio and status are lost. Put them back first (see [Troubleshooting](troubleshooting.md#the-alt-still-shows-the-badgemaxxer-bio)) |
+| `Watcher/Restore-profile.py` | Puts a saved bio and status back by hand. Deletes itself when no backup is left | Yes, when no `Alt-BiSa-*.json.bak` is left. The Watcher writes it again when it needs it |
 
 Your streaming settings (mode, break, voice channel, debug log) are saved in `session.json` next to `BadgeMaxxer.py`. Do not delete that file, it holds your login.
 
