@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import atexit
 import getpass
+import http.client
 import importlib.util
 import json
 import math
@@ -33,6 +34,7 @@ ROOT_DIR = os.path.dirname(PICKER_DIR)
 SESSION_PATH = os.path.join(ROOT_DIR, "session.json")
 LIB_DIR = os.path.join(ROOT_DIR, "lib")
 SECRET_STORE_PATH = os.path.join(LIB_DIR, "secret_store.py")
+PIP_CMD = "py -3 -m pip" if os.name == "nt" else f'"{sys.executable}" -m pip'
 
 BANNER_ART = r"""
 
@@ -197,8 +199,9 @@ def ensure_packages() -> None:
     import importlib
     import importlib.util
 
+    termux = sys.platform == "android" or bool(os.environ.get("TERMUX_VERSION")) or "com.termux" in os.environ.get("PREFIX", "")
     wanted = []
-    if os.path.isdir(os.path.join(PICKER_DIR, "icons")):
+    if os.path.isdir(os.path.join(PICKER_DIR, "icons")) and not termux:
         wanted.append(("PIL", "pillow"))
     if sys.version_info >= (3, 10):
         wanted.append(("truststore", "truststore"))
@@ -210,7 +213,7 @@ def ensure_packages() -> None:
     if not importlib.util.find_spec("pip"):
         loader.sub = "pip is missing, setting it up"
         if run_with_loader(loader, [sys.executable, "-m", "ensurepip", "--upgrade"]) != 0:
-            hint = "sudo apt install python3-pip" if sys.platform.startswith("linux") else "reinstall Python with pip included"
+            hint = "sudo apt install python3-pip" if shutil.which("apt-get") and not termux else "reinstall Python with pip included"
             loader.stop(False, f"pip is not installed and could not be set up ({hint}), then run: pip install {' '.join(need)}")
             time.sleep(2.5)
             return
@@ -227,7 +230,7 @@ def ensure_packages() -> None:
         loader.stop(False, f"Running without {', '.join(need)}: this Python is system-managed, use the install script (venv)")
         time.sleep(2.5)
     else:
-        loader.stop(False, f"Could not install {', '.join(need)}, the picker still runs without it. Try: pip install {' '.join(need)}")
+        loader.stop(False, f"Could not install {', '.join(need)}, the picker still runs without it. Try: {PIP_CMD} install {' '.join(need)}")
         time.sleep(1.5)
 
 
@@ -379,7 +382,7 @@ def load_spins(rows: int, spins: dict | None = None) -> tuple[dict[int, tuple[li
             if os.path.isfile(gif_path):
                 spins[hid] = gif_to_ansi(gif_path, ICON_COLS, rows)
         except ImportError:
-            return spins, "found icons but Pillow is missing, run: pip install pillow"
+            return spins, f"found icons but Pillow is missing, run: {PIP_CMD} install pillow"
         except Exception as e:
             err = f"{name}_spin: {e}"
     return spins, err
@@ -631,7 +634,7 @@ def make_tmap(seed: int, size: int = MORPH_RES):
     return Image.blend(grad, noise, 0.4)
 
 
-def morph_frame(a, b, x: float, tmap, dst_rgb: tuple[int, int, int], rng: random.Random, dark: bool = False):
+def morph_frame(a, b, x: float, tmap, dark: bool = False):
     from PIL import Image, ImageChops, ImageFilter
 
     size = a.size[0]
@@ -716,7 +719,7 @@ class IconAnimator:
                     df, dd = self.assets[run["dst"]]
                     a = run["frozen"] if run["frozen"] is not None else sf[frame_at(sd, self.ph)]
                     b = df[frame_at(dd, self.ph)]
-                    img = morph_frame(a, b, x, run["tmap"], HOUSE_RGB.get(run["dst"], LEAVE_HI), random.Random(run["seed"] * 1000 + int(el * 24)), dark=bool({LEAVE_ID, EXIT_ID} & {run["src"], run["dst"]}))
+                    img = morph_frame(a, b, x, run["tmap"], dark=bool({LEAVE_ID, EXIT_ID} & {run["src"], run["dst"]}))
                     self.last_img = img
                     return pil_to_ansi(img, ICON_COLS, ICON_ROWS)
                 self.run = None
@@ -748,10 +751,6 @@ class Banner:
 
     def credit_link(self) -> str:
         return f"\x1b]8;;{self.CREDIT_URL}\x1b\\{fg((130, 228, 210))}{self.CREDIT}{ANSI_RESET}\x1b]8;;\x1b\\"
-
-    def fits(self) -> bool:
-        cols, rows = shutil.get_terminal_size((120, 30))
-        return cols > self.art_width and rows >= self.MIN_ROWS_FULL
 
     def build(self, cols: int, rows: int) -> list[str]:
         if cols > self.art_width and rows >= self.MIN_ROWS_FULL:
@@ -1189,8 +1188,8 @@ def call(method: str, token: str, body: dict | None = None) -> tuple[int, str]:
                 time.sleep(min(wait, 30.0) + 0.2)
                 continue
             return err.code, text
-        except urllib.error.URLError as err:
-            return 0, str(err.reason)
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
+            return 0, str(getattr(err, "reason", err))
     return 429, "Still rate limited after retries"
 
 
@@ -1233,8 +1232,8 @@ def validate_token(token: str) -> tuple[bool, str]:
         if err.code == 429:
             return False, "429: rate limited, wait a bit and try again."
         return False, f"HTTP {err.code}"
-    except urllib.error.URLError as err:
-        return False, f"Network error: {err.reason}"
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as err:
+        return False, f"Network error: {getattr(err, 'reason', err)}"
     except (ValueError, AttributeError):
         return False, "Unexpected response while checking the token."
 
@@ -1261,13 +1260,8 @@ def extract_token(data: object) -> tuple[str, str]:
     return "", ""
 
 
-def decrypt_stored(field: str, stored: str) -> tuple[str, str]:
-    if not stored.startswith(("dpapi1:", "keyring:")):
-        return stored, ""
-    if not os.path.isfile(SECRET_STORE_PATH):
-        return "", f"token is encrypted but {SECRET_STORE_PATH} was not found."
+def load_secret_store() -> tuple[object | None, str]:
     try:
-        import importlib.util
         for folder in (ROOT_DIR, LIB_DIR):
             if folder not in sys.path:
                 sys.path.insert(0, folder)
@@ -1275,8 +1269,19 @@ def decrypt_stored(field: str, stored: str) -> tuple[str, str]:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     except Exception as err:
-        return "", f"could not load secret_store.py ({err})."
-    names = [field] + [k for k in TOKEN_KEYS if k != field]
+        return None, f"could not load secret_store.py ({err})."
+    return module, ""
+
+
+def decrypt_stored(field: str, stored: str) -> tuple[str, str]:
+    if not stored.startswith(("dpapi1:", "keyring:")):
+        return stored, ""
+    if not os.path.isfile(SECRET_STORE_PATH):
+        return "", f"token is encrypted but {SECRET_STORE_PATH} was not found."
+    module, err = load_secret_store()
+    if module is None:
+        return "", err
+    names = [field] + [k for k in TOKEN_KEYS if k != field] if stored.startswith("dpapi1:") else [field]
     for name in names:
         try:
             plain = module.reveal(name, stored)
@@ -1287,83 +1292,24 @@ def decrypt_stored(field: str, stored: str) -> tuple[str, str]:
     return "", "could not decrypt the token (wrong Windows user, locked keyring, or different install folder)."
 
 
-def load_session_token() -> tuple[str, str, str]:
+def load_session_token() -> tuple[str, str]:
     if not os.path.isfile(SESSION_PATH):
-        return "", "", f"not found at {SESSION_PATH}"
+        return "", f"not found at {SESSION_PATH}"
     try:
         with open(SESSION_PATH, "r", encoding="utf-8-sig") as fh:
             field, stored = extract_token(json.load(fh))
     except (OSError, ValueError) as err:
-        return "", "", f"could not read it ({err})."
+        return "", f"could not read it ({err})."
     if not stored:
-        return "", "", "no token found in it."
-    token, why = decrypt_stored(field, stored)
-    if token:
-        return token, SESSION_PATH, ""
-    return "", "", why
+        return "", "no token found in it."
+    return decrypt_stored(field, stored)
 
 
 def masked_input(prompt: str) -> str:
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return getpass.getpass(prompt)
-
-    sys.stdout.write(prompt)
-    sys.stdout.flush()
-    chars: list[str] = []
-
-    def handle(ch: str) -> bool:
-        if ch in ("\r", "\n"):
-            return True
-        if ch == "\x03":
-            raise KeyboardInterrupt
-        if ch == "\x04" and not chars:
-            raise EOFError
-        if ch in ("\x7f", "\b"):
-            if chars:
-                chars.pop()
-                sys.stdout.write("\b \b")
-                sys.stdout.flush()
-            return False
-        if ch.isprintable():
-            chars.append(ch)
-            sys.stdout.write("*")
-            sys.stdout.flush()
-        return False
-
-    if os.name == "nt":
-        import msvcrt
-        while True:
-            ch = msvcrt.getwch()
-            if ch in ("\x00", "\xe0"):
-                msvcrt.getwch()
-                continue
-            if handle(ch):
-                break
-    else:
-        import termios
-        import tty
-        fd = sys.stdin.fileno()
-        old = termios.tcgetattr(fd)
-        try:
-            tty.setraw(fd)
-            buf = b""
-            done = False
-            while not done:
-                buf += os.read(fd, 1)
-                try:
-                    text = buf.decode("utf-8")
-                except UnicodeDecodeError:
-                    continue
-                buf = b""
-                for ch in text:
-                    if handle(ch):
-                        done = True
-                        break
-        finally:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
-    sys.stdout.write("\n")
-    sys.stdout.flush()
-    return "".join(chars)
+    module, _ = load_secret_store()
+    if module and sys.stdin.isatty() and sys.stdout.isatty():
+        return module.masked_input(prompt)
+    return getpass.getpass(prompt)
 
 
 def ask_token() -> str:
@@ -1380,7 +1326,7 @@ def main() -> None:
     CELL_ROWS = pick_cell_rows()
     BANNER.draw()
     token = ""
-    saved, _path, note = load_session_token()
+    saved, note = load_session_token()
     if note and not saved:
         print(f"  {ERR_COLOR}▪ session.json: {note}{ANSI_RESET}")
         print(f"  {MUTED}Falling back to manual entry.{ANSI_RESET}")
@@ -1394,6 +1340,8 @@ def main() -> None:
             time.sleep(1.0)
         else:
             print(f"  {ERR_COLOR}▪ session.json token failed: {info}{ANSI_RESET}")
+            if not info.startswith(("401", "403")):
+                raise SystemExit(1)
             print(f"  {MUTED}Falling back to manual entry.{ANSI_RESET}")
             print()
 

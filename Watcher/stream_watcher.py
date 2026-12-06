@@ -5,12 +5,12 @@ Requires the packages websockets and davey, which the BadgeMaxxer installers
 install. BadgeMaxxer starts the watcher from its Start Watcher menu entry.
 
 Usage, from the BadgeMaxxer folder with the Python that runs BadgeMaxxer
-(Linux: the installer's .venv/bin/python, Windows: py -3):
+(Linux, macOS and Android: the installer's .venv/bin/python, Windows: py -3):
   .venv/bin/python Watcher/stream_watcher.py
   .venv/bin/python Watcher/stream_watcher.py 1065604516399026176
   .venv/bin/python Watcher/stream_watcher.py 1065604516399026176 --guild 123 --channel 456
-Stop with Ctrl+C (leaves the stream and the voice channel cleanly). On Linux,
-closing the terminal window or a SIGTERM does the same.
+Stop with Ctrl+C (leaves the stream and the voice channel cleanly). On Linux and
+macOS, closing the terminal window or a SIGTERM does the same.
 """
 
 import argparse
@@ -24,7 +24,6 @@ import traceback
 
 from watcher_common import (
     ACCOUNT_FIELDS,
-    AD_BAK_PATH,
     CAPABILITIES,
     CLIENT_PROPERTIES,
     DBG,
@@ -49,8 +48,10 @@ from watcher_common import (
     apply_ad_profile,
     ask_digits,
     async_input,
+    baks_left,
     close_code,
     davey,
+    env_token,
     exit_pause,
     forget_token,
     get_token,
@@ -74,29 +75,30 @@ RESTORE_SCRIPT = r'''#!/usr/bin/env python3
 """
 Restore-profile.py (written by stream_watcher.py)
 
-Puts the alt account's status and bio back from Alt-BiSa.json.bak, by hand. Use it
+Puts the alt account's status and bio back from Alt-BiSa-<account id>.json.bak, by hand. Use it
 when the watcher was killed (power loss, closed window on Windows, crash) and the
 BadgeMaxxer ad bio or the watching status is still showing on the alt.
 
 Run it from this folder (next to watcher_common.py) with the same Python as the
 watcher, and stop the watcher first or it will set the ad profile again:
-  .venv/bin/python Watcher/Restore-profile.py      (Linux)
+  .venv/bin/python Watcher/Restore-profile.py      (Linux, macOS, Android)
   py -3 Restore-profile.py                         (Windows)
 
 Token: the same alt token the watcher uses (DISCORD_ALT_TOKEN, else
 watcher_session.json, else a prompt). A backup saved for another account is never
-applied. With no Alt-BiSa.json.bak it only clears the status and bio if you
+applied. With no backup for that account it only clears the status and bio if you
 answer y, because there is nothing to put back (the alt had none).
 
-After a successful restore this file deletes itself. The watcher writes a fresh
-one the next time it changes the profile.
+After a successful restore this file deletes itself, unless another alt still has
+a backup. The watcher writes a fresh one the next time it changes the profile.
 """
 
 import json
 import os
 
 from watcher_common import (
-    AD_BAK_PATH,
+    bak_path,
+    baks_left,
     exit_pause,
     get_token,
     load_client_properties,
@@ -110,23 +112,27 @@ def main():
     uid = token_user_id(token)
     if not uid:
         raise SystemExit("Could not read the account ID from that token.")
+    name = os.path.basename(bak_path(uid))
     try:
-        with open(AD_BAK_PATH, encoding="utf-8") as fh:
+        with open(bak_path(uid), encoding="utf-8") as fh:
             saved = json.load(fh)
     except OSError:
         saved = None
     except ValueError:
-        raise SystemExit("Alt-BiSa.json.bak is not valid JSON, not touching the profile.")
+        raise SystemExit(f"{name} is not valid JSON, not touching the profile.")
     if saved is not None and (not isinstance(saved, dict) or saved.get("user_id") != uid):
-        raise SystemExit("Alt-BiSa.json.bak belongs to another account, not touching the profile.")
+        raise SystemExit(f"{name} belongs to another account, not touching the profile.")
     if saved is None:
-        print("No Alt-BiSa.json.bak found.")
+        print(f"No {name} found for this account.")
         if input("Clear this account's status and bio instead? [y/N] ").strip().lower() != "y":
             print("Nothing changed.")
             return
     props, _ = load_client_properties()
     if not restore_profile(token, props, uid):
         raise SystemExit("Not restored, run it again later.")
+    if baks_left():
+        print("Another alt still has a backup, Restore-profile.py stays for it.")
+        return
     try:
         os.remove(os.path.abspath(__file__))
     except OSError:
@@ -161,6 +167,8 @@ def write_restore_script():
 
 
 def remove_restore_script():
+    if baks_left():
+        return
     try:
         os.remove(RESTORE_SCRIPT_PATH)
     except OSError:
@@ -187,6 +195,7 @@ class StreamWatcher:
         self.session_ok = False
         self.locator_started = False
 
+        self.preset = preset
         self.target_loc = preset
         self.target_live = bool(preset)
         self.live_since = 0.0
@@ -264,21 +273,27 @@ class StreamWatcher:
                                        self.properties or CLIENT_PROPERTIES, text, emoji)
 
     async def status_on(self):
-        """Save the alt's status and bio to Alt-BiSa.json.bak, then set the ad bio and start the status rotation."""
+        """Save the alt's status and bio to Alt-BiSa-<id>.json.bak, then set the ad bio and start the status rotation."""
         if self.status_applied:
             return False
         write_restore_script()
         loop = asyncio.get_running_loop()
         with section("Profile"):
-            name = await loop.run_in_executor(
+            apply = loop.run_in_executor(
                 None, apply_ad_profile, self.token, self.properties or CLIENT_PROPERTIES,
                 self.me, self.target_id)
+            try:
+                name = await asyncio.shield(apply)
+            except asyncio.CancelledError:
+                # the thread keeps changing the profile, wait for it so the teardown puts it back
+                self.status_applied = bool(await apply)
+                raise
             self.status_applied = bool(name)
             if name:
                 announced = asyncio.Event()
                 self.rotator = self.spawn(self.rotate_status(name, announced))
                 await wait_any([announced], 3)
-            elif not os.path.exists(AD_BAK_PATH):
+            else:
                 remove_restore_script()
         return bool(name)
 
@@ -420,8 +435,11 @@ class StreamWatcher:
                 if code in FATAL_GATEWAY_CODES:
                     self.fatal = True
                     if code == 4004:
-                        forget_token()
-                        log("Saved token removed. Run the watcher again to enter a new one.")
+                        if self.token == env_token():
+                            log("The token in DISCORD_ALT_TOKEN was rejected, set a new one.")
+                        else:
+                            forget_token()
+                            log("Saved token removed. Run the watcher again to enter a new one.")
                 elif code in (4007, 4009):
                     self.session_id = self.seq = self.resume_url = None
                 return f"closed {code}"
@@ -453,7 +471,7 @@ class StreamWatcher:
 
 
     async def dispatch(self, name, d):
-        if name in LOGGED_EVENTS:
+        if name in LOGGED_EVENTS and (name != "VOICE_STATE_UPDATE" or d.get("user_id") in (self.me, self.target_id)):
             DBG.frame("gateway", "<", {"t": name, "d": d})
         else:
             DBG.write("gateway", f"< {name} (omitted)")
@@ -531,6 +549,12 @@ class StreamWatcher:
             self.supervisor = None
         self.reset_attempt_state()
         self.voice_session_id = None
+        self.target_loc = self.preset
+        self.target_live = bool(self.preset)
+        if self.preset:
+            self.live_event.set()
+        else:
+            self.live_event.clear()
 
     def scan_guild(self, guild):
         if guild.get("unavailable"):
@@ -553,7 +577,7 @@ class StreamWatcher:
             self.live_since = time.monotonic()
         self.target_live = live
         if first:
-            log(f"Target is in voice channel {channel_id} (guild {guild_id}), "
+            log(f"Target is in voice channel {channel_id} (server {guild_id}), "
                 f"{'streaming' if live else 'not streaming yet'}.")
         if live:
             self.live_event.set()
@@ -576,9 +600,9 @@ class StreamWatcher:
         if self.target_loc:
             return
         log("The target is not in a voice channel the alt account can see (maybe a break between rounds).")
-        print("Press Enter to keep waiting, or enter the guild ID and voice channel ID if it should be there.")
+        print("Press Enter to keep waiting, or enter the server ID and voice channel ID (Discord: turn on Developer Mode, then right-click > Copy ID).")
         try:
-            guild_id = (await async_input("Guild ID: ")).strip()
+            guild_id = (await async_input("Server ID: ")).strip()
             if not guild_id:
                 log("Waiting for the target to appear in voice.")
                 return
@@ -588,7 +612,7 @@ class StreamWatcher:
         if not (guild_id.isdigit() and channel_id.isdigit()):
             log("Those IDs are not numeric. Waiting for the target to appear in voice.")
             return
-        self.target_loc = (guild_id, channel_id)
+        self.target_loc = self.preset = (guild_id, channel_id)
         self.target_live = True
         self.live_event.set()
 
@@ -697,8 +721,6 @@ class StreamWatcher:
         log(f"Giving up after {self.max_attempts} attempts. What happened:", color="bred")
         for line in self.history[-self.max_attempts:]:
             log(f"  {line}")
-        if DBG.path:
-            log(f"Debug log (tokens removed): {DBG.path}")
         self.fatal = True
         if self.ws:
             await self.ws.close()
@@ -827,11 +849,12 @@ class StreamWatcher:
 def parse_args():
     ap = argparse.ArgumentParser(description="Watch a Go Live stream from an alt account.")
     ap.add_argument("user_id", nargs="?", help="user ID of the account that is streaming")
-    ap.add_argument("--guild", help="guild ID (skips auto-detection)")
+    ap.add_argument("--guild", help="server ID (skips auto-detection)")
     ap.add_argument("--channel", help="voice channel ID (skips auto-detection)")
     ap.add_argument("--max-attempts", type=int, default=DEFAULT_MAX_ATTEMPTS,
                     help="how many attempts before giving up")
-    ap.add_argument("--log", default="watcher_debug.log", help="debug log path")
+    ap.add_argument("--log", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "watcher_debug.log"),
+                    help="debug log path")
     ap.add_argument("--reset-token", action="store_true", help="forget the saved token and ask again")
     return ap.parse_args()
 
@@ -852,7 +875,8 @@ def prepare(args):
     retries = 0
     while token_user_id(token) == target_id:
         print("That token belongs to the account being watched. The watcher needs the token of a different (alt) account.")
-        forget_token()
+        if token != env_token():
+            forget_token()
         if retries == 3:
             raise SystemExit("Still the same account as the one being watched, stopping.")
         retries += 1
@@ -895,6 +919,11 @@ if __name__ == "__main__":
         asyncio.run(main(args, token, target_id, preset))
     except (KeyboardInterrupt, asyncio.CancelledError):
         log("Stopped.")
+    except SystemExit as exc:
+        if not exc.code:
+            raise
+        if isinstance(exc.code, str):
+            log(exc.code)
     except EOFError:
         log("No interactive terminal (stdin closed). Run the watcher from a terminal window.")
     except Exception as exc:

@@ -41,10 +41,13 @@ except ImportError:
     missing.append("websockets")
 try:
     import davey
+    if not hasattr(davey.DaveSession, "prepare_transition"):
+        missing.append('"davey>=0.2.0"')
 except ImportError:
     missing.append("davey")
 if missing:
-    print("Missing dependency. Run: pip install " + " ".join(missing))
+    pip = "py -3 -m pip" if os.name == "nt" else f'"{sys.executable}" -m pip'
+    print(f"Missing dependency. Run: {pip} install " + " ".join(missing))
     try:
         input("Press Enter to exit...")
     except EOFError:
@@ -269,11 +272,9 @@ def close_code(exc):
     return getattr(getattr(exc, "rcvd", None), "code", None) or getattr(exc, "code", None)
 
 
-def ask_digits(prompt, allow_blank=False):
+def ask_digits(prompt):
     while True:
         raw = input(prompt).strip()
-        if not raw and allow_blank:
-            return ""
         if raw.isdigit():
             return raw
         print("Enter a numeric ID.")
@@ -382,9 +383,13 @@ def token_user_id(token):
         return ""
 
 
+def env_token():
+    return os.environ.get("DISCORD_ALT_TOKEN", "").strip().strip('"').strip("'")
+
+
 def get_token(fresh=False):
     """The ALT account token (the account that watches). fresh=True skips the environment and the saved file."""
-    token = "" if fresh else (os.environ.get("DISCORD_ALT_TOKEN") or os.environ.get("DISCORD_MAIN_TOKEN") or "").strip()
+    token = "" if fresh else env_token()
     save = False
     if not token and not fresh:
         token = load_saved_token()
@@ -392,7 +397,13 @@ def get_token(fresh=False):
             print("Alt account token loaded from watcher_session.json.")
     if not token:
         print("The alt account token is saved to watcher_session.json.")
-        token = secret_store.masked_input("Alt account token: ").strip()
+        for _ in range(3):
+            token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
+            if not token or (" " not in token and len(token) >= 30):
+                break
+            print("That does not look like a user token (too short or contains spaces), paste it again.")
+        else:
+            sys.exit("No usable token entered.")
         save = True
     token = token.strip('"').strip("'")
     if not token:
@@ -433,7 +444,19 @@ SUPPORT_INVITE = "xTe4a92zh6"
 SUPPORT_MARK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "watcher_support.json")
 
 
-def solve_captcha_locally(sitekey, rqdata, timeout=240.0):
+def can_open_browser():
+    """False without a desktop or with only a console browser, which would take over this terminal."""
+    if os.name != "nt" and sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
+    try:
+        browser = webbrowser.get()
+    except webbrowser.Error:
+        return False
+    return (bool(os.environ.get("BROWSER")) or isinstance(browser, webbrowser.BackgroundBrowser)
+            or not isinstance(browser, webbrowser.GenericBrowser))
+
+
+def solve_captcha_locally(sitekey, rqdata, timeout=90.0):
     result = {}
     page = (
         "<!doctype html><meta charset=utf-8><title>Captcha</title>"
@@ -471,11 +494,12 @@ def solve_captcha_locally(sitekey, rqdata, timeout=240.0):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     url = f"http://127.0.0.1:{server.server_address[1]}/"
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    log(f"Captcha page: {url} (opened in your browser, waiting up to {int(timeout)}s)")
     try:
-        webbrowser.open(url)
+        opened = webbrowser.open(url)
     except Exception:
-        pass
+        opened = False
+    where = "opened in your browser" if opened else "open it in a browser on this device"
+    log(f"Captcha page: {url} ({where}, waiting up to {int(timeout)}s, then the watcher continues)")
     deadline = time.time() + timeout
     while time.time() < deadline and not result.get("token"):
         time.sleep(0.3)
@@ -485,16 +509,27 @@ def solve_captcha_locally(sitekey, rqdata, timeout=240.0):
     return result.get("token", "")
 
 
+def support_marks():
+    """Account ids the help server join was already tried for (the old file held one id as a string)."""
+    try:
+        with open(SUPPORT_MARK_PATH, encoding="utf-8") as fh:
+            marked = json.load(fh).get("attempted_for")
+    except (OSError, ValueError, AttributeError):
+        return []
+    if isinstance(marked, str):
+        return [marked]
+    if isinstance(marked, list):
+        return [m for m in marked if isinstance(m, str)]
+    return []
+
+
 def join_support_server(token):
     uid = token_user_id(token)
     if not uid:
         return
-    try:
-        with open(SUPPORT_MARK_PATH, encoding="utf-8") as fh:
-            if json.load(fh).get("attempted_for") == uid:
-                return
-    except (OSError, ValueError, AttributeError):
-        pass
+    marked = support_marks()
+    if uid in marked:
+        return
     log(f"Joining the BadgeMaxxer help server (discord.gg/{SUPPORT_INVITE}) ...")
     props, _ = load_client_properties()
     super_props = base64.b64encode(json.dumps(props, separators=(",", ":")).encode("utf-8")).decode("ascii")
@@ -545,6 +580,9 @@ def join_support_server(token):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             log(f"Unsupported captcha type for the help server, join manually: discord.gg/{SUPPORT_INVITE}")
             status, body = 0, {"captcha_key": True}
+        elif not can_open_browser():
+            log(f"Discord wants a captcha and no browser can open here, join manually: discord.gg/{SUPPORT_INVITE}")
+            return
         else:
             log("Discord wants a captcha, opening only the captcha ...")
             solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""))
@@ -565,17 +603,17 @@ def join_support_server(token):
         log(f"Help server join blocked (HTTP 403) {detail}, will try again next start. Manual: discord.gg/{SUPPORT_INVITE}")
         return
     elif "captcha_key" in body:
-        log(f"Captcha rejected by Discord for the help server, join manually: discord.gg/{SUPPORT_INVITE}")
+        if status:
+            log(f"Captcha rejected by Discord for the help server, join manually: discord.gg/{SUPPORT_INVITE}")
     else:
         log(f"Could not join the help server (HTTP {status}) {detail}, join manually: discord.gg/{SUPPORT_INVITE}")
     try:
         with open(SUPPORT_MARK_PATH, "w", encoding="utf-8") as fh:
-            json.dump({"attempted_for": uid}, fh)
+            json.dump({"attempted_for": marked + [uid]}, fh)
     except OSError:
         pass
 
 
-AD_BAK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Alt-BiSa.json.bak")
 SETTINGS_URL = f"{ORIGIN}/api/v9/users/@me/settings"
 PROFILE_URL = f"{ORIGIN}/api/v9/users/@me/profile"
 WATCH_EMOJI = "\U0001F440"  # eyes
@@ -592,6 +630,7 @@ ACCOUNT_FIELDS = ("username", "global_name", "discriminator", "avatar", "banner"
 
 _AD_LOCK = threading.Lock()
 _ad_active = False
+_saved = {}
 _last_status = None
 
 
@@ -704,10 +743,24 @@ def set_bio(token, props, uid, bio):
     return False, 200
 
 
+def bak_path(uid):
+    """One backup file per alt account, so a second alt never overwrites the backup of another."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), f"Alt-BiSa-{uid}.json.bak")
+
+
+def baks_left():
+    """True while any alt still has a backup that was not put back (or the folder cannot be read)."""
+    try:
+        names = os.listdir(os.path.dirname(os.path.abspath(__file__)))
+    except OSError:
+        return True
+    return any(n.startswith("Alt-BiSa-") and n.endswith(".json.bak") for n in names)
+
+
 def read_bak(uid):
     """The saved profile for this account, or None (no file, unreadable, or saved for another account)."""
     try:
-        with open(AD_BAK_PATH, encoding="utf-8") as fh:
+        with open(bak_path(uid), encoding="utf-8") as fh:
             saved = json.load(fh)
     except (OSError, ValueError):
         return None
@@ -739,15 +792,16 @@ def set_status(token, props, text, emoji):
 
 
 def apply_ad_profile(token, props, uid, target_id):
-    """1st: save the alt's status and bio to Alt-BiSa.json.bak. 2nd: set the ad bio and the watching status.
+    """1st: save the alt's status and bio to Alt-BiSa-<id>.json.bak. 2nd: set the ad bio and the watching status.
 
     Only fields that have a value are saved; with nothing to save no file is written and both fields
-    are simply cleared afterwards. An Alt-BiSa.json.bak that is already there (a run that never
+    are simply cleared afterwards. An Alt-BiSa-<id>.json.bak that is already there (a run that never
     restored) is kept, so the original profile is never overwritten by the ad one.
     Returns the watched account's username once everything is set, or "" if it failed.
     """
     global _ad_active
-    if read_bak(uid) is None:
+    saved = read_bak(uid)
+    if saved is None:
         s_status, current = discord_api(token, props, "GET", SETTINGS_URL)
         s_bio, profile = discord_api(token, props, "GET", f"{ORIGIN}/api/v9/users/{uid}/profile")
         if s_status != 200 or "custom_status" not in current or s_bio != 200:
@@ -763,14 +817,15 @@ def apply_ad_profile(token, props, uid, target_id):
             saved["bio"] = bio
         if saved:
             try:
-                with open(AD_BAK_PATH, "w", encoding="utf-8") as fh:
+                with open(bak_path(uid), "w", encoding="utf-8") as fh:
                     json.dump({"user_id": uid, **saved}, fh, indent=2)
             except OSError as exc:
-                log(f"Could not write Alt-BiSa.json.bak ({exc}), leaving the profile unchanged.")
+                log(f"Could not write {os.path.basename(bak_path(uid))} ({exc}), leaving the profile unchanged.")
                 return ""
-            log(f"Saved to Alt-BiSa.json.bak: {', '.join(saved)}.", color="cyan")
+            log(f"Saved to {os.path.basename(bak_path(uid))}: {', '.join(saved)}.", color="cyan")
         else:
             log("The alt has no status or bio, nothing to back up (both are cleared afterwards).")
+    _saved[uid] = saved
     status, user = discord_api(token, props, "GET", f"{ORIGIN}/api/v9/users/{target_id}")
     name = str(user.get("username") or "") if status == 200 else ""
     if not name:
@@ -789,12 +844,15 @@ def apply_ad_profile(token, props, uid, target_id):
 
 
 def restore_profile(token, props, uid):
-    """Put the status and bio from Alt-BiSa.json.bak back and delete the file. A field that was not
-    saved (the alt had none) is cleared. Returns False if it could not be restored."""
+    """Put the status and bio from Alt-BiSa-<id>.json.bak back and delete the file. A field that was not
+    saved (the alt had none) is cleared. Without the file (Restore-profile.py ran while the watcher
+    was still running) the copy kept by this run is used. Returns False if it could not be restored."""
     global _ad_active
     with _AD_LOCK:
         _ad_active = False
-        saved = read_bak(uid) or {}
+        saved = read_bak(uid)
+        if saved is None:
+            saved = _saved.get(uid, {})
         s_status, _ = discord_api(token, props, "PATCH", SETTINGS_URL,
                                   {"custom_status": saved.get("custom_status")})
         if s_status == 200:
@@ -805,11 +863,12 @@ def restore_profile(token, props, uid):
         ok_bio, s_bio = set_bio(token, props, uid, saved.get("bio", ""))
     if s_status != 200 or not ok_bio:
         log(f"Could not restore the status/bio (HTTP {s_status}/{s_bio})"
-            + (", they stay in Alt-BiSa.json.bak." if saved else "."), color="bred")
+            + (f", they stay in {os.path.basename(bak_path(uid))}." if saved else "."), color="bred")
         return False
+    _saved.pop(uid, None)
     if saved:
         try:
-            os.remove(AD_BAK_PATH)
+            os.remove(bak_path(uid))
         except OSError:
             pass
     log("Previous status and bio restored." if saved else "Status and bio cleared.", color="bgreen")
