@@ -189,12 +189,80 @@ class DebugLog:
 DBG = DebugLog()
 
 
-def log(msg):
+def _colors_on():
+    if os.environ.get("NO_COLOR") or not getattr(sys.stdout, "isatty", lambda: False)():
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            kernel = ctypes.windll.kernel32
+            handle = kernel.GetStdHandle(-11)
+            mode = ctypes.c_ulong()
+            if not kernel.GetConsoleMode(handle, ctypes.byref(mode)):
+                return False
+            if not kernel.SetConsoleMode(handle, mode.value | 0x0004):
+                return False
+        except Exception:
+            return False
+    return True
+
+
+COLOR = _colors_on()
+_CODES = {"red": "31", "green": "32", "yellow": "33", "blue": "34", "magenta": "35", "cyan": "36",
+          "gray": "90", "bold": "1", "bgreen": "1;32", "byellow": "1;33", "bred": "1;31"}
+
+
+def paint(text, color):
+    if not COLOR or not color:
+        return str(text)
+    return f"\033[{_CODES[color]}m{text}\033[0m"
+
+
+LOG_INDENT = 0
+
+
+def log(msg, color=None, shown=None):
+    text = shown if shown is not None else paint(msg, color)
     try:
-        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+        print(f"{paint('[' + time.strftime('%H:%M:%S') + ']', 'gray')} {' ' * LOG_INDENT}{text}", flush=True)
     except OSError:
         pass
     DBG.write("log", msg)
+
+
+def rule(title="", width=56):
+    line = (f"-- {title} " if title else "")
+    line = (line + "-" * width)[:width]
+    try:
+        print(paint("  " + line, "gray"), flush=True)
+    except OSError:
+        pass
+
+
+def header(title, subtitle=""):
+    try:
+        print()
+        print("  " + paint(title, "bold") + (paint("  " + subtitle, "gray") if subtitle else ""), flush=True)
+    except OSError:
+        pass
+    rule()
+
+
+class section:
+    def __init__(self, title):
+        self.title = title
+
+    def __enter__(self):
+        global LOG_INDENT
+        rule(self.title)
+        LOG_INDENT += 2
+        return self
+
+    def __exit__(self, *exc):
+        global LOG_INDENT
+        LOG_INDENT = max(0, LOG_INDENT - 2)
+        rule()
+        return False
 
 
 def close_code(exc):
@@ -505,6 +573,247 @@ def join_support_server(token):
             json.dump({"attempted_for": uid}, fh)
     except OSError:
         pass
+
+
+AD_BAK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Alt-BiSa.json.bak")
+SETTINGS_URL = f"{ORIGIN}/api/v9/users/@me/settings"
+PROFILE_URL = f"{ORIGIN}/api/v9/users/@me/profile"
+WATCH_EMOJI = "\U0001F440"  # eyes
+PROMO_EMOJI = "\u2B50"  # star
+PROMO_STATUS = "Use BadgeMaxxer for Streaming / Game time badge"
+AD_BIO = (
+    "BadgeMaxxer: https://github.com/ItzMeShadow999/badgemaxxer\n"
+    "Join Server: https://discord.gg/VJfhzCm5dG\n"
+    "BadgeMaxxer can get you Streaming, Game Time and Variety Maxed badges!"
+)
+ROTATE_MINUTES = (30, 50, 60)  # the status switches after one of these, picked at random each time
+ACCOUNT_FIELDS = ("username", "global_name", "discriminator", "avatar", "banner", "bio",
+                  "pronouns", "accent_color", "avatar_decoration_data")
+
+_AD_LOCK = threading.Lock()
+_ad_active = False
+_last_status = None
+
+
+def discord_api(token, props, method, url, body=None, timeout=10):
+    """One REST call as the alt account, as (http status, json dict). Blocking, run it in an executor.
+
+    Status is -1 when Discord could not be reached.
+    """
+    super_props = base64.b64encode(json.dumps(props, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    headers = {
+        "authorization": token,
+        "content-type": "application/json",
+        "origin": ORIGIN,
+        "referer": f"{ORIGIN}/channels/@me",
+        "user-agent": props.get("browser_user_agent") or CLIENT_PROPERTIES["browser_user_agent"],
+        "x-super-properties": super_props,
+        "x-discord-locale": "en-US",
+        "x-discord-timezone": "UTC",
+        "accept-language": "en-US,en;q=0.9",
+    }
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        try:
+            err = json.loads(exc.read().decode("utf-8"))
+        except Exception:
+            err = {}
+        return exc.code, err if isinstance(err, dict) else {}
+    except Exception:
+        return -1, {}
+    try:
+        out = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        out = {}
+    return status, out if isinstance(out, dict) else {}
+
+
+def _short(text, limit=120):
+    text = str(text if text is not None else "").replace("\r", "").replace("\n", " / ")
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def log_change(what, old, new):
+    o, n = _short(old) or "empty", _short(new) or "empty"
+    log(f"Changed {what}: [{o}] -> [{n}]",
+        shown=f"{paint('Changed ' + what + ':', 'byellow')} [{paint(o, 'red')}] -> [{paint(n, 'green')}]")
+
+
+def fmt_status(cs):
+    if not cs:
+        return ""
+    return f"{cs.get('emoji_name') or ''} {cs.get('text') or ''}".strip()
+
+
+def api_error(body):
+    if not body:
+        return ""
+    return _short(json.dumps(body, ensure_ascii=False), 200)
+
+
+def _norm_bio(text):
+    return str(text or "").replace("\r\n", "\n").strip()
+
+
+def get_bio(token, props, uid):
+    status, profile = discord_api(token, props, "GET", f"{ORIGIN}/api/v9/users/{uid}/profile")
+    if status != 200:
+        return status, None
+    return status, str((profile.get("user_profile") or {}).get("bio") or "")
+
+
+def set_bio(token, props, uid, bio):
+    _, old = get_bio(token, props, uid)
+    if old is not None and _norm_bio(old) == _norm_bio(bio):
+        log("Bio already as wanted, nothing to change.", color="gray")
+        return True, 200
+    status, body = 0, {}
+    for _ in range(3):
+        status, body = discord_api(token, props, "PATCH", PROFILE_URL, {"bio": bio})
+        if status != 429:
+            break
+        try:
+            wait = min(float(body.get("retry_after") or 2), 10.0)
+        except (TypeError, ValueError):
+            wait = 2.0
+        log(f"Bio change rate limited, retrying in {wait:.0f}s.", color="yellow")
+        time.sleep(wait + 0.5)
+    if status != 200:
+        log(f"Bio change rejected (HTTP {status}) {api_error(body)}", color="red")
+        status2, body2 = discord_api(token, props, "PATCH", f"{ORIGIN}/api/v9/users/@me", {"bio": bio})
+        if status2 != 200:
+            log(f"Fallback bio change rejected too (HTTP {status2}) {api_error(body2)}", color="red")
+            return False, status
+        log("The fallback endpoint /users/@me accepted the bio.", color="yellow")
+    for check in range(2):
+        _, now = get_bio(token, props, uid)
+        if now is None:
+            log("Bio change accepted, but it could not be read back to check it.", color="yellow")
+            log_change("bio", old, bio)
+            return True, 200
+        if _norm_bio(now) == _norm_bio(bio):
+            log_change("bio", old, bio)
+            return True, 200
+        if check == 0:
+            time.sleep(2)
+    log(f"Discord answered OK but the bio did not change, it still shows [{_short(now)}].", color="red")
+    return False, 200
+
+
+def read_bak(uid):
+    """The saved profile for this account, or None (no file, unreadable, or saved for another account)."""
+    try:
+        with open(AD_BAK_PATH, encoding="utf-8") as fh:
+            saved = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if isinstance(saved, dict) and saved.get("user_id") == uid:
+        return saved
+    return None
+
+
+def is_our_status(cs):
+    """True for a custom status this watcher set (a leftover from a run that never restored)."""
+    text = str((cs or {}).get("text") or "")
+    return text == PROMO_STATUS or (text.startswith("Watching ") and text.endswith("'s Stream"))
+
+
+def set_status(token, props, text, emoji):
+    """Show one status line. Does nothing once restore_profile ran, so a late rotation cannot undo it."""
+    with _AD_LOCK:
+        if not _ad_active:
+            return False
+        status, _ = discord_api(token, props, "PATCH", SETTINGS_URL,
+                                {"custom_status": {"text": text, "emoji_name": emoji}})
+    if status != 200:
+        log(f"Could not set the status (HTTP {status}).")
+        return False
+    global _last_status
+    log_change("status", _last_status if _last_status is not None else "unknown", f"{emoji} {text}")
+    _last_status = f"{emoji} {text}"
+    return True
+
+
+def apply_ad_profile(token, props, uid, target_id):
+    """1st: save the alt's status and bio to Alt-BiSa.json.bak. 2nd: set the ad bio and the watching status.
+
+    Only fields that have a value are saved; with nothing to save no file is written and both fields
+    are simply cleared afterwards. An Alt-BiSa.json.bak that is already there (a run that never
+    restored) is kept, so the original profile is never overwritten by the ad one.
+    Returns the watched account's username once everything is set, or "" if it failed.
+    """
+    global _ad_active
+    if read_bak(uid) is None:
+        s_status, current = discord_api(token, props, "GET", SETTINGS_URL)
+        s_bio, profile = discord_api(token, props, "GET", f"{ORIGIN}/api/v9/users/{uid}/profile")
+        if s_status != 200 or "custom_status" not in current or s_bio != 200:
+            log(f"Could not read the current status/bio (HTTP {s_status}/{s_bio}), leaving them unchanged.", color="red")
+            return ""
+        global _last_status
+        _last_status = fmt_status(current["custom_status"])
+        saved = {}
+        if current["custom_status"] and not is_our_status(current["custom_status"]):
+            saved["custom_status"] = current["custom_status"]
+        bio = str((profile.get("user_profile") or {}).get("bio") or "")
+        if bio and bio != AD_BIO:
+            saved["bio"] = bio
+        if saved:
+            try:
+                with open(AD_BAK_PATH, "w", encoding="utf-8") as fh:
+                    json.dump({"user_id": uid, **saved}, fh, indent=2)
+            except OSError as exc:
+                log(f"Could not write Alt-BiSa.json.bak ({exc}), leaving the profile unchanged.")
+                return ""
+            log(f"Saved to Alt-BiSa.json.bak: {', '.join(saved)}.", color="cyan")
+        else:
+            log("The alt has no status or bio, nothing to back up (both are cleared afterwards).")
+    status, user = discord_api(token, props, "GET", f"{ORIGIN}/api/v9/users/{target_id}")
+    name = str(user.get("username") or "") if status == 200 else ""
+    if not name:
+        log(f"Could not look up the watched account's username (HTTP {status}), profile unchanged.")
+        restore_profile(token, props, uid)
+        return ""
+    with _AD_LOCK:
+        _ad_active = True
+        ok, bio_status = set_bio(token, props, uid, AD_BIO)
+        if not ok:
+            log(f"Could not set the bio (HTTP {bio_status}), continuing with the status.", color="red")
+    if not set_status(token, props, f"Watching {name}'s Stream", WATCH_EMOJI):
+        restore_profile(token, props, uid)
+        return ""
+    return name
+
+
+def restore_profile(token, props, uid):
+    """Put the status and bio from Alt-BiSa.json.bak back and delete the file. A field that was not
+    saved (the alt had none) is cleared. Returns False if it could not be restored."""
+    global _ad_active
+    with _AD_LOCK:
+        _ad_active = False
+        saved = read_bak(uid) or {}
+        s_status, _ = discord_api(token, props, "PATCH", SETTINGS_URL,
+                                  {"custom_status": saved.get("custom_status")})
+        if s_status == 200:
+            global _last_status
+            back = fmt_status(saved.get("custom_status"))
+            log_change("status", _last_status if _last_status is not None else "unknown", back or "cleared")
+            _last_status = back
+        ok_bio, s_bio = set_bio(token, props, uid, saved.get("bio", ""))
+    if s_status != 200 or not ok_bio:
+        log(f"Could not restore the status/bio (HTTP {s_status}/{s_bio})"
+            + (", they stay in Alt-BiSa.json.bak." if saved else "."), color="bred")
+        return False
+    if saved:
+        try:
+            os.remove(AD_BAK_PATH)
+        except OSError:
+            pass
+    log("Previous status and bio restored." if saved else "Status and bio cleared.", color="bgreen")
+    return True
 
 
 async def wait_any(events, timeout):
