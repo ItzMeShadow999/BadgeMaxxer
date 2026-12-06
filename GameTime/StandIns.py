@@ -58,7 +58,6 @@ GAME_TIME_LEVELS = (
     (2, "Regular", 3.0),
     (3, "Grinder", 10.0),
     (4, "No-Lifer", 24.0),
-    (5, "Legend", 50.0),
 )
 
 
@@ -188,6 +187,43 @@ def _stub_candidates(show_window: bool = True) -> list[tuple[str, list[str], boo
     return out
 
 
+STAND_IN_JOB: Any = None
+
+
+def _end_with_us(proc: subprocess.Popen) -> None:
+    global STAND_IN_JOB
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("user_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+                        ("min_ws", ctypes.c_size_t), ("max_ws", ctypes.c_size_t), ("procs", wintypes.DWORD),
+                        ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("proc_mem", ctypes.c_size_t),
+                        ("job_mem", ctypes.c_size_t), ("peak_proc_mem", ctypes.c_size_t), ("peak_job_mem", ctypes.c_size_t)]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        if STAND_IN_JOB is None:
+            info = Extended()
+            info.basic.flags = 0x2000
+            job = kernel.CreateJobObjectW(None, None)
+            if not job:
+                return
+            if not kernel.SetInformationJobObject(wintypes.HANDLE(job), 9, ctypes.byref(info), ctypes.sizeof(info)):
+                kernel.CloseHandle(wintypes.HANDLE(job))
+                return
+            STAND_IN_JOB = job
+        kernel.AssignProcessToJobObject(wintypes.HANDLE(STAND_IN_JOB), wintypes.HANDLE(int(proc._handle)))
+    except Exception:
+        pass
+
+
 class FakeGame:
 
     def __init__(self, name: str, exe: str, show_window: bool = True) -> None:
@@ -229,6 +265,7 @@ class FakeGame:
                     creationflags=flags,
                     startupinfo=si,
                 )
+                _end_with_us(self.proc)
                 time.sleep(1.0)
                 if self.proc.poll() is None:
                     self.path = str(target)
@@ -324,7 +361,7 @@ def is_android() -> bool:
     return is_native_termux() or os.path.isdir("/data/data/com.termux")
 
 
-ANDROID_NO_GAME_TIME = "Game Time needs the Discord desktop app on this device, the phone app cannot see these stand-in games"
+ANDROID_NO_GAME_TIME = "Stand-ins need the Discord desktop app on this device, on a phone use the Endpoint run"
 DISCORD_SETTLE_SECONDS = 8.0
 DISCORD_PROCESS_NAMES = ("discord.exe", "discordptb.exe", "discordcanary.exe", "discorddevelopment.exe")
 DISCORD_PGREP_PATTERN = "discord|discordptb|discordcanary|discord-ptb|discord-canary|discord ptb|discord canary"
@@ -619,7 +656,7 @@ class GameTime:
                 done_idx = len(options)
                 options.append(f"Done ({len(chosen)} selected)")
             back_idx = len(options)
-            options.append("Back to Main menu")
+            options.append("Back")
 
             heading = "Pick games for Game Time"
             if chosen:
@@ -640,7 +677,7 @@ class GameTime:
 
     def _pick_game_time_level(self, label: str = "What level?") -> float | None:
         T = self.terminal
-        presets = [hours for _, _, hours in GAME_TIME_LEVELS if hours <= MAX_GAME_HOURS]
+        presets = [hours for _, _, hours in GAME_TIME_LEVELS]
         names = {hours: name for _, name, hours in GAME_TIME_LEVELS}
         tiers = {hours: tier for tier, _, hours in GAME_TIME_LEVELS}
 
@@ -661,7 +698,7 @@ class GameTime:
         idx = arrow_menu("How much time per game?", [
             "Same time for every game",
             "Different time for each game",
-            "Back to Main menu",
+            "Back",
         ])
         if idx is None or idx == 2:
             return BACK_TO_MENU
@@ -865,27 +902,11 @@ class GameTime:
         self.state.persist()
 
     def game_time_menu(self) -> None:
-        T = self.terminal
-        while True:
-            T.display_header()
-            device = arrow_menu("What are you using Discord on?", [
-                "Desktop (real stand-in games)",
-                "Mobile",
-                "Back to Main menu",
-            ])
-            if device is None or device == 2:
-                return
-            if device == 1:
-                T.failure("game time", "Discord has patched the endpoint Game Time used on mobile, so it no longer counts.")
-                T.log("Use a desktop to level Game Time.")
-                self._pause("go back")
-                continue
-            if is_android():
-                T.failure("discord", f"{ANDROID_NO_GAME_TIME}. Choose Mobile instead.")
-                self._pause("go back")
-                continue
-            self._game_time_desktop_menu()
+        if is_android():
+            self.terminal.failure("discord", ANDROID_NO_GAME_TIME)
+            self._pause("go back")
             return
+        self._game_time_desktop_menu()
 
     def _game_time_desktop_menu(self) -> None:
         T = self.terminal
