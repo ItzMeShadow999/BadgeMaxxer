@@ -15,7 +15,7 @@ DPAPI_TAG = "dpapi1:"
 KEYRING_TAG = "keyring:"
 SERVICE = "badgemaxxer"
 
-_warned: set[str] = set()
+_warned: dict[str, str] = {}
 _restricted: set[str] = set()
 # Keyring items are per install folder, so two copies of BadgeMaxxer never share a token.
 _SCOPE = hashlib.sha256(str(Path(__file__).resolve().parent.parent).encode("utf-8")).hexdigest()[:12]
@@ -27,7 +27,7 @@ def _item(name: str) -> str:
 
 def _warn(key: str, message: str) -> None:
     if key not in _warned:
-        _warned.add(key)
+        _warned[key] = message
         print(f"  secret store: {message}", file=sys.stderr)
 
 
@@ -110,8 +110,11 @@ def protect(name: str, value: str) -> str:
         _warn("keyring", "could not reach the desktop keyring (locked or no session), "
                          "secrets are stored in plaintext with mode 0600.")
         return value
-    _warn("nostore", "install libsecret's secret-tool to keep secrets in the desktop keyring, "
-                     "until then they are stored in plaintext with mode 0600.")
+    if sys.platform in ("darwin", "android") or os.environ.get("ANDROID_ROOT") or os.environ.get("TERMUX_VERSION"):
+        _warn("nostore", "no keyring BadgeMaxxer can use on this system, secrets are stored in plaintext with mode 0600.")
+    else:
+        _warn("nostore", "install libsecret's secret-tool to keep secrets in the desktop keyring, "
+                         "until then they are stored in plaintext with mode 0600.")
     return value
 
 
@@ -278,4 +281,5 @@ if __name__ == "__main__":
     assert reveal("selftest", token) == "abc.123_secret", "round trip failed"
     assert reveal("selftest", "legacy-plain") == "legacy-plain", "legacy value must pass through"
     assert protect("selftest", "") == "" and reveal("selftest", "") == ""
+    discard("selftest")
     print("ok:", "protected" if is_protected(token) else "plaintext fallback (no store available)")

@@ -5,6 +5,8 @@ Watcher/watcher_session.json
 Watcher/watcher_debug.log
 watcher_session.json
 Watcher/watcher_support.json
+Watcher/Alt-BiSa-*.json.bak
+Watcher/Restore-profile.py
 watcher_debug.log
 data/
 bm_debug/
@@ -13,6 +15,11 @@ Streamer/streamer_stats.json*
 Streamer/streamer_debug.log*
 Streamer/node_modules/
 Streamer/package-lock.json
+Streamer/assets/
+GameTime/gametime_auto.json*
+GameTime/gametime_auto.lock
+lib/stubs/
+lib/badgemaxxer_stub*
 
 # python
 __pycache__/

@@ -7,6 +7,7 @@ afterwards so the streamer can be launched in the same run without restarting th
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ WIN_FFMPEG_ID = "Gyan.FFmpeg"
 MANUAL_HELP = {
     "node": "Node.js: https://nodejs.org (LTS)",
     "npm": "npm comes with Node.js: https://nodejs.org (LTS)",
-    "ffmpeg": "ffmpeg: https://ffmpeg.org/download.html",
+    "ffmpeg": "ffmpeg with libx264: https://ffmpeg.org/download.html (Fedora: ffmpeg from RPM Fusion instead of ffmpeg-free, openSUSE: ffmpeg from Packman)",
 }
 
 
@@ -59,7 +60,7 @@ def missing(node_min: tuple[int, int]) -> list[str]:
         need.append("node")
     elif not shutil.which("npm"):
         need.append("npm")
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
     if not ffmpeg or not _runs([ffmpeg, "-version"]):
         need.append("ffmpeg")
     return need
@@ -102,6 +103,12 @@ def _run(runner: Runner | None, label: str, cmd: list[str], **kwargs) -> subproc
     kwargs.pop("parser", None)
     kwargs.pop("watch_file", None)
     return subprocess.run(cmd, **kwargs)
+
+
+def _log_tail(log: Log, done: subprocess.CompletedProcess) -> None:
+    lines = [ln.strip() for ln in (done.stdout or "").splitlines() if ln.strip() and not ln.startswith(("dlstatus:", "pmstatus:"))]
+    for line in lines[-3:]:
+        log("info", line)
 
 
 def _set(loader, frac: float, sub: str = "") -> None:
@@ -280,11 +287,25 @@ def _install_windows(need: list[str], log: Log, runner: Runner | None = None) ->
                 pass
 
 
+def _apple_silicon() -> bool:
+    try:
+        arm64 = subprocess.run(["/usr/sbin/sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, timeout=15).stdout.strip()
+    except Exception:
+        arm64 = ""
+    return arm64 == "1" or platform.machine() == "arm64"
+
+
 def _install_macos(need: list[str], log: Log, runner: Runner | None = None) -> None:
     brew = shutil.which("brew") or next((p for p in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if os.path.isfile(p)), "")
+    if not brew and not _apple_silicon():
+        log("err", "Homebrew does not install on Intel Macs any more. Install Node.js 22.18 or newer from https://nodejs.org and a release "
+                   "build of ffmpeg with libx264 (https://ffmpeg.org/download.html), put ffmpeg on your PATH or set FFMPEG_PATH, then "
+                   "start Streaming again")
+        return
     if not brew:
-        log("err", 'Homebrew was not found. Install it from https://brew.sh (or run: /bin/bash -c "$(curl -fsSL '
-                   'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"), then run BadgeMaxxer again.')
+        log("err", 'Homebrew was not found, BadgeMaxxer uses it to install Node.js and ffmpeg on macOS. Install it from https://brew.sh '
+                   '(or run in Terminal: /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"), '
+                   'then start Streaming again.')
         return
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         log("err", "Homebrew refuses to run as root. Start BadgeMaxxer as your normal user.")
@@ -293,7 +314,13 @@ def _install_macos(need: list[str], log: Log, runner: Runner | None = None) -> N
     if runner is None:
         log("info", f"brew install {' '.join(pkgs)}")
     parser = brew_parser(_brew_total(brew, pkgs)) if runner is not None else None
-    _run(runner, ", ".join(pkgs), [brew, "install", *pkgs], parser=parser)
+    done = _run(runner, ", ".join(pkgs), [brew, "install", *pkgs], parser=parser)
+    if done.returncode != 0:
+        log("warn", f"brew install {' '.join(pkgs)} failed.")
+        _log_tail(log, done)
+    # an older node earlier on PATH (e.g. from nodejs.org) would hide the one brew installed
+    bindir = os.path.dirname(brew)
+    os.environ["PATH"] = os.pathsep.join([bindir] + [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and p != bindir])
 
 
 def _privilege_prefix() -> list[str] | None:
@@ -308,8 +335,8 @@ def _privilege_prefix() -> list[str] | None:
 def _linux_plan(need: list[str]) -> list[list[list[str]]]:
     want_node = "node" in need or "npm" in need
     want_ff = "ffmpeg" in need
-    nodesource_deb = ["sh", "-c", f"curl -fsSL https://deb.nodesource.com/setup_{NODESOURCE_MAJOR}.x | bash -"]
-    nodesource_rpm = ["sh", "-c", f"curl -fsSL https://rpm.nodesource.com/setup_{NODESOURCE_MAJOR}.x | bash -"]
+    nodesource_deb = ["bash", "-c", f"set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_{NODESOURCE_MAJOR}.x | bash -"]
+    nodesource_rpm = ["bash", "-c", f"set -o pipefail; curl -fsSL https://rpm.nodesource.com/setup_{NODESOURCE_MAJOR}.x | bash -"]
     steps: list[list[list[str]]] = []
     if shutil.which("apt-get"):
         env = ["env", "DEBIAN_FRONTEND=noninteractive"]
@@ -327,21 +354,22 @@ def _linux_plan(need: list[str]) -> list[list[list[str]]]:
             steps.append([nodesource_rpm])
             steps.append([[pm, "install", "-y", "nodejs"]])
         if want_ff:
-            steps.append([[pm, "install", "-y", "ffmpeg"], [pm, "install", "-y", "ffmpeg-free"]])
+            steps.append([[pm, "install", "-y", "ffmpeg"]])
     elif shutil.which("pacman"):
         pk = (["nodejs", "npm"] if want_node else []) + (["ffmpeg"] if want_ff else [])
         steps.append([["pacman", "-Syu", "--noconfirm", "--needed", *pk]])
     elif shutil.which("zypper"):
         pk = (["nodejs24", "npm24"] if want_node else []) + (["ffmpeg"] if want_ff else [])
-        steps.append([["zypper", "--non-interactive", "install", *pk],
-                      ["zypper", "--non-interactive", "install", *[p for p in pk if "node" not in p and "npm" not in p], "nodejs", "npm"]])
+        steps.append([["zypper", "--non-interactive", "install", *pk]])
+        if want_node:
+            steps[-1].append(["zypper", "--non-interactive", "install", *[p for p in pk if "node" not in p and "npm" not in p], "nodejs", "npm"])
     elif shutil.which("apk"):
         pk = (["nodejs", "npm"] if want_node else []) + (["ffmpeg"] if want_ff else [])
         steps.append([["apk", "add", *pk]])
     return steps
 
 
-_LINUX_PARSERS = {"apt-get": parse_apt, "pacman": parse_counter, "apk": parse_counter, "zypper": parse_counter,
+_LINUX_PARSERS = {"apt-get": parse_apt, "apk": parse_counter, "zypper": parse_counter,
                   "dnf": parse_dnf, "yum": parse_dnf}
 
 
@@ -363,10 +391,6 @@ def upgrade_note() -> str:
 
 
 def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> None:
-    if sys.platform == "android" or os.environ.get("TERMUX_VERSION") or "com.termux" in os.environ.get("PREFIX", ""):
-        pkgs = " ".join(dict.fromkeys({"node": "nodejs", "npm": "nodejs"}.get(n, n) for n in need))
-        log("err", f"Termux needs no root: run  pkg install {pkgs}")
-        return
     steps = _linux_plan(need)
     if not steps:
         log("err", "No supported package manager found (apt, dnf/yum, pacman, zypper, apk).")
@@ -376,22 +400,25 @@ def _install_linux(need: list[str], log: Log, runner: Runner | None = None) -> N
         log("err", "Root is needed but neither sudo, pkexec nor doas exists. Run BadgeMaxxer as root or install manually.")
         return
     if prefix:
-        log("info", f"Using {prefix[0]}, it may ask for your password in this terminal.")
+        times = " in this terminal." if prefix[0] == "sudo" else (f" once per step ({len(steps)} steps)." if len(steps) > 1 else ".")
+        log("info", f"Using {prefix[0]}, it may ask for your password{times}")
     if prefix == ["sudo"] and subprocess.run(["sudo", "-v"]).returncode != 0:
-        log("err", "sudo did not accept the password, nothing was installed.")
+        log("err", "sudo failed (wrong password or no sudo rights), nothing was installed.")
         return
     label = ", ".join(need)
     for n, alternatives in enumerate(steps, 1):
         ok = False
         for cmd in alternatives:
             if runner is None:
-                log("info", " ".join(cmd) if cmd[0] != "sh" else cmd[-1])
+                log("info", " ".join(cmd) if cmd[0] != "bash" else cmd[-1])
             run_cmd, parser = _with_progress(cmd) if runner is not None else (cmd, None)
-            if _run(runner, f"{label} ({n}/{len(steps)})", prefix + run_cmd, parser=parser).returncode == 0:
+            done = _run(runner, f"{label} ({n}/{len(steps)})", prefix + run_cmd, parser=parser)
+            if done.returncode == 0:
                 ok = True
                 break
         if not ok:
             log("warn", "A step failed, continuing to see whether the programs are available anyway.")
+            _log_tail(log, done)
 
 
 def install(need: list[str], log: Log, runner: Runner | None = None) -> None:

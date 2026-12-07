@@ -2,7 +2,6 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");                                const readline = require("readline");
 const { spawn, execFile, execFileSync } = require("child_process");
-const tcp = require("net");
 const { format } = require("util");
 
 const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
@@ -28,8 +27,10 @@ const CONFIG = {
   joinTries: 5,
   autoJoin: [
     { guild: "1419245943999692854", channel: "1532531180229103626" },
-    { guild: "1573044682051551262", channel: "1573245332492656702" },
+    { guild: "1573044682051551262", channel: "1573245332492656702", region: "rotterdam" },
+    { guild: "1573044682051551262", channel: "1579244407931019314", region: "us-central" },
   ],
+  autoJoinGap: 15,
   preFeedMs: 5000,
   endWaitMs: 12000,
   statusEverySec: 10,
@@ -90,6 +91,8 @@ const pretty = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const paint = (c, s) => (pretty && c ? `\x1b[${c}m${s}\x1b[0m` : s);
 // every line also goes to CONFIG.debugLog, debug lines reach the window only with --debug
 let logFd = null, logSize = 0;
+const hide = s => String(s).replace(/("token"\s*:\s*")[^"]*/gi, "$1…").replace(/(\btoken[:=]\s*)[^\s,"'}\x1b]+/gi, "$1…")
+  .replace(/[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}/g, "…");
 const toFile = text => {
   if (logFd === false) return;
   try {
@@ -100,14 +103,14 @@ const toFile = text => {
       logSize = 0;
     }
     const stamp = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().replace("T", " ").slice(0, 23);
-    text = String(text).replace(/\x1b\[[0-9;]*m/g, "").replace(/("token"\s*:\s*")[^"]*/gi, "$1…").replace(/(\btoken[:=]\s*)[^\s,"'}]+/gi, "$1…");
+    text = hide(String(text).replace(/\x1b\[[0-9;]*m/g, ""));
     logSize += fs.writeSync(logFd, `${stamp} ${text.trimStart()}\n`);
   } catch (e) {
     logFd = false;
     console.log(logLine("hint", `could not write ${path.basename(CONFIG.debugLog)} (${e.code || e.message}), going on without it`));
   }
 };
-const show = (line, plain, debug) => { toFile(plain); if (!debug || CONFIG.debug) console.log(line); };
+const show = (line, plain, debug) => { toFile(plain); if (!debug || CONFIG.debug) console.log(debug ? hide(line) : line); };
 const say = (c, ...a) => { const s = format(...a); show(paint(c, s), s); };
 const sayDebug = (...a) => { const s = format(...a); show(paint(90, s), s, true); };
 const TAG_COLOR = { stream: 80, feed: 80, preview: 80, ffmpeg: 80, science: 141, ledger: 43, stats: 43, badge: 43,
@@ -267,13 +270,28 @@ async function consentCheck(token, ident, grant) {
     const off = ["personalization", "usage_statistics"].filter(k => !(j[k] && j[k].consented));
     if (!off.length) { logDebug("consent", "personalization and usage_statistics are both on"); return; }
     log("consent", `OFF: ${off.join(", ")} (streaming badge progress will not count)`);
-    if (!grant) { log("consent", "turn on Data & Privacy > Use data to personalize my Discord experience, or set grantConsent: true"); return; }
+    const NAMES = { personalization: "Use data to personalize my Discord experience", usage_statistics: "Use data to improve Discord" };
+    if (!grant) { log("consent", `turn on User Settings > Data & Privacy > ${off.map(k => NAMES[k] || k).join(" and ")}, then start again`); return; }
     const p = await fetch(url, { method: "POST", headers, body: JSON.stringify({ grant: off, revoke: [] }), signal: AbortSignal.timeout(10000) });
     log("consent", `grant ${off.join(", ")} -> HTTP ${p.status}`);
   } catch (e) { log("consent", "check failed: " + causeOf(e)); }
 }
 
 const GUILD_TIER = { NONE: 0, TIER_1: 1, TIER_2: 2, TIER_3: 3 };
+
+const REGION_AT = {
+  rotterdam: [52, 4], frankfurt: [50, 9], london: [51, 0], paris: [49, 2], brussels: [51, 4], madrid: [40, -4],
+  marseille: [43, 5], milan: [45, 9], denmark: [56, 13], stockholm: [59, 18], finland: [60, 25], warsaw: [52, 21],
+  bucharest: [44, 26], russia: [56, 38], "tel-aviv": [32, 35], "saudi-arabia": [25, 47], dubai: [25, 55],
+  india: [19, 73], singapore: [1, 104], jakarta: [-6, 107], hongkong: [22, 114], "south-korea": [37, 127],
+  japan: [36, 140], sydney: [-34, 151], southafrica: [-26, 28], brazil: [-24, -47], "buenos-aires": [-35, -58],
+  santiago: [-33, -71], "us-east": [39, -77], atlanta: [34, -84], "us-central": [42, -88], "us-south": [33, -97],
+  "us-west": [34, -118],
+};
+const apart = ([a, b], [c, d]) => {
+  const r = Math.PI / 180;
+  return Math.acos(Math.min(1, Math.sin(a * r) * Math.sin(c * r) + Math.cos(a * r) * Math.cos(c * r) * Math.cos((b - d) * r)));
+};
 
 const connEvents = (c, o) => {
   const part = o.ctx === "stream" ? { participant_type: "streamer" } : {};
@@ -525,6 +543,11 @@ function checkFfmpeg() {
     CONFIG.withAudio = false;
     log("ffmpeg", "this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound");
   }
+  // the library binds its sound control (azmq) to a random 127.x.y.z, macOS can only bind 127.0.0.1
+  if (CONFIG.withAudio && process.platform === "darwin") {
+    CONFIG.withAudio = false;
+    log("ffmpeg", "streaming without sound on macOS");
+  }
   return "";
 }
 
@@ -583,26 +606,6 @@ function handleVoiceMessage(kind, ws, msg, state) {
   }
 }
 
-function hookWs(kind, ws, state) {
-  if (!ws || typeof ws.on !== "function" || state.hooked.has(ws)) return;
-  state.hooked.add(ws);
-  logDebug("hook", "attached to " + kind + " socket");
-  ws.on("message", (data, isBinary) => {
-    let text;
-    if (typeof data === "string") text = data;
-    else if (isBinary) return;
-    else { try { text = data.toString("utf8"); } catch { return; } }
-    let msg;
-    try { msg = JSON.parse(text); } catch { return; }
-    handleVoiceMessage(kind, ws, msg, state);
-  });
-  ws.on("close", (code, reason) => {
-    const why = reason && reason.length ? ` "${reason.toString("utf8").slice(0, 120)}"` : "";
-    log(kind, `socket closed: code ${code}${why}`);
-  });
-  ws.on("error", e => log(kind, `socket error: ${causeOf(e)}`));
-}
-
 function patchVoiceSockets(state, Base) {
   const kindOf = host => host && host === state.streamHost ? "stream"
     : host && host === state.voiceHost ? "voice"
@@ -610,24 +613,6 @@ function patchVoiceSockets(state, Base) {
   const feed = (sock, url, msg) => {
     if (!state.hookSaid) { state.hookSaid = true; logDebug("hook", "voice socket messages are being read"); }
     handleVoiceMessage(kindOf(hostOf(url)), sock, msg, state);
-  };
-  const patch = WS => {
-    if (!WS || !WS.prototype || typeof WS.prototype.emit !== "function" || WS.prototype.__tokerEmit) return false;
-    const origEmit = WS.prototype.emit;
-    WS.prototype.emit = function (ev, data, isBinary) {
-      if (ev === "message" && !isBinary) {
-        try {
-          const url = String(this.url || this._url || "");
-          if (/discord\.media/.test(url)) {
-            const text = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
-            if (text && text[0] === "{") feed(this, url, JSON.parse(text));
-          }
-        } catch {}
-      }
-      return origEmit.apply(this, arguments);
-    };
-    WS.prototype.__tokerEmit = true;
-    return true;
   };
   // one error line per connection and 10s, the ones in between are counted
   const errs = new Map();
@@ -644,10 +629,6 @@ function patchVoiceSockets(state, Base) {
     setTimeout(() => { errDone(key); errs.delete(key); }, 10000).unref();
   };
   let n = 0;
-  try { if (patch(require("ws"))) n++; } catch {}
-  for (const [k, m] of Object.entries(require.cache)) {
-    if (/node_modules[\\/]ws[\\/]lib[\\/]websocket\.js$/.test(k) && m && m.exports && patch(m.exports)) n++;
-  }
   const NW = globalThis.WebSocket;
   if (typeof NW === "function" && !NW.__tokerWs) {
     // the error event of node's WebSocket has no reason in it, undici reports why a connection failed only here
@@ -673,11 +654,11 @@ function patchVoiceSockets(state, Base) {
           // "<" received, ">" sent, "b" binary (DAVE), heartbeats left out
           this.__op = op => { ops.push(op); if (ops.length > 8) ops.shift(); };
           this.__host = host;
-          this.__heardAt = Date.now();
+          this.__heardAt = performance.now();
           const last = () => (ops.length ? ` · last ops ${ops.join(" ")}` : "");
           this.addEventListener("open", () => { opened = true; });
           this.addEventListener("message", ev => {
-            this.__heardAt = Date.now();
+            this.__heardAt = performance.now();
             try {
               if (typeof ev.data !== "string") return this.__op("<b" + new Uint8Array(ev.data)[2]);
               const msg = JSON.parse(ev.data);
@@ -814,7 +795,7 @@ function badgeSeen(L, cur) {
   L.lastBadge = cur;
   return changed;
 }
-function releaseHold(L) { L.countedSec = 0; L.inflightSec = 0; }
+function releaseHold(L) { L.countedSec = 0; L.inflightSec = 0; L.breakUntil = 0; }
 
 const https = require("https");
 const HARD_ERR = /^err (ENETUNREACH|EHOSTUNREACH|ENETDOWN|EAI_AGAIN|ENOTFOUND)$/;
@@ -993,15 +974,15 @@ const early = e => { console.error(e); toFile(format(e)); waitForEnter().then(()
 const quit = async msg => { say(31, msg); await waitForEnter(); process.exit(1); };
 
 const asHours = a => { const n = Number(a.replace(/\s*h(ours?)?$/i, "")); return a !== "" && n >= 0.25 && n <= 10 ? n : null; };
-const asBreak = a => { const n = Number(a.replace(/\s*(mins?|m)$/i, "")); return a !== "" && Number.isFinite(n) && n >= 15 ? n : null; };
-const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); return a !== "" && Number.isFinite(n) && n >= 0 ? n : null; };
+const asBreak = a => { const n = Number(a.replace(/\s*(mins?|m)$/i, "")); return a !== "" && Number.isFinite(n) && n >= 15 && n <= 525600 ? n : null; };
+const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); return a !== "" && Number.isFinite(n) && n >= 0 && n <= 525600 ? n : null; };
 const OWN = CONFIG.modes.length + 2;
-const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--debug]`;
+const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--reset] [--debug]`;
 function readArgs() {
   const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0, debug: 0 };
   for (let i = 0; i < a.length; i++) {
     const m = /^--([a-z]+)(?:=(.*))?$/.exec(a[i]);
-    if (!m || !(m[1] in takes)) return { error: m ? `unknown option --${m[1]}` : `unexpected argument "${a[i]}"` };
+    if (!m || !(m[1] in takes)) return { error: m ? `unknown option --${m[1]}` : `unexpected argument "${a[i].length > 20 ? a[i].slice(0, 12) + "…" : a[i]}"` };
     const v = !takes[m[1]] || (m[2] !== undefined ? m[2] : a[++i] || "").trim();
     if (v === "" || /^--/.test(v)) return { error: `--${m[1]} needs a value` };
     o[m[1]] = v;
@@ -1015,8 +996,8 @@ function readArgs() {
   if (o.break !== undefined && r.mode !== 1 && r.mode !== OWN) return bad(`--break only works with --mode 1 or ${OWN}`);
   if (o.minutes !== undefined && (r.minutes = asMinutes(o.minutes)) === null) return bad("--minutes: enter a number of minutes like 90 or 1200, 0 = until stopped");
   if (o.hours !== undefined && (r.hours = asHours(o.hours)) === null) return bad("--hours: enter a number from 0.25 to 10");
-  if (o.break !== undefined && (r.brk = asBreak(o.break)) === null) return bad("--break: enter a number of 15 or more");
-  if (r.mode === OWN && (r.hours === null || r.brk === null)) return bad(`--mode ${OWN} needs --hours (0.25 to 10) and --break (minutes, 15 or more)`);
+  if (o.break !== undefined && (r.brk = asBreak(o.break)) === null) return bad("--break: enter a number from 15 to 525600");
+  if (r.mode === OWN && (r.hours === null || r.brk === null)) return bad(`--mode ${OWN} needs --hours (0.25 to 10) and --break (minutes, 15 to 525600)`);
   if (o.channel !== undefined && !/^auto$/i.test(o.channel) && !(r.channel = parseChannelRef(o.channel))) return bad("--channel: use auto, or a voice channel id or link");
   return r;
 }
@@ -1031,7 +1012,7 @@ async function main() {
   const ffProblem = checkFfmpeg();
   if (ffProblem) { say(31, ffProblem); await waitForEnter(); process.exit(1); }
 
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout, historySize: 0 });
   rl.on("SIGINT", () => { console.log(); process.exit(0); });
   let muted = false, starN = 0;
   const sink = new (require("stream").Writable)({ write(c, e, cb) { cb(); } });
@@ -1056,8 +1037,9 @@ async function main() {
     else if (key.name !== "return" && key.name !== "enter" && !key.ctrl && !key.meta && s && s.length === 1 && s >= " ") { starN++; process.stdout.write("*"); }
   });
   const askToken = ARGS.mode && process.stdin.isTTY;
+  const TOKEN_Q = "token of the account that streams: ";
   const ask = (q, hidden = false) => new Promise(res => {
-    if (ARGS.mode && !(askToken && q === "token: ")) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
+    if (ARGS.mode && !(askToken && q === TOKEN_Q)) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
     if (!rlOpen) return inputGone();
     rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
@@ -1134,9 +1116,15 @@ async function main() {
     }
   };
 
-  const { Client } = require("@lng2004/discord.js-selfbot-v13");
-  process.env.FFMPEG_PATH = CONFIG.ffmpeg;
-  const { Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection } = await import("@dank074/discord-video-stream");
+  let Client, Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection;
+  try {
+    ({ Client } = require("@lng2004/discord.js-selfbot-v13"));
+    process.env.FFMPEG_PATH = CONFIG.ffmpeg;
+    ({ Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection } = await import("@dank074/discord-video-stream"));
+  } catch (e) {
+    if (!/MODULE_NOT_FOUND/.test(e && e.code)) throw e;
+    return quit(`the streamer's packages are missing, run npm install in ${__dirname} (Streaming in BadgeMaxxer does it for you)`);
+  }
   try { (await import("debug-level")).Log.options({ stream: libLog, colors: false, sonic: false }); } catch {}
 
   const expectId = ARGS.expect;
@@ -1149,7 +1137,7 @@ async function main() {
   for (;;) {
     while (!token) {
       if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
-      token = (await ask("token: ", true)).replace(/^["'`]+|["'`]+$/g, "");
+      token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
       saved = false;
     }
     // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
@@ -1180,9 +1168,11 @@ async function main() {
       say(31, "login failed:", e.message || e);
       if (/invalid|unauthor|401/i.test(String(e.message || e))) {
         if (handed) console.log(ARGS.mode && !askToken ? "BadgeMaxxer's token was rejected" : "BadgeMaxxer's token was rejected, enter the token here");
+        if (saved) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
         handed = null;
         token = null;
-        try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
+        // a failed login destroys the client for good in the library
+        client = new Client();
       } else if (e.code === "LOGIN_TIMEOUT" || ++loginFails >= 5) {
         say(31, "giving up. check the internet connection, then open discord in a browser and check this account (locked, needs a verification, rate limited)");
         try { client.destroy(); } catch {}
@@ -1190,6 +1180,7 @@ async function main() {
         process.exit(1);
       } else {
         console.log("not a token problem, keeping saved token, retrying in 5s");
+        client = new Client();
         await sleep(5000);
       }
     } finally { clearTimeout(slow); clearInterval(stuck); client.off("debug", opened); }
@@ -1205,7 +1196,7 @@ async function main() {
   if (fixedMode === "custom") {
     let capH = ARGS.hours, brk = ARGS.brk;
     while (capH === null && (capH = asHours(await ask("hours per round (0.25 to 10): "))) === null) console.log("enter a number from 0.25 to 10");
-    while (brk === null && (brk = asBreak(await ask("break length in minutes (minimum 15): "))) === null) console.log("enter a number of 15 or more");
+    while (brk === null && (brk = asBreak(await ask("break length in minutes (15 to 525600): "))) === null) console.log("enter a number from 15 to 525600");
     fixedMode = { capHours: capH, breakMin: brk };
   }
   const quickMode = !!fixedMode;
@@ -1349,14 +1340,38 @@ async function main() {
     if (cannot) log("voice", `auto join: this account cannot ${cannot} ${c.guild.name} / ${c.name}`);
     return cannot ? null : c;
   };
-  // servers in the listed order, channels of the same server in a random order
-  const autoOrder = [];
-  for (const a of CONFIG.autoJoin) {
-    let from = autoOrder.length;
-    while (from > 0 && autoOrder[from - 1].guild === a.guild) from--;
-    autoOrder.splice(from + Math.floor(Math.random() * (autoOrder.length - from + 1)), 0, a);
-  }
+  const bestRegion = async () => {
+    try { return ([...(await client.fetchVoiceRegions()).values()].find(r => r.optimal) || {}).id || ""; } catch { return ""; }
+  };
+  // servers in the listed order, the channels of one server by distance to the account's best voice region and by load
+  const balancedOrder = async () => {
+    const order = [];
+    let best = null;
+    for (const gid of new Set(CONFIG.autoJoin.map(a => a.guild))) {
+      const group = [];
+      for (const [i, a] of CONFIG.autoJoin.filter(x => x.guild === gid).entries()) {
+        const c = await voiceIn(a.guild, a.channel);
+        const n = c ? c.guild.voiceStates.cache.filter(v => v.channelId === c.id).size : 0;
+        // an extra channel nobody is in has no watcher yet
+        if (c && (i === 0 || n)) group.push({ a, c, n });
+      }
+      if (group.length > 1) {
+        if (best === null) best = await bestRegion();
+        // an automatic channel region tells nothing, the listed one is where its watcher runs
+        const at = x => REGION_AT[x.c.rtcRegion || x.a.region];
+        const away = x => (REGION_AT[best] && at(x) ? apart(REGION_AT[best], at(x)) : Infinity);
+        group.sort((x, y) => away(x) - away(y));
+        const least = Math.min(...group.map(x => x.n));
+        group.unshift(...group.splice(group.findIndex(x => x.n - least <= CONFIG.autoJoinGap), 1));
+        log("voice", `auto join: your best voice region is ${best || "unknown"}, ${group.map(x => `${x.c.name} (${x.c.rtcRegion || x.a.region || "automatic region"}) has ${x.n} in voice`).join(", ")}`);
+      }
+      order.push(...group.map(x => x.a));
+    }
+    return order;
+  };
+  let autoOrder = null;
   const nextAuto = async after => {
+    if (!autoOrder) autoOrder = await balancedOrder();
     let busy = null;
     for (const a of autoOrder.slice(after ? autoOrder.findIndex(x => x.channel === after.id) + 1 : 0)) {
       const c = await voiceIn(a.guild, a.channel);
@@ -1367,7 +1382,7 @@ async function main() {
       }
       busy = busy || c;
     }
-    return busy;
+    return after ? null : busy;
   };
   const byId = async id => {
     let c = client.channels.cache.get(id);
@@ -1387,7 +1402,7 @@ async function main() {
   }
   if (!channel) {
     const guilds = [...client.guilds.cache.values()];
-    if (!guilds.length) { say(31, "no servers"); await waitForEnter(); process.exit(1); }
+    if (!guilds.length) { say(31, "this account is not in any server, join one with a voice channel and start again"); await waitForEnter(); process.exit(1); }
     while (!channel) {
       const g = await pick("servers:", "server #", guilds, x => x.name || `${x.id} (not available right now)`);
       let vcs = [...g.channels.cache.values()].filter(isVoice);
@@ -1418,15 +1433,17 @@ async function main() {
     if (ARGS.brk !== null) CONFIG.capBreakMin = ARGS.brk;
     else if (!ARGS.mode && (!durationMin || full || parts.length > 1)) {
       let n;
-      while ((n = asBreak(await ask(`break length in minutes after ${CONFIG.maxSessionHours}h counted (minimum 15): `))) === null) console.log("enter a number of 15 or more");
+      while ((n = asBreak(await ask(`break length in minutes after ${CONFIG.maxSessionHours}h counted (15 to 525600): `))) === null) console.log("enter a number from 15 to 525600");
       CONFIG.capBreakMin = n;
     }
     if (parts.length > 1) {
       const names = parts.map(fh);
-      const list = names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
-      console.log(`${fh(durationMin / 60)} will be divided into ${list} sessions, with ${CONFIG.capBreakMin} min breaks in between${parts[0] < capH - 1e-9 ? ` (the first one is shorter because ${fh(stored)} are already stored)` : ""}`);
+      const list = parts.length > 3 ? `${parts.length} sessions of up to ${fh(capH)}` : names.slice(0, -1).join(", ") + " and " + names[names.length - 1] + " sessions";
+      console.log(`${fh(durationMin / 60)} will be divided into ${list}, with ${CONFIG.capBreakMin} min breaks in between${parts[0] < capH - 1e-9 ? ` (the first one is shorter because ${fh(stored)} are already stored)` : ""}`);
     }
   }
+  // a long break left by a 10 h round must not hold back a shorter mode started now
+  ledger.breakUntil = Math.min(ledger.breakUntil, Date.now() + CONFIG.capBreakMin * 60000);
   rl.close();
 
   const controller = new AbortController();
@@ -1437,17 +1454,17 @@ async function main() {
   const stampOnly = CONFIG.stampOnly && !haveFile && !!promoStamp;
   logDebug("feed", stampOnly ? "stamp only: the whole stream is the promo stamp" : haveFile ? `looping ${CONFIG.videoFile}${promoStamp ? " with the promo stamp" : ""}` : "no video file, using the animated test pattern");
   const state = {
-    hooked: new WeakSet(), op16Sent: new WeakSet(), msid: {}, pixels: {},
+    op16Sent: new WeakSet(), msid: {}, pixels: {},
     voiceHost: "", streamHost: "", streamKey: "", viewerIds: new Set(),
     live: false, playing: false, playStart: 0, liveSince: 0, counted: 0, cycleId: 0, ctx: null, lastUnpause: 0, everLive: false,
     streamRegion: "", maxViewers: 0, zeroRecv: 0, sciActive: false, sciEver: false, sciSince: 0, presentSince: 0,
-    runCounted: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, lastFrameAt: 0, leftAt: 0, streamDownSince: 0,
+    runCounted: 0, sciOk: false, sciBusy: false, cycle: null, gwDownSince: 0, badStreak: 0, feedFails: [], deadStarts: 0, inVoice: false, holdLogAt: 0, leftAt: 0, streamDownSince: 0,
     elsewhere: elsewhereIn(channel.guild),
   };
   const viewers = () => countViewers(client, channel, state.viewerIds);
   patchVoiceSockets(state, BaseMediaConnection);
   let stopping = false;
-  let hookTimer = null, liveTimer = null, tickTimer = null, statusTimer = null, qosTimer = null, wdTimer = null, badgeTimer = null;
+  let liveTimer = null, tickTimer = null, statusTimer = null, qosTimer = null, wdTimer = null, badgeTimer = null;
 
   const nap = ms => new Promise(r => {
     if (controller.signal.aborted) return r();
@@ -1494,7 +1511,7 @@ async function main() {
     if (state.live) return;
     state.live = true;
     state.everLive = true;
-    state.liveSince = Date.now();
+    state.liveSince = performance.now();
     const cycle = ++state.cycleId;
     log("stream", `live: ${guild.name} / ${channel.name} · key ${state.streamKey || "not seen yet"}`);
     state.presentSince = 0;
@@ -1582,7 +1599,7 @@ async function main() {
     if (stopping) return;
     stopping = true;
     controller.abort();
-    [tickTimer, statusTimer, hookTimer, liveTimer, wdTimer, badgeTimer].forEach(t => t && clearInterval(t));
+    [tickTimer, statusTimer, liveTimer, wdTimer, badgeTimer].forEach(t => t && clearInterval(t));
     if (qosTimer) clearTimeout(qosTimer);
     link.stop();
     const pending = [endCycle(), flushOutbox().catch(() => {})];
@@ -1595,9 +1612,11 @@ async function main() {
       saveStats(stats);
       log("stream", `ended · ${fmtTimer(secs)} (${hrs(secs)}h) counted streaming hours this run`);
       log("stream", `total claimed ${(stats.totalHours || 0).toFixed(2)}h over ${stats.sessions} sessions · round counter ${hrs(ledger.countedSec)}h of ${CONFIG.maxSessionHours}h · badge progression typically syncs within 24-48 hours`);
+    } else if (secs > 0) {
+      log("stream", `ended · ${fmtTimer(secs)} counted streaming time this run`);
     } else if (state.everLive && science && !state.sciEver) {
-      log("stream", "ended · science start events were never sent (nobody else joined the channel)");
-      log("hint", "run the Watcher (Watcher/stream_watcher.py) first or alongside so the alt is in the channel before you go live");
+      log("stream", "ended · nothing counted, nobody else joined the voice channel");
+      log("hint", "use Start Watcher in BadgeMaxxer, or have a friend join the voice channel, so someone watches the stream");
     } else if (state.everLive) {
       log("stream", "ended · 0.00h counted (0 viewers were present, so hours were paused)");
       log("hint", "have an alt or friend sit in the voice channel so hours count");
@@ -1688,6 +1707,12 @@ async function main() {
     } else if (own && !other && !d.channel_id && state.playing && Date.now() - state.leftAt > 5000) {
       state.inVoice = false;
       failCycle(state.cycle, "voice-dropped", "VOICE_STATE_UPDATE channel_id null");
+    } else if (own && !other && d.channel_id && d.channel_id !== channel.id && state.inVoice) {
+      const to = d.channel_id !== guild.afkChannelId && guild.channels.cache.get(d.channel_id);
+      log("voice", isVoice(to) ? `moved to ${guild.name} / ${to.name}, staying there` : `moved out of ${guild.name} / ${channel.name}, going back`);
+      if (isVoice(to)) { channel = to; state.deadStarts = 0; }
+      state.inVoice = false;
+      failCycle(state.cycle, "moved");
     } else if (p.t === "STREAM_DELETE" && mine(d.stream_key)) {
       state.streamKey = "";
       failCycle(state.cycle, "stream-deleted", d.reason ? `reason: ${d.reason}` : "no reason given");
@@ -1713,26 +1738,6 @@ async function main() {
   link.corroborate = () => Date.now() - state.gwAt < CONFIG.netGatewayFreshMs;
   link.onSuppress = why => { if (Date.now() - suppressLogAt > 60000) { suppressLogAt = Date.now(); log("net", `checks failing (${why}) but the gateway is still talking, staying in voice`); } };
 
-  const __tokerFind = o => {
-    if (!o) return null;
-    for (const k of ["ws", "_ws", "socket", "_socket", "websocket"]) {
-      const w = o[k];
-      if (w && typeof w.on === "function") return w;
-    }
-    for (const k of Object.keys(o)) {
-      try {
-        const w = o[k];
-        if (w && typeof w === "object" && typeof w.on === "function" && "readyState" in w && /discord\.media/.test(String(w.url || w._url || ""))) return w;
-      } catch {}
-    }
-    return null;
-  };
-  hookTimer = setInterval(() => {
-    const vc = streamer.voiceConnection;
-    if (!vc) return;
-    hookWs("voice", __tokerFind(vc), state);
-    if (vc.streamConnection) hookWs("stream", __tokerFind(vc.streamConnection), state);
-  }, 20);
   liveTimer = setInterval(() => {
     if (state.live || !state.playing || controller.signal.aborted) return;
     const sc = streamer.voiceConnection && streamer.voiceConnection.streamConnection;
@@ -1751,7 +1756,7 @@ async function main() {
   const watchdog = () => {
     const cyc = state.cycle;
     if (!cyc || cyc.reason || !state.playing || stopping || !link.isUp()) return;
-    const now = Date.now();
+    const now = performance.now();
     const base = state.live ? Math.max(cyc.frameAt, state.liveSince) : cyc.frameAt;
     const idle = now - base;
     // the library gives up on the stream connection after a close it cannot resume, and nothing is sent from then on
@@ -1798,7 +1803,7 @@ async function main() {
     const gap = dt > 3;
     const cyc = state.cycle;
     const counting = !gap && state.live && cyc && !cyc.reason && streamer.voiceConnection && link.isUp() && !link.isSuspect() && gatewayReady()
-      && now - cyc.frameAt < CONFIG.countFrameFreshMs && !state.streamDownSince
+      && mono - cyc.frameAt < CONFIG.countFrameFreshMs && !state.streamDownSince
       && (!science || !CONFIG.requireSciAck || state.sciOk)
       && (!CONFIG.onlyCountWithViewers || viewers() > 0);
     if (counting) { state.counted += dt; state.runCounted += dt; }
@@ -1858,7 +1863,7 @@ async function main() {
       buf = (buf + t).slice(-300);
       let n = -1;
       for (const m of buf.matchAll(/frame=\s*(\d+)/g)) n = Number(m[1]);
-      if (n > cyc.frame) { cyc.frame = n; cyc.frameAt = Date.now(); state.lastFrameAt = cyc.frameAt; }
+      if (n > cyc.frame) { cyc.frame = n; cyc.frameAt = performance.now(); }
       if (n >= 0 && Date.now() - last > 10000) { last = Date.now(); sayDebug("[ffmpeg] frame", n); }
       else if (/error|invalid/i.test(t)) say(31, "[ffmpeg]", t.slice(0, 160));
     });
@@ -1869,7 +1874,7 @@ async function main() {
 
   const runCycle = async () => {
     const ctl = new AbortController();
-    const cyc = { ctl, ff: null, spawnAt: Date.now(), frame: 0, frameAt: Date.now(), reason: "" };
+    const cyc = { ctl, ff: null, spawnAt: performance.now(), frame: 0, frameAt: performance.now(), reason: "" };
     const onStop = () => failCycle(cyc, "stopping");
     controller.signal.addEventListener("abort", onStop, { once: true });
     state.cycle = cyc;
@@ -2010,7 +2015,7 @@ async function main() {
     endCycle().catch(() => {});
     try { streamer.stopStream(); } catch {}
     const lived = performance.now() - started;
-    state.badStreak = lived < 60000 && !["cap", "net-down", "stopping", "voice-elsewhere"].includes(reason) ? state.badStreak + 1 : 0;
+    state.badStreak = lived < 60000 && !["cap", "net-down", "stopping", "voice-elsewhere", "moved"].includes(reason) ? state.badStreak + 1 : 0;
     const feedFail = lived < 60000 && FEED_FAILS.includes(reason);
     if (lived >= 60000) state.feedFails = []; else if (feedFail) state.feedFails.push(reason);
     if (state.cycleId !== liveCount) state.deadStarts = 0; else if (DEAD_STARTS.includes(reason)) state.deadStarts++;
@@ -2018,7 +2023,7 @@ async function main() {
     if (controller.signal.aborted || !CONFIG.autoRestart) break;
     if (reason === "cap") { startBreak(); continue; }
     if (reason === "net-down") continue;
-    if (reason === "voice-elsewhere") { leaveNow(); continue; }
+    if (reason === "voice-elsewhere" || reason === "moved") { leaveNow(); continue; }
     if (state.deadStarts >= 3 && (await switchAuto(`the stream did not start in ${guild.name} / ${channel.name} 3 times in a row`))) { firstJoin = true; continue; }
     const why = [...new Set(state.feedFails)].join(", ");
     const hint = state.feedFails.every(r => r === "stream-lost")

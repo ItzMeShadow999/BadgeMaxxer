@@ -1396,6 +1396,40 @@ Server ID:
 
 If the stream runs in the BadgeMaxxer help server, the alt joins it once by itself. If a captcha stopped that, see [Captcha and no browser](#captcha-and-no-browser).
 
+## The alt still shows the BadgeMaxxer bio
+
+**You see** on the alt's profile after the Watcher stopped: the BadgeMaxxer bio, or the status `Watching <name>'s Stream` or `Use BadgeMaxxer for Streaming / Game time badge`. Or in the Watcher window:
+
+```text
+Could not restore the status/bio (HTTP <code>/<code>), they stay in Alt-BiSa-<alt account ID>.json.bak.
+```
+
+**Why:** The Watcher puts the alt's own bio and status back when a watch ends or it stops. Here it could not: the computer lost power, the Watcher crashed, its window was closed on Windows, or Discord did not answer.
+
+**Fix:** The alt's own bio and status are still saved in `Watcher/Alt-BiSa-<alt account ID>.json.bak`. Stop the Watcher if it still runs, then run `Restore-profile.py`.
+
+Linux, macOS and proot-distro Debian:
+
+```
+cd ~/BadgeMaxxer
+```
+
+```
+.venv/bin/python Watcher/Restore-profile.py
+```
+
+Windows, in PowerShell:
+
+```
+py -3 "$env:USERPROFILE\BadgeMaxxer\Watcher\Restore-profile.py"
+```
+
+It uses the saved alt token and says `Previous status and bio restored.`, then `Restore-profile.py deleted itself.` If another alt still has a backup, it says `Another alt still has a backup, Restore-profile.py stays for it.` instead. `Not restored, run it again later.` means Discord did not answer, run it again later.
+
+When the alt had no bio or status of its own, there is no backup. It then says `No Alt-BiSa-<alt account ID>.json.bak found for this account.` and asks `Clear this account's status and bio instead? [y/N]`. Type `y` to clear the BadgeMaxxer ones.
+
+If `Restore-profile.py` is gone: start the Watcher again and stop it with Ctrl+C once it says `Watching the stream.` It finds the backup and puts the alt's bio and status back.
+
 ## Commands break on a phone
 
 **You see** in Termux after pasting a command, for example:
