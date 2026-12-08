@@ -43,15 +43,18 @@ HOST: Any = None
 
 
 def setup(host: Any) -> None:
+    """BadgeMaxxer.py calls this once after loading. The host (arrow_menu and the other shared helpers) is also handed to StandIns.py."""
     global HOST
     HOST = host
 
 
 def _main_module(app: Any) -> Any:
+    """The BadgeMaxxer.py module the app object comes from, for its credential and ingestion helpers."""
     return sys.modules[type(app).__module__]
 
 
 class AutoProgress:
+    """Where the daily runs stopped, kept next to this file so every run continues from there."""
 
     def __init__(self, path: Path = PROGRESS_PATH) -> None:
         self.path = path
@@ -64,11 +67,8 @@ class AutoProgress:
         self.last_result = ""
         self.day = ""
         self.day_hours = 0.0
-        self.account = ""
-        self.others = {}
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            self.account = str(data.get("account", ""))
             self.day = str(data.get("day", ""))
             self.day_hours = max(0.0, float(data.get("day_hours", 0.0)))
             self.index = max(0, int(data.get("index", 0)))
@@ -78,17 +78,13 @@ class AutoProgress:
             self.runs = max(0, int(data.get("runs", 0)))
             self.updated = str(data.get("updated", ""))
             self.last_result = str(data.get("last_result", ""))
-            others = data.get("others")
-            if isinstance(others, dict):
-                self.others = {str(k): [max(0, int(v[0])), str(v[1]), str(v[2]), max(0.0, float(v[3]))]
-                               for k, v in others.items() if isinstance(v, list) and len(v) == 4}
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 
     def save(self) -> None:
         data = {"index": self.index, "last_id": self.last_id, "games": self.games, "hours": round(self.hours, 4),
                 "runs": self.runs, "updated": self.updated, "last_result": self.last_result,
-                "day": self.day, "day_hours": round(self.day_hours, 4), "account": self.account, "others": self.others}
+                "day": self.day, "day_hours": round(self.day_hours, 4)}
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -97,6 +93,7 @@ class AutoProgress:
             pass
 
     def resume_index(self, titles: Sequence[DetectableTitle]) -> int:
+        """Position of the next title, found again by the last title's id when the catalog changed."""
         idx = min(self.index, len(titles))
         if self.last_id and idx > 0 and titles[idx - 1].title_id != self.last_id:
             for pos, title in enumerate(titles):
@@ -108,6 +105,7 @@ class AutoProgress:
         return self.day_hours if self.day == time.strftime("%Y-%m-%d") else 0.0
 
     def titles_left_today(self) -> int:
+        """Whole titles that still fit in today's 24 h (the small epsilon keeps exact multiples from rounding down)."""
         return max(0, int((AUTO_DAILY_HOURS - self.hours_today() + 1e-9) // AUTO_GAME_HOURS))
 
     def mark(self, position: int, title: DetectableTitle, ran_hours: float, credited: bool,
@@ -125,6 +123,7 @@ class AutoProgress:
 
 
 class RunLock:
+    """One Game Time run at a time, so a manual run cannot collide with the scheduled one."""
 
     def __init__(self, path: Path = LOCK_PATH) -> None:
         self.path = path
@@ -180,6 +179,7 @@ class GameTime:
         return self.app.state
 
     def game_time_menu(self) -> None:
+        """Entry point of the 'Game Time' main menu item: the stand-in games (Recommended) or the endpoint run (might not work)."""
         T = self.terminal
         arrow_menu = getattr(HOST, "arrow_menu", None)
         if arrow_menu is None:
@@ -188,16 +188,18 @@ class GameTime:
             return
         while True:
             T.display_header()
-            T.log(f"{T.COLOR_MUTED}Discord caps Game Time at {AUTO_DAILY_HOURS:g}h a day on its own servers, nothing here can lift that.{T.COLOR_RESET}")
+            T.log(f"{T.COLOR_MUTED}Stand-ins: Discord still caps Game Time at {AUTO_DAILY_HOURS:g}h a day on its own servers, "
+                  f"and nothing in this tool can lift that.{T.COLOR_RESET}")
             print()
             idx = arrow_menu("Game Time", [
-                f"Recommended · Endpoint run ({AUTO_GAME_HOURS:g}h per title, {AUTO_DAILY_HOURS:g}h a day, no Discord app needed)",
-                "Stand-ins (real games on the Discord desktop app)",
+                "Recommended · Stand-ins (real games on the Discord desktop app)",
+                f"Endpoint run ({AUTO_GAME_HOURS:g}h per title, {AUTO_DAILY_HOURS:g}h a day, no Discord app needed) · might not work",
                 "Back to Main menu",
             ])
             if idx is None or idx == 2:
                 return
-            if idx == 0:
+            if idx == 1:
+                T.warning("endpoint", "this method might not work, Discord may not count it. Stand-ins are the recommended way.")
                 if self._endpoint_menu():
                     return
                 continue
@@ -209,6 +211,7 @@ class GameTime:
             return
 
     def _endpoint_menu(self) -> bool:
+        """Manual run or the daily task. True after a manual run, so the caller goes back to the main menu."""
         T = self.terminal
         while True:
             T.display_header()
@@ -226,6 +229,7 @@ class GameTime:
             self._auto_menu()
 
     def _auto_menu(self) -> None:
+        """Set up, remove or check the daily task (Windows Task Scheduler, Linux cron)."""
         T = self.terminal
         bm = _main_module(self.app)
         while True:
@@ -240,9 +244,7 @@ class GameTime:
                 return
             print()
             if idx == 0:
-                at = SCHEDULE_DEFAULT_TIME
-                if _schedule_supported():
-                    at = input(f"  {T.COLOR_MUTED}time of day, HH:MM [{SCHEDULE_DEFAULT_TIME}]:{T.COLOR_RESET} ").strip() or SCHEDULE_DEFAULT_TIME
+                at = input(f"  {T.COLOR_MUTED}time of day, HH:MM [{SCHEDULE_DEFAULT_TIME}]:{T.COLOR_RESET} ").strip() or SCHEDULE_DEFAULT_TIME
                 install_schedule(at, bm)
             elif idx == 1:
                 remove_schedule()
@@ -251,11 +253,12 @@ class GameTime:
             self.app._pause("go back")
 
     def _load_standins(self) -> Any:
+        """Load GameTime/StandIns.py next to this file, None (after saying why) when it cannot be used."""
         T = self.terminal
         if self._standins is not None:
             return self._standins
         if not STANDINS_SCRIPT.is_file():
-            T.failure("stand-ins", f"missing: {STANDINS_SCRIPT}, run the install command again to get all files")
+            T.failure("stand-ins", f"missing: {STANDINS_SCRIPT}")
             return None
         name = "badgemaxxer_standins"
         try:
@@ -278,7 +281,7 @@ class GameTime:
         T.display_header()
         lock = RunLock()
         if not lock.acquire():
-            T.failure("game time", f"another Game Time run is already active, or {LOCK_PATH} cannot be written")
+            T.failure("game time", "another Game Time run is already active")
             return EXIT_BUSY
         try:
             return self._run_locked()
@@ -298,20 +301,15 @@ class GameTime:
             self.app.catalog = bm.load_game_catalog()
         titles = list(self.app.catalog)
         if not titles:
-            T.failure("catalog", "Could not load the games list from Discord. Check the internet connection and try again.")
+            T.failure("catalog", "Unable to retrieve detectable games catalog.")
             return EXIT_FAILED
 
         progress = AutoProgress()
-        account = bm.extract_account_snowflake(self.state.token)
-        if progress.account and account and progress.account != account:
-            progress.others[progress.account] = [progress.index, progress.last_id, progress.day, round(progress.day_hours, 4)]
-            progress.index, progress.last_id, progress.day, progress.day_hours = progress.others.pop(account, [0, "", "", 0.0])
-        progress.account = account or progress.account
         start = progress.resume_index(titles)
         remaining = len(titles) - start
         if remaining <= 0:
             T.success("game time", f"every title has been submitted once: {progress.games:,d} games, {progress.hours:,.1f}h added by this automation")
-            T.log("if you set up the daily task, remove it in BadgeMaxxer under Game Time > Endpoint run > Auto")
+            T.log(f"remove the daily task with: python \"{Path(__file__).resolve()}\" --remove")
             return EXIT_OK
         per_run = progress.titles_left_today()
         if per_run <= 0:
@@ -349,7 +347,7 @@ class GameTime:
             events = [ev for _, title in chunk for ev in fabricator.assemble_complete_session(title, duration_ms)]
             status = fabricator.post_telemetry_batch(events)
             if status != 204:
-                reason = f"[{status}] Authentication failed, run BadgeMaxxer and update the token or cookie in '{bm.CREDENTIALS_MENU}'" if status in (401, 403) \
+                reason = f"[{status}] Authentication failed, run BadgeMaxxer once and refresh the credentials" if status in (401, 403) \
                     else ("network error" if status == 0 else f"HTTP {status}")
                 T.failure(f"batch {number}", f"{reason}, stopping, the next run continues from title {chunk[0][0] + 1}")
                 progress.save()
@@ -363,6 +361,7 @@ class GameTime:
         return done, False
 
     def _check_token(self, bm: Any) -> bool:
+        """True when Discord still accepts the saved token. Network errors are raised."""
         try:
             self.state.fetched_at = 0
             self.app._renew_session()
@@ -373,6 +372,7 @@ class GameTime:
             return False
 
     def _prepare_credentials(self, bm: Any) -> bool:
+        """Reuse the saved token while it is valid, fetch a new cookie on every run."""
         T = self.terminal
         state = self.state
         tries = 0
@@ -402,6 +402,10 @@ class GameTime:
         return self._fresh_cookie(bm) and bool(self.app._ensure_runtime_readiness())
 
     def _fresh_cookie(self, bm: Any) -> bool:
+        """Fetch new base cookies from discord.com on every run, nothing is asked.
+
+        A cf_clearance cookie saved earlier is kept (Discord's own fetch never returns one), a failed fetch keeps the saved cookie.
+        """
         T = self.terminal
         saved = self.state.cookie or ""
         T.log("fetching a fresh cookie from discord.com...")
@@ -410,7 +414,7 @@ class GameTime:
             if saved:
                 T.warning("cookie", "could not fetch a fresh cookie, keeping the saved one")
                 return True
-            T.failure("cookie", f"could not fetch a cookie and none is saved, run BadgeMaxxer and set one in '{bm.CREDENTIALS_MENU}'")
+            T.failure("cookie", "could not fetch a cookie and none is saved, run BadgeMaxxer once and set one in the credentials menu")
             return False
         clearance = re.search(r"cf_clearance=[^;\s]+", saved)
         if clearance and "cf_clearance=" not in value:
@@ -428,10 +432,6 @@ def _normalize_time(text: str) -> str | None:
     return f"{int(m.group(1)):02d}:{m.group(2)}"
 
 
-def _schedule_supported() -> bool:
-    return sys.platform == "win32" or (sys.platform.startswith("linux") and not os.path.isdir("/data/data/com.termux"))
-
-
 def _console_python() -> str:
     exe = Path(sys.executable)
     if exe.name.lower() == "pythonw.exe" and exe.with_name("python.exe").exists():
@@ -440,6 +440,7 @@ def _console_python() -> str:
 
 
 def _read_crontab() -> list[str]:
+    """Lines of the user's crontab, empty when there is none. Raises OSError when it cannot be read."""
     if not shutil.which("crontab"):
         raise OSError("crontab was not found, install cron first")
     result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
@@ -471,6 +472,7 @@ def _load_main_module() -> Any:
 
 
 def _install_cron(when: str, script: Path, bm: Any = None) -> int:
+    """Daily cron job that opens a terminal window, so a token prompt has somewhere to appear."""
     try:
         existing = _read_crontab()
     except OSError as exc:
@@ -501,7 +503,7 @@ def _install_cron(when: str, script: Path, bm: Any = None) -> int:
     print(f"Added a daily cron job at {when} ('{CRON_MARK[2:]}').")
     print("It opens a terminal window while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
           f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
-    print(f"Remove it with: \"{_console_python()}\" \"{script}\" --remove")
+    print(f"Remove it with: python \"{script}\" --remove")
     return EXIT_OK
 
 
@@ -523,11 +525,11 @@ def install_schedule(at: str, bm: Any = None) -> int:
         print(f"Scheduled '{SCHEDULE_NAME}' daily at {when}.")
         print("It opens a console while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
               f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
-        print(f"Remove it with: schtasks /Delete /TN \"{SCHEDULE_NAME}\" /F")
+        print(f"Remove it with: python \"{script}\" --remove")
         return EXIT_OK
-    if _schedule_supported():
+    if sys.platform.startswith("linux"):
         return _install_cron(when, script, bm)
-    print("The daily task is set up for Windows Task Scheduler and cron on a Linux desktop. On other systems (macOS, Android) run Manual once a day, or start --run from your own scheduler in a terminal.")
+    print("The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.")
     return EXIT_USAGE
 
 
