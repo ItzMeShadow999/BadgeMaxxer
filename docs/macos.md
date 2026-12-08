@@ -122,6 +122,14 @@ If you have not starred or followed yet, it stops with `✗ star · you have not
 
 The login asks for no permissions on your GitHub account, it is only used to check the star and the follow. The code is valid for about 15 minutes, after that BadgeMaxxer says `login timed out, run BadgeMaxxer again`.
 
+BadgeMaxxer first asks `Auto-type the code` with two choices: `Yes (I am logged in to GitHub in my browser)` and `No (I will paste it)`. The question only appears where a browser can open, and you can turn it off, see [GitHub code autofill](troubleshooting.md#github-code-autofill). **No** is the way described in the steps above.
+
+With **Yes**, BadgeMaxxer opens the page, moves the mouse and types the code for you. It waits 6 seconds for the page first. Take your hands off the mouse and keyboard until it is done, and move the mouse into a screen corner to stop it. It looks at the screen for GitHub's green buttons, types the code and clicks **Continue**. You still click **Authorize** yourself: BadgeMaxxer only moves the pointer onto that button. When it is done you see `✓ github · code entered, click Authorize in the browser if it asks`. The first time, it installs two Python packages for this (`pyautogui` and `pillow`).
+
+If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above.
+
+On macOS no pointer label is drawn. The autofill is the same otherwise.
+
 ### No keyring on macOS
 
 When BadgeMaxxer saves the GitHub login, it prints:
@@ -232,6 +240,10 @@ badgemaxxer
 
 This works in zsh, the shell Terminal uses on current macOS.
 
+### Close BadgeMaxxer
+
+Pick **Exit** in the main menu, or press Ctrl+C. When you pick **Exit** or press Ctrl+C, BadgeMaxxer plays a short shutdown animation: the banner, a bar with `CLOSING PROCESSES` and a percent counter, then the screen clears. It takes a few seconds, only plays in a real terminal window and stops at once with Ctrl+C. To skip it, set `BADGEMAXXER_NO_CRT` to `1`, `true` or `yes` (see [Closing animation](troubleshooting.md#closing-animation)).
+
 ## Update
 
 1. Close everything that belongs to BadgeMaxxer:
@@ -250,16 +262,18 @@ The update replaces only the program files. It keeps your logins (`session.json`
 
 ## Game Time
 
-Main menu > **Game Time**. The menu shows `Discord caps Game Time at 24h a day on its own servers, nothing here can lift that.` and two ways:
+Main menu > **Game Time**. The menu shows `Stand-ins: Discord still caps Game Time at 24h a day on its own servers, and nothing in this tool can lift that.` and two ways:
 
-- `Recommended · Endpoint run (0.472h per title, 24h a day, no Discord app needed)`
-- `Stand-ins (real games on the Discord desktop app)`
+- `Recommended · Stand-ins (real games on the Discord desktop app)`
+- `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`
+
+Stand-ins are the recommended way. When you pick the Endpoint run, BadgeMaxxer warns you with `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` It may still be worth a try, but Discord may not count it.
 
 Badge progress usually shows on Discord within 24 to 48 hours.
 
 ### Endpoint run
 
-Needs no Discord app. Open **Game Time** > **Recommended · Endpoint run** > **Manual · run today's batch now**.
+Needs no Discord app. Open **Game Time** > **Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work** > **Manual · run today's batch now**.
 
 It sends up to 50 titles at 0.472 h each (24 h a day at most), from where the last run stopped. You should see `Game Time auto · titles 1-50 of <number> ...`, then `✓ completed · 50 title(s) submitted, 23.6h added`. If today's 24 h are already sent, it says `today's 24h are already submitted ..., the next run continues tomorrow`.
 
@@ -269,14 +283,14 @@ Run it once a day. You can also start it straight from Terminal, without the men
 ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/GameTime/GameTime.py --run
 ```
 
-The progress is saved per Discord account in `GameTime/gametime_auto.json`. After you switch accounts (Refresh Credentials & Cookie), an account that never ran here starts at title 1, and an account that ran here before continues where it stopped.
+The progress is saved in `GameTime/gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Refresh Credentials & Cookie), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
 
 ### No daily task on macOS
 
-BadgeMaxxer sets up the daily task only on Windows and on Linux desktops. On macOS, **Auto · send every day** > **Set up the daily task** asks no time and shows:
+BadgeMaxxer sets up the daily task only on Windows (Task Scheduler) and on Linux (cron). On macOS, **Auto · send every day** > **Set up the daily task** asks no time and shows:
 
 ```text
-The daily task is set up for Windows Task Scheduler and cron on a Linux desktop. On other systems (macOS, Android) run Manual once a day, or start --run from your own scheduler in a terminal.
+The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.
 ```
 
 **Remove the daily task** says `No scheduled task on this system.` **Show status** shows the progress of the Endpoint run.
@@ -288,7 +302,7 @@ Stand-ins start small programs named like real games, one after another, so that
 - You need the official Discord desktop app (Stable, PTB or Canary) on this Mac. Discord counts the games for the account that is **logged in to the Discord app**, so log the app in to the account you want to level.
 - If the app is closed, BadgeMaxxer starts it (`discord · app is not open, starting it`) and waits up to 120 seconds for it. If it cannot find the app, it says `the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download`.
 
-1. **Game Time** > **Stand-ins (real games on the Discord desktop app)**.
+1. **Game Time** > **Recommended · Stand-ins (real games on the Discord desktop app)**.
 2. Pick one:
    - **Pick games & level**: pick games from the list (or **Search by name...**), then **Done**. Then **Same time for every game** or **Different time for each game**, and a level: `Level 1 · Dabbler (1h per game)`, `Level 2 · Regular (3h per game)`, `Level 3 · Grinder (10h per game)`, `Level 4 · No-Lifer (24h per game)` or **Custom...** (up to 24 h).
    - **Quick (random games, same hours each, one by one)**: how many games (default 3) and hours per game (default 10).

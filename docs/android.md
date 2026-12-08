@@ -119,6 +119,8 @@ waiting for you to approve in the browser...
 
 If you have not starred or followed yet, it says so and stops. Star and follow, then [start it again](#start-badgemaxxer-again). It does not ask for a new code.
 
+BadgeMaxxer does not ask `Auto-type the code` on a phone, because no browser opens from Termux. You always type the code yourself.
+
 ### Discord token
 
 1. BadgeMaxxer prints a snippet and the Network tab steps, then the menu **Use snippet**. On a phone pick **No (enter manually)**.
@@ -215,7 +217,7 @@ This shortcut belongs to the Termux install. Debian gets its own, see [Shortcut 
 
 ### Close BadgeMaxxer
 
-Pick **Exit**, or press ESC in the main menu. CTRL, then c stops it at any time.
+Pick **Exit**, or press ESC in the main menu. CTRL, then c stops it at any time. ESC and **Exit** both play the shutdown animation (a bar with `CLOSING PROCESSES`) for a few seconds, and CTRL, then c stops the animation at once. To skip it, set `BADGEMAXXER_NO_CRT` to `1` before you start BadgeMaxxer (see [Closing animation](troubleshooting.md#closing-animation)).
 
 ## Update
 
@@ -227,15 +229,15 @@ Your logins, settings and streamed hours stay.
 
 ## Game Time
 
-On a phone only the **Endpoint run** works. It needs no Discord app.
+On a phone only the **Endpoint run** works. It needs no Discord app. BadgeMaxxer marks it `might not work` and warns you when you pick it: `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` On a phone there is no other way, so it is still worth a try.
 
 1. Main menu > **Game Time**.
-2. Pick `Recommended · Endpoint run (0.472h per title, 24h a day, no Discord app needed)`.
+2. Pick `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`. Do not pick the first entry, `Recommended · Stand-ins`, it does not work on a phone.
 3. Pick `Manual · run today's batch now`.
 
-It sends up to 24 hours a day (Discord counts no more than that), 0.472 hours per title, and goes on with the next titles the next day. Run it once a day. Discord updates the badge progress within 24 to 48 hours.
+It sends up to 24 hours a day (Discord counts no more than that), 0.472 hours per title, and goes on with the next titles the next day. Run it once a day. The progress is kept in `GameTime/gametime_auto.json`, for this install and not for a single Discord account. Discord updates the badge progress within 24 to 48 hours.
 
-- **Auto · send every day** (the daily task) is not available on Android. It says: `The daily task is set up for Windows Task Scheduler and cron on a Linux desktop. On other systems (macOS, Android) run Manual once a day, or start --run from your own scheduler in a terminal.`
+- **Auto · send every day** (the daily task) is not available on Android. Setting it up ends with a message and nothing is scheduled, for example `crontab was not found, install cron first` or `No graphical terminal was found. ...`. Run Manual once a day instead.
 - **Stand-ins** do not work on a phone. They say `✗ discord · Stand-ins need the Discord desktop app on this device, on a phone use the Endpoint run` and go back.
 
 ## Game Variety

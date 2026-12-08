@@ -230,6 +230,14 @@ If you have not starred or followed yet, it stops with `✗ star · you have not
 
 The login asks for no permissions on your GitHub account, it is only used to check the star and the follow. The code is valid for about 15 minutes, after that BadgeMaxxer says `login timed out, run BadgeMaxxer again`.
 
+BadgeMaxxer first asks `Auto-type the code` with two choices: `Yes (I am logged in to GitHub in my browser)` and `No (I will paste it)`. The question only appears where a browser can open, and you can turn it off, see [GitHub code autofill](troubleshooting.md#github-code-autofill). **No** is the way described in the steps above.
+
+With **Yes**, BadgeMaxxer opens the page, moves the mouse and types the code for you. It waits 6 seconds for the page first. Take your hands off the mouse and keyboard until it is done, and move the mouse into a screen corner to stop it. It looks at the screen for GitHub's green buttons, types the code and clicks **Continue**. You still click **Authorize** yourself: BadgeMaxxer only moves the pointer onto that button. When it is done you see `✓ github · code entered, click Authorize in the browser if it asks`. The first time, it installs two Python packages for this (`pyautogui` and `pillow`).
+
+If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above.
+
+On Linux a small blue label follows the pointer while this runs. It needs an X11 desktop and `tkinter`. Without them you get `! tag · the Detecting tag needs an X11 desktop (no DISPLAY found)` or `! tag · the Detecting tag needs tkinter, install it with: sudo apt install python3-tk (Debian/Ubuntu), sudo dnf install python3-tkinter (Fedora) or sudo pacman -S tk (Arch)`. The autofill goes on without the label. Over SSH no browser opens, so the question does not appear.
+
 ### Discord token
 
 BadgeMaxxer shows `Fetch the token with the Discord console snippet?`, a long line of code (the snippet) and a second way through the Network tab. Then a menu **Use snippet**:
@@ -336,6 +344,10 @@ badgemaxxer
 
 Run the line only once. To remove the shortcut, see [Uninstall](#uninstall).
 
+### Close BadgeMaxxer
+
+Pick **Exit** in the main menu, or press Ctrl+C. When you pick **Exit** or press Ctrl+C, BadgeMaxxer plays a short shutdown animation: the banner, a bar with `CLOSING PROCESSES` and a percent counter, then the screen clears. It takes a few seconds, only plays in a real terminal window and stops at once with Ctrl+C. To skip it, set `BADGEMAXXER_NO_CRT` to `1`, `true` or `yes` (see [Closing animation](troubleshooting.md#closing-animation)).
+
 ## Update
 
 1. Close BadgeMaxxer (**Exit**), stop the streamer (type `end` in its window) and the Watcher (Ctrl+C in its window).
@@ -351,25 +363,25 @@ Kept: your logins (`session.json` and the keyring entries), the Watcher's alt to
 
 ## Game Time
 
-Main menu > **Game Time**. BadgeMaxxer shows `Discord caps Game Time at 24h a day on its own servers, nothing here can lift that.` and two ways:
+Main menu > **Game Time**. BadgeMaxxer shows `Stand-ins: Discord still caps Game Time at 24h a day on its own servers, and nothing in this tool can lift that.` and two ways:
 
-- **Recommended · Endpoint run (0.472h per title, 24h a day, no Discord app needed)**: works on any Linux, also on a server over SSH.
-- **Stand-ins (real games on the Discord desktop app)**: needs a desktop with the official Discord app (see [Stand-ins](#stand-ins)).
+- **Recommended · Stand-ins (real games on the Discord desktop app)**: needs a desktop with the official Discord app (see [Stand-ins](#stand-ins)).
+- **Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work**: works on any Linux, also on a server over SSH. When you pick it, BadgeMaxxer warns you with `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` Discord may not count it.
 
 ### Endpoint run
 
-Pick **Recommended · Endpoint run**, then:
+Pick **Endpoint run**, then:
 
 - **Manual · run today's batch now**: sends up to 24 hours of Game Time for today (about 50 titles at 0.472 hours each), starting where the last run stopped. It fetches a fresh cookie first and keeps a saved `cf_clearance`. When today's 24 hours are already sent, it says so and the next run continues tomorrow.
 - **Auto · send every day (scheduled task, fetches a fresh cookie each day)**: a daily task, see [Daily task](#daily-task).
 
 Only one run at a time. A second one says `another Game Time run is already active, ...`.
 
-The progress is kept for each Discord account in `GameTime/gametime_auto.json`. After you switch accounts (Refresh Credentials & Cookie), an account that never ran here starts at title 1, and an account that ran here before continues where it stopped.
+The progress is kept in `GameTime/gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Refresh Credentials & Cookie), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
 
 ### Daily task
 
-The daily task runs the Endpoint run once a day with cron. It works on a Linux desktop: at the set time it opens a terminal window, so you must be logged in to the desktop then. If the computer is off or asleep at that time, that day is skipped, run **Manual** instead.
+The daily task runs the Endpoint run once a day with cron. It works on a Linux desktop: once the set time has passed it opens a terminal window, so you must be logged in to the desktop then. Cron checks once an hour, at the minute of the time you pick. If the computer was off or asleep at that time, the next hourly check after it is on and you are logged in runs the batch.
 
 1. Install cron once (the program that runs scheduled tasks). Debian, Ubuntu:
 
@@ -408,19 +420,24 @@ sudo systemctl enable --now cron
 ```
 
 2. Start BadgeMaxxer from a terminal on your desktop (not over SSH).
-3. Pick **Game Time** > **Recommended · Endpoint run** > **Auto · send every day** > **Set up the daily task**.
+3. Pick **Game Time** > **Endpoint run** > **Auto · send every day** > **Set up the daily task**.
 4. At `time of day, HH:MM [09:00]:` type a time in 24 hour format, for example `18:30`, or press Enter for 09:00.
 5. You should see:
 
 ```text
-Added a daily cron job at 09:00 ('BadgeMaxxer Game Time').
+Added a cron job ('BadgeMaxxer Game Time'): it checks every hour at minute 00 and opens the terminal once a day, from 09:00 on.
 It opens a terminal window while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits up to 24h of Game Time a day (50 titles at 0.472h each).
-Remove it with: "/home/you/BadgeMaxxer/.venv/bin/python" "/home/you/BadgeMaxxer/GameTime/GameTime.py" --remove
+If the PC was off at that time, the next hourly check after it is on and logged in runs the batch.
+Remove it with: python "/home/you/BadgeMaxxer/GameTime/GameTime.py" --remove
 ```
+
+If no cron service looks active, a line `Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (or crond on Fedora and Arch).` comes before the last two lines. If BadgeMaxxer cannot find the job in the crontab afterwards, it says `The crontab was written but the job is not listed, check it with: crontab -l`.
+
+The cron line first runs `GameTime.py --due 09:00`. That says yes only when the time has passed, hours are left for today and no run was started today. Only then the terminal opens. A run that stopped on an error is not started again the same day, run **Manual** to try again.
 
 The task opens the terminal BadgeMaxxer found when you set it up (see [Which window opens](#which-window-opens)). If you change your terminal or switch between X11 and Wayland, set it up again, it replaces the old one.
 
-**Show status** prints the progress and `daily task    : scheduled`.
+**Show status** prints the progress and `daily task    : scheduled`. If cron is not running it adds `cron service  : not active, the daily task will not run until it is started`.
 
 To remove the task, pick **Remove the daily task** in the same menu, or type:
 
@@ -434,7 +451,7 @@ Over SSH or without a desktop, the setup stops with `No graphical terminal was f
 
 ### Stand-ins
 
-Pick **Stand-ins (real games on the Discord desktop app)**. BadgeMaxxer starts small stand-in programs with the names of real games, one by one, and the Discord desktop app on this computer reports them as played.
+Pick **Recommended · Stand-ins (real games on the Discord desktop app)**. BadgeMaxxer starts small stand-in programs with the names of real games, one by one, and the Discord desktop app on this computer reports them as played.
 
 Before you start:
 

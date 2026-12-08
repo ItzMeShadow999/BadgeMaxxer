@@ -103,6 +103,14 @@ If you have not starred or followed yet, it stops with `✗ star · you have not
 
 The login asks for no permissions on your GitHub account, it is only used to check the star and the follow. The code is valid for about 15 minutes, after that BadgeMaxxer says `login timed out, run BadgeMaxxer again`.
 
+BadgeMaxxer first asks `Auto-type the code` with two choices: `Yes (I am logged in to GitHub in my browser)` and `No (I will paste it)`. The question only appears where a browser can open, and you can turn it off, see [GitHub code autofill](troubleshooting.md#github-code-autofill). **No** is the way described in the steps above.
+
+With **Yes**, BadgeMaxxer opens the page, moves the mouse and types the code for you. It waits 6 seconds for the page first. Take your hands off the mouse and keyboard until it is done, and move the mouse into a screen corner to stop it. It looks at the screen for GitHub's green buttons, types the code and clicks **Continue**. You still click **Authorize** yourself: BadgeMaxxer only moves the pointer onto that button. When it is done you see `✓ github · code entered, click Authorize in the browser if it asks`. The first time, it installs two Python packages for this (`pyautogui` and `pillow`).
+
+If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above.
+
+On Windows a small blue label follows the mouse pointer while this runs (`Detecting`, `Autofilling`, `Click this`). BadgeMaxxer draws it with a small hidden PowerShell window.
+
 ### Discord token
 
 BadgeMaxxer shows `Fetch the token with the Discord console snippet?`, a long line of code (the snippet) and a second way through the Network tab. Then a menu **Use snippet**:
@@ -194,6 +202,10 @@ Running the [install command](#install) again also starts BadgeMaxxer, and updat
 
 Later starts skip the questions: you should see `checking your star...`, the two `✓` lines for star and follow, `✓ auth · User token loaded from state` and `✓ auth · Clearance cookie loaded from state`.
 
+### Close BadgeMaxxer
+
+Pick **Exit** in the main menu, or press Ctrl+C. When you pick **Exit** or press Ctrl+C, BadgeMaxxer plays a short shutdown animation: the banner, a bar with `CLOSING PROCESSES` and a percent counter, then the screen clears. It takes a few seconds, only plays in a real terminal window and stops at once with Ctrl+C. To skip it, set `BADGEMAXXER_NO_CRT` to `1`, `true` or `yes` (see [Closing animation](troubleshooting.md#closing-animation)).
+
 ## Update
 
 1. Close everything that belongs to BadgeMaxxer:
@@ -232,27 +244,29 @@ Remove-Item Env:BADGEMAXXER_TAG
 
 ## Game Time
 
-Main menu > **Game Time**. The menu shows `Discord caps Game Time at 24h a day on its own servers, nothing here can lift that.` and two ways:
+Main menu > **Game Time**. The menu shows `Stand-ins: Discord still caps Game Time at 24h a day on its own servers, and nothing in this tool can lift that.` and two ways:
 
-- `Recommended · Endpoint run (0.472h per title, 24h a day, no Discord app needed)`
-- `Stand-ins (real games on the Discord desktop app)`
+- `Recommended · Stand-ins (real games on the Discord desktop app)`
+- `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`
+
+Stand-ins are the recommended way. When you pick the Endpoint run, BadgeMaxxer warns you with `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` It may still be worth a try, but Discord may not count it.
 
 Discord updates badge progress every 24 to 48 hours, so it does not show at once.
 
 ### Endpoint run
 
-Needs no Discord app. Open **Game Time** > **Recommended · Endpoint run**:
+Needs no Discord app. Open **Game Time** > **Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work**:
 
 - **Manual · run today's batch now**: sends up to 50 titles at 0.472 h each (24 h a day at most), from where the last run stopped. You should see `Game Time auto · titles 1-50 of <number> ...`, then `✓ completed · 50 title(s) submitted, 23.6h added`. If today's 24 h are already sent, it says `today's 24h are already submitted ..., the next run continues tomorrow`. Run it once a day.
 - **Auto · send every day** sets this up as a daily task, see [Daily task](#daily-task).
 
-The progress is saved for each Discord account in `GameTime\gametime_auto.json`. After you switch accounts (Refresh Credentials & Cookie), an account that never ran here starts at title 1, and an account that ran here before continues where it stopped. The 24 h a day count for each account.
+The progress is saved in `GameTime\gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Refresh Credentials & Cookie), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
 
 ### Daily task
 
 On Windows the daily task is a Windows Task Scheduler task named `BadgeMaxxer Game Time`.
 
-1. **Game Time** > **Recommended · Endpoint run** > **Auto · send every day** > **Set up the daily task**.
+1. **Game Time** > **Endpoint run** > **Auto · send every day** > **Set up the daily task**.
 2. Type a time and press Enter, or just press Enter for 09:00:
 
 ```text
@@ -262,21 +276,25 @@ time of day, HH:MM [09:00]:
 3. You should see:
 
 ```text
-Scheduled 'BadgeMaxxer Game Time' daily at 09:00.
+Scheduled 'BadgeMaxxer Game Time' daily at 09:00. Next run: <date and time>.
 It opens a console while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits up to 24h of Game Time a day (50 titles at 0.472h each).
-Remove it with: schtasks /Delete /TN "BadgeMaxxer Game Time" /F
+It also runs on battery, and runs late when the PC was off or asleep at that time.
+Test it now with: schtasks /Run /TN "BadgeMaxxer Game Time"
+Remove it with: python "C:\Users\you\BadgeMaxxer\GameTime\GameTime.py" --remove
 ```
 
-At that time a console window opens and runs the batch. It closes by itself when the run went fine and stays open on an error. Windows runs the task only while you are logged in. If the PC is off or you are logged out at that time, that day is skipped; run **Manual** instead.
+BadgeMaxxer writes a small launcher, `GameTime\gametime_run.cmd`, and the task starts that. If Windows refuses the full task definition, BadgeMaxxer says `schtasks refused the full task definition (<reason>), trying the basic form.` and creates a plain daily task. Then it adds `Note: the basic form does not run on battery power and does not catch up after a missed start. Open Task Scheduler and change those two options on the task if you need them.`
 
-- **Show status** shows the progress and `daily task    : scheduled` or `not scheduled`.
+At that time a console window opens and runs the batch. It closes by itself when the run went fine and stays open on an error. Windows runs the task only while you are logged in. If the PC was off or asleep at that time, the task runs late, as soon as Windows can start it again. The basic form of the task does not catch up, run **Manual** then.
+
+- **Show status** shows the progress and `daily task    : scheduled` or `not scheduled`. For a scheduled task it also shows `next run      : <time>` and `task last run : <time> (result <code>, 0 is ok, 267011 means it has not run yet)`.
 - **Remove the daily task** removes it (`Removed 'BadgeMaxxer Game Time'.`). You can also remove it in PowerShell:
 
 ```powershell
 schtasks /Delete /TN "BadgeMaxxer Game Time" /F
 ```
 
-When every title has been sent once, the run says `if you set up the daily task, remove it in BadgeMaxxer under Game Time > Endpoint run > Auto`.
+When every title has been sent once, the run says `remove the daily task with: python "<path>\GameTime\GameTime.py" --remove`.
 
 ### Stand-ins
 
@@ -285,7 +303,7 @@ Stand-ins start small programs named like real games, one after another, so that
 - You need the official Discord desktop app (Stable, PTB or Canary) on this PC. Discord counts the games for the account that is **logged in to the Discord app**, so log the app in to the account you want to level.
 - If the app is closed, BadgeMaxxer starts it and waits up to 120 seconds for it.
 
-1. **Game Time** > **Stand-ins (real games on the Discord desktop app)**.
+1. **Game Time** > **Recommended · Stand-ins (real games on the Discord desktop app)**.
 2. Pick one:
    - **Pick games & level**: pick games from the list (or **Search by name...**), then **Done**. Then **Same time for every game** or **Different time for each game**, and a level: `Level 1 · Dabbler (1h per game)`, `Level 2 · Regular (3h per game)`, `Level 3 · Grinder (10h per game)`, `Level 4 · No-Lifer (24h per game)` or **Custom...** (up to 24 h).
    - **Quick (random games, same hours each, one by one)**: starts at once with 3 random games at 10 h each, no questions.
@@ -403,7 +421,7 @@ Main menu > **HypeSquad Picker**. It runs in the same window and uses the token 
 
 ## Uninstall
 
-1. If you set up the Game Time daily task, remove it first. In BadgeMaxxer: **Game Time** > **Recommended · Endpoint run** > **Auto · send every day** > **Remove the daily task**. Or in PowerShell:
+1. If you set up the Game Time daily task, remove it first. In BadgeMaxxer: **Game Time** > **Endpoint run** > **Auto · send every day** > **Remove the daily task**. Or in PowerShell:
 
 ```powershell
 schtasks /Delete /TN "BadgeMaxxer Game Time" /F
@@ -553,7 +571,7 @@ BadgeMaxxer passes it on to the streamer window. If the path is wrong, Streaming
 ✗ game time · the stand-ins keep exiting on their own (antivirus?), stopping Game Time
 ```
 
-The stand-ins are small programs named like games, and some antivirus programs stop them. Use the [Endpoint run](#endpoint-run) instead, it starts no programs. Or, if you trust it, allow the folder `%USERPROFILE%\BadgeMaxxer\lib` in your antivirus.
+The stand-ins are small programs named like games, and some antivirus programs stop them. You can use the [Endpoint run](#endpoint-run) instead, it starts no programs, but Discord might not count it. Or, if you trust it, allow the folder `%USERPROFILE%\BadgeMaxxer\lib` in your antivirus.
 
 ### Window frozen
 
