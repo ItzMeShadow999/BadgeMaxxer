@@ -93,6 +93,11 @@ GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
 APP_VERSION = "1.4.0"
 HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
 HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
+GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
+try:
+    GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))
+except ValueError:
+    GITHUB_AUTOFILL_DELAY = 6.0
 HYPESQUAD_MENU = "HypeSquad Picker"
 HYPESQUAD_STOPS = ((144, 121, 222), (225, 113, 95), (63, 203, 179))  
 DATABASE_STORAGE_PATH = WORKSPACE_DIR / "data" / "games.json"
@@ -480,12 +485,183 @@ class Banner:
             except Exception:
                 pass
 
+    def crt_shutdown(self) -> None:
+        off = os.environ.get("BADGEMAXXER_NO_CRT", "").strip().lower() in ("1", "true", "yes")
+        cols, rows = shutil.get_terminal_size((120, 30))
+        if off or not sys.stdout.isatty() or cols < 10 or rows < 4:
+            self.clear_screen()
+            return
+        width, mid = cols - 1, rows // 2
+        white, beam, gold, deep = (255, 255, 255), (255, 244, 204), GOLD_STOPS[0], (92, 74, 10)
+
+        def mix(a: tuple, b: tuple, t: float) -> tuple:
+            t = max(0.0, min(1.0, t))
+            return tuple(int(x + (y - x) * t) // 4 * 4 for x, y in zip(a, b))
+
+        def blank() -> list:
+            return [[None] * width for _ in range(rows)]
+
+        def text(grid: list, y: int, x: int, s: str, color: tuple) -> None:
+            for i, ch in enumerate(s):
+                if 0 <= y < rows and 0 <= x + i < width:
+                    grid[y][x + i] = (ch, color)
+
+        def show(grid: list, delay: float = 0.0) -> None:
+            buf = ["\x1b[?2026h"]
+            for y, line in enumerate(grid):
+                buf.append(f"\x1b[{y + 1};1H{ANSI_RESET}\x1b[2K")
+                last, skip = None, 0
+                for cell in line:
+                    if cell is None:
+                        skip += 1
+                        continue
+                    if skip:
+                        buf.append(f"\x1b[{skip}C")
+                        skip = 0
+                    if cell[1] != last:
+                        last = cell[1]
+                        buf.append(gold_fg(last))
+                    buf.append(cell[0])
+            buf.append(ANSI_RESET + "\x1b[?2026l")
+            sys.stdout.write("".join(buf))
+            sys.stdout.flush()
+            time.sleep(delay)
+
+        def banner_cells() -> list:
+            lines = []
+            for raw in self.build(cols, rows):
+                color, cells = gold, []
+                for part in re.split(r"(\x1b\]8;;.*?\x1b\\|\x1b\[[0-9;]*m)", raw):
+                    if part.startswith("\x1b"):
+                        rgb = re.search(r"38;2;(\d+);(\d+);(\d+)", part)
+                        if rgb:
+                            color = tuple(map(int, rgb.groups()))
+                        continue
+                    cells += [None if ch == " " else (ch, color) for ch in part]
+                lines.append(cells[:width])
+            return lines
+
+        def braille(grid: list, cx: int, cy: int, dots: list, shade) -> None:
+            cells: dict = {}
+            for dx, dy, radius, angle in dots:
+                color = shade(radius, angle)
+                if color is None:
+                    continue
+                x, y = cx + dx, cy + dy
+                px, py = x // 2, y // 4
+                if 0 <= px < width and 0 <= py < rows:
+                    bit = (0x01, 0x02, 0x04, 0x40)[y % 4] if x % 2 == 0 else (0x08, 0x10, 0x20, 0x80)[y % 4]
+                    mask, best = cells.get((px, py), (0, color))
+                    cells[(px, py)] = (mask | bit, max(best, color, key=sum))
+            for (px, py), (mask, color) in cells.items():
+                grid[py][px] = (chr(0x2800 + mask), color)
+
+        def disc(radius: int, squash: float = 1.0) -> list:
+            tall = int(radius * squash) + 1
+            return [(x, y, math.hypot(x, y / squash), (math.atan2(y / squash, x) / math.tau + 0.25) % 1.0)
+                    for y in range(-tall, tall + 1) for x in range(-radius - 1, radius + 2)]
+
+        try:
+            sys.stdout.write("\x1b[r\x1b[?25l\x1b[?7l\x1b[2J\x1b[3J")
+            art = banner_cells()
+            pad = max(0, (rows - len(art) - 4) // 2)
+            left = max(0, (width - max(len(line) for line in art)) // 2)
+            base = blank()
+            for i, line in enumerate(art):
+                for x, cell in enumerate(line):
+                    if cell and pad + i < rows and left + x < width:
+                        base[pad + i][left + x] = cell
+                frame = [row[:] for row in base]
+                if pad + i + 1 < rows:
+                    text(frame, pad + i + 1, left, "▔" * min(len(line) or width, width - left), beam)
+                show(frame, 0.025)
+
+            bar_top = min(max(0, rows - 3), pad + len(art) + 1)
+            size = max(4, min(width - 4, 80))
+            start = (width - size) // 2
+            fill_for, started = 1.0, time.monotonic()
+            while True:
+                p = min(1.0, (time.monotonic() - started) / fill_for)
+                frame = [row[:] for row in base]
+                title = "CLOSING PROCESSES"
+                text(frame, bar_top, (width - len(title)) // 2, title, gold)
+                eighths = int(p * size * 8)
+                for i in range(size):
+                    part = min(8, max(0, eighths - i * 8))
+                    color = mix(GOLD_STOPS[1], beam, i / size) if part else deep
+                    text(frame, bar_top + 1, start + i, " ▏▎▍▌▋▊▉█"[part] if part else "░", color)
+                label = f"{int(p * 100):3d} %"
+                text(frame, bar_top + 2, max(0, (width - len(label)) // 2), label, GOLD_STOPS[1])
+                show(frame, 0.02)
+                if p >= 1.0:
+                    break
+            time.sleep(0.2)
+
+            for glow in (0.8, 0.4, 0.0):
+                show([[c and (c[0], mix(c[1], white, glow)) for c in row] for row in frame], 0.05)
+
+            steps = 16
+            for i in range(1, steps + 1):
+                t = i / steps
+                half = round(mid * (1 - t ** 2.2))
+                squeezed = blank()
+                zoom = mid / max(half, 0.5)
+                for y in range(max(0, mid - half), min(rows, mid + half + 1)):
+                    first = max(0, round(mid + (y - mid - 0.5) * zoom))
+                    source = frame[first:max(first + 1, round(mid + (y - mid + 0.5) * zoom))]
+                    dim = 0.3 if (y + i) % 3 == 0 else 0.0
+                    for x in range(width):
+                        cell = next((row[x] for row in source if row[x]), None)
+                        if cell:
+                            squeezed[y][x] = (cell[0], mix(mix(cell[1], beam, t * t), deep, dim))
+                if 0 <= mid - half < rows:
+                    text(squeezed, mid - half, 0, "▀" * width, mix(deep, white, t))
+                if mid + half < rows:
+                    text(squeezed, mid + half, 0, "▄" * width, mix(deep, white, t))
+                show(squeezed, 0.025)
+
+            steps = 18
+            for j in range(steps + 1):
+                span = max(2, round(width * (1 - j / steps) ** 2.2))
+                start = (width - span) // 2
+                line = blank()
+                for x in range(start, start + span):
+                    edge = abs((x - start) / max(1, span - 1) * 2 - 1)
+                    color = mix(white, gold, edge * edge)
+                    line[mid][x] = ("━", color)
+                    if edge < 0.8:
+                        if mid > 0:
+                            line[mid - 1][x] = ("▁", mix(color, (0, 0, 0), 0.5))
+                        if mid + 1 < rows:
+                            line[mid + 1][x] = ("▔", mix(color, (0, 0, 0), 0.5))
+                show(line, 0.018)
+
+            reach = max(8, min(rows * 2 - 2, width - 2))
+            ripple = disc(reach)
+            steps = 16
+            for k in range(1, steps + 1):
+                t = k / steps
+                wave = reach * (1 - (1 - t) ** 2)
+                after = blank()
+                braille(after, width, mid * 4 + 2, ripple,
+                        lambda r, a: mix(gold, (0, 0, 0), t) if abs(r - wave) < 1.4 * (1 - t) + 0.4 else None)
+                text(after, mid, width // 2, "●" if t < 0.5 else "·", mix(white, deep, t))
+                show(after, 0.035)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            try:
+                sys.stdout.write(ANSI_RESET + "\x1b[?2026l\x1b[?7h\x1b[2J\x1b[3J\x1b[H\x1b[?25h")
+                sys.stdout.flush()
+            except Exception:
+                pass
+
     def release(self) -> None:
         if sys.stdout.isatty():
             try:
                 if self.reserved:
                     sys.stdout.write(f"\x1b7\x1b[{shutil.get_terminal_size((120, 30)).lines};1H\x1b[2K\x1b8")
-                sys.stdout.write("\x1b[r\x1b[?25h")
+                sys.stdout.write("\x1b7\x1b[r\x1b8\x1b[?25h")
                 sys.stdout.flush()
             except Exception:
                 pass
@@ -1323,9 +1499,21 @@ class TerminalInterface:
     def _render_timestamp(self) -> str:
         return f"{self.COLOR_MUTED}{time.strftime('%H:%M:%S')}{self.COLOR_RESET}"
 
-    def write_status(self, symbol: str, target: str, message: str, color: str) -> None:
-        print(f"  {self._render_timestamp()} {symbol} {self.COLOR_TEXT}{target}{self.COLOR_RESET} "
-              f"{self.COLOR_MUTED}·{self.COLOR_RESET} {color}{message}{self.COLOR_RESET}")
+    def write_status(self, symbol: str, target: str, message: str, color: str, delay: float = 0.0) -> None:
+        line = (f"  {self._render_timestamp()} {symbol} {self.COLOR_TEXT}{target}{self.COLOR_RESET} "
+                f"{self.COLOR_MUTED}·{self.COLOR_RESET} {color}{message}{self.COLOR_RESET}")
+        if delay and sys.stdout.isatty():
+            for token in re.findall(r"\x1b\[[0-9;]*m|.", line):
+                sys.stdout.write(token)
+                if token[0] != "\x1b" and delay:
+                    sys.stdout.flush()
+                    try:
+                        time.sleep(delay)
+                    except KeyboardInterrupt:
+                        delay = 0.0
+            print()
+            return
+        print(line)
 
     def success(self, target: str, message: str) -> None:
         self.write_status(f"{self.COLOR_SUCCESS}✓{self.COLOR_RESET}", target, message, self.COLOR_SUCCESS)
@@ -1333,8 +1521,8 @@ class TerminalInterface:
     def dispatched(self, target: str, message: str) -> None:
         self.write_status(f"{self.COLOR_MUTED}·{self.COLOR_RESET} {self.COLOR_SUCCESS}posted{self.COLOR_RESET}", target, message, self.COLOR_SUCCESS)
 
-    def warning(self, target: str, message: str) -> None:
-        self.write_status(f"{self.COLOR_NOTICE}!{self.COLOR_RESET}", target, message, self.COLOR_NOTICE)
+    def warning(self, target: str, message: str, delay: float = 0.0) -> None:
+        self.write_status(f"{self.COLOR_NOTICE}!{self.COLOR_RESET}", target, message, self.COLOR_NOTICE, delay)
 
     def failure(self, target: str, message: str) -> None:
         self.write_status(f"{self.COLOR_ALERT}✗{self.COLOR_RESET}", target, message, self.COLOR_ALERT)
@@ -2219,6 +2407,615 @@ def can_open_browser() -> bool:
             or not isinstance(browser, webbrowser.GenericBrowser))
 
 
+def _find_github_buttons(img) -> list:
+    px = img.convert("RGB").load()
+    width, height = img.size
+    cell = 8
+    counts: dict = {}
+    for y in range(0, height, 2):
+        for x in range(0, width, 2):
+            r, g, b = px[x, y]
+            if g > r + 55 and g > b + 45 and 100 < g < 200 and r < 100:
+                key = (x // cell, y // cell)
+                counts[key] = counts.get(key, 0) + 1
+    solid = {k for k, n in counts.items() if n >= 5}
+    seen: set = set()
+    blobs = []
+    for start in solid:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack, members = [start], []
+        while stack:
+            cx, cy = stack.pop()
+            members.append((cx, cy))
+            for nxt in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                if nxt in solid and nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        xs = [m[0] for m in members]
+        ys = [m[1] for m in members]
+        bw = (max(xs) - min(xs) + 1) * cell
+        bh = (max(ys) - min(ys) + 1) * cell
+        if bw >= 56 and 16 <= bh <= 90 and len(members) * cell * cell >= 0.5 * bw * bh:
+            blobs.append((min(xs) * cell, min(ys) * cell, bw, bh))
+    return sorted(blobs, key=lambda blob: -blob[2] * blob[3])
+
+
+def _region_changed(before, after, box: tuple) -> bool:
+    from PIL import ImageChops
+    x, y, w, h = (max(0, int(v)) for v in box)
+    a = before.convert("L").crop((x, y, x + w, y + h))
+    b = after.convert("L").crop((x, y, x + w, y + h))
+    diff = ImageChops.difference(a, b).point(lambda v: 255 if v > 60 else 0)
+    return diff.histogram()[255] >= 40
+
+
+def _smooth_move(pyautogui, x: float, y: float) -> None:
+    x0, y0 = pyautogui.position()
+    dx, dy = x - x0, y - y0
+    dist = math.hypot(dx, dy)
+    if dist < 2:
+        pyautogui.moveTo(x, y, _pause=False)
+        return
+    duration = min(1.3, 0.4 + dist / 1600.0)
+    steps = max(30, int(duration * 140))
+    arc = min(28.0, dist * 0.05) * (1 if dx >= 0 else -1)
+    nx, ny = -dy / dist, dx / dist
+    for i in range(1, steps + 1):
+        t = i / steps
+        e = 4 * t * t * t if t < 0.5 else 1 - ((-2 * t + 2) ** 3) / 2
+        bend = math.sin(math.pi * t) * arc
+        pyautogui.moveTo(x0 + dx * e + nx * bend, y0 + dy * e + ny * bend, _pause=False)
+        time.sleep(duration / steps)
+    pyautogui.moveTo(x, y, _pause=False)
+
+
+def _smooth_click(pyautogui, x: float, y: float) -> None:
+    _smooth_move(pyautogui, x, y)
+    time.sleep(0.18)
+    pyautogui.click()
+
+
+def _hover_authorize(pyautogui, prev: tuple, scale: float) -> None:
+    time.sleep(2)
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        try:
+            blobs = _find_github_buttons(pyautogui.screenshot())
+        except Exception:
+            return
+        for bx, by, bw, bh in blobs:
+            if abs(bx - prev[0]) > 20 or abs(by - prev[1]) > 20 or abs(bw - prev[2]) > 20:
+                _smooth_move(pyautogui, (bx + bw / 2) / scale, (by + bh / 2) / scale)
+                if DetectingTag.current is not None:
+                    DetectingTag.current.update("Click this", "2ea043", still=True)
+                time.sleep(1.5)
+                return
+        time.sleep(0.5)
+
+
+def _github_vision_autoclick(T: "TerminalInterface", pyautogui, user_code: str) -> bool:
+    if importlib.util.find_spec("PIL") is None:
+        if not _install_package("pillow"):
+            return False
+        importlib.invalidate_caches()
+    chars = user_code.replace("-", "").upper()
+    small_clicked = False
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        try:
+            shot = pyautogui.screenshot()
+            scale = shot.width / max(1, pyautogui.size().width)
+            blobs = _find_github_buttons(shot)
+        except Exception as exc:
+            T.warning("github", f"could not read the screen ({exc})")
+            return False
+        if not blobs:
+            time.sleep(1)
+            continue
+        bx, by, bw, bh = blobs[0]
+        if DetectingTag.current is not None:
+            DetectingTag.current.update("Autofilling", "0fbf3e")
+        if bw / bh >= 5.5:
+            pyautogui.write(chars, interval=0.09)
+            time.sleep(0.6)
+            area = (bx - 10, by - 130, bw + 20, 115)
+            if not _region_changed(shot, pyautogui.screenshot(), area):
+                f = bh / 46.0
+                T.warning("github", "code did not land, typing it again")
+                _smooth_click(pyautogui, (bx + 24 * f) / scale, (by - 48 * f) / scale)
+                time.sleep(0.3)
+                pyautogui.hotkey("command" if sys.platform == "darwin" else "ctrl", "a")
+                pyautogui.write(chars, interval=0.09)
+                time.sleep(0.6)
+            _smooth_click(pyautogui, (bx + bw / 2) / scale, (by + bh / 2) / scale)
+            _hover_authorize(pyautogui, (bx, by, bw, bh), scale)
+            return True
+        if not small_clicked:
+            small_clicked = True
+            _smooth_click(pyautogui, (bx + bw / 2) / scale, (by + bh / 2) / scale)
+            time.sleep(3)
+            continue
+        time.sleep(1)
+    return False
+
+
+_DETECTING_TAG_CS = r"""
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+public class DetectingTagForm : Form
+{
+    [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X; public int Y; }
+    [StructLayout(LayoutKind.Sequential)] struct NativeSize { public int Width; public int Height; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] struct Blend { public byte Op; public byte Flags; public byte Alpha; public byte Format; }
+
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref NativePoint pptDst, ref NativeSize psize,
+        IntPtr hdcSrc, ref NativePoint pptSrc, int crKey, ref Blend pblend, int dwFlags);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+
+    static string pending;
+    string label;
+    Color back = Color.FromArgb(24, 148, 247);
+    int ticks;
+    int alpha;            // 0..255: fades in at start, fades out when the parent closes stdin
+    bool still;           // static label (no bouncing dots)
+    float textWidth;
+    static volatile bool closeRequested;
+    bool smooth = true;   // per-pixel alpha (anti-aliased edges); falls back to a clipped window if Windows refuses it
+    Font font;
+    System.Windows.Forms.Timer timer;
+
+    public DetectingTagForm(string text)
+    {
+        label = text;
+        font = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel);
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = back;
+        Fit();
+        Point start = Cursor.Position;
+        Location = new Point(start.X + 24, start.Y + 28);
+        timer = new System.Windows.Forms.Timer();
+        timer.Interval = 15;
+        timer.Tick += Follow;
+        timer.Start();
+    }
+
+    static StringFormat Format()
+    {
+        StringFormat sf = new StringFormat(StringFormat.GenericTypographic);
+        sf.Alignment = StringAlignment.Near;
+        sf.LineAlignment = StringAlignment.Center;
+        return sf;
+    }
+
+    static GraphicsPath Capsule(int width, int height)
+    {
+        GraphicsPath path = new GraphicsPath();
+        path.AddArc(0, 0, height, height, 90, 180);
+        path.AddArc(width - height, 0, height, height, 270, 180);
+        path.CloseFigure();
+        return path;
+    }
+
+    // size the pill to its text
+    void Fit()
+    {
+        using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+        using (StringFormat sf = Format())
+        {
+            textWidth = g.MeasureString(label, font, 10000, sf).Width;
+        }
+        ClientSize = new Size((int)Math.Ceiling(textWidth) + 32 + (still ? 0 : 30), 32);
+        if (!smooth)
+        {
+            using (GraphicsPath path = Capsule(ClientSize.Width, ClientSize.Height)) { Region = new Region(path); }
+        }
+    }
+
+    void DrawPill(Graphics g, int width, int height)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using (GraphicsPath path = Capsule(width, height))
+        using (SolidBrush fill = new SolidBrush(back))
+        {
+            g.FillPath(fill, path);
+        }
+        using (StringFormat sf = Format())
+        {
+            g.DrawString(label, font, Brushes.White, new RectangleF(16, 0, width - 16, height), sf);
+        }
+        if (still) { return; }
+        // three dots that hop one after another, like a chat "typing" bubble
+        double phase = ticks * 0.13;
+        float x = 16 + textWidth + 8;
+        for (int i = 0; i < 3; i++)
+        {
+            double lift = Math.Max(0.0, Math.Sin(phase - i * 0.9));
+            float y = height / 2f + 2f - (float)(lift * 5.0);
+            using (SolidBrush dot = new SolidBrush(Color.FromArgb((int)(140 + 115 * lift), 255, 255, 255)))
+            {
+                g.FillEllipse(dot, x + i * 9f, y - 2.5f, 5f, 5f);
+            }
+        }
+    }
+
+    // hand Windows a premultiplied ARGB picture of the pill, so its rounded edge and text blend smoothly
+    bool Push()
+    {
+        int width = ClientSize.Width, height = ClientSize.Height;
+        IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, hBitmap = IntPtr.Zero, old = IntPtr.Zero;
+        try
+        {
+            using (Bitmap bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    DrawPill(g, width, height);
+                }
+                hBitmap = bmp.GetHbitmap(Color.FromArgb(0));
+            }
+            screenDc = GetDC(IntPtr.Zero);
+            memDc = CreateCompatibleDC(screenDc);
+            old = SelectObject(memDc, hBitmap);
+            NativePoint dst = new NativePoint(); dst.X = Left; dst.Y = Top;
+            NativeSize size = new NativeSize(); size.Width = width; size.Height = height;
+            NativePoint src = new NativePoint();
+            Blend blend = new Blend(); blend.Op = 0; blend.Flags = 0; blend.Alpha = (byte)alpha; blend.Format = 1;
+            return UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, 2);
+        }
+        catch (Exception) { return false; }
+        finally
+        {
+            try
+            {
+                if (memDc != IntPtr.Zero) { if (old != IntPtr.Zero) { SelectObject(memDc, old); } DeleteDC(memDc); }
+                if (hBitmap != IntPtr.Zero) { DeleteObject(hBitmap); }
+                if (screenDc != IntPtr.Zero) { ReleaseDC(IntPtr.Zero, screenDc); }
+            }
+            catch (Exception) { }
+        }
+    }
+
+    void Redraw()
+    {
+        if (!IsHandleCreated) { return; }
+        if (smooth && !Push())
+        {
+            smooth = false;
+            Fit();
+        }
+        if (!smooth) { Opacity = 0.97 * alpha / 255.0; Invalidate(); }
+    }
+
+    // "text|rrggbb" from the parent: new label and colour
+    void Apply(string command)
+    {
+        string[] parts = command.Split('|');
+        label = parts[0];
+        still = parts.Length > 2 && parts[2].Trim() == "1";
+        if (parts.Length > 1)
+        {
+            try { back = ColorTranslator.FromHtml("#" + parts[1].Trim()); BackColor = back; } catch (Exception) { }
+        }
+        Fit();
+        Redraw();
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            // no-activate, tool window (no taskbar entry), click-through, layered (per-pixel alpha)
+            cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000020 | 0x00080000;
+            return cp;
+        }
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { SetWindowDisplayAffinity(Handle, 0x11); } catch (Exception) { }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        Redraw();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        if (smooth) { return; }
+        e.Graphics.Clear(back);
+        DrawPill(e.Graphics, ClientSize.Width, ClientSize.Height);
+    }
+
+    void Follow(object sender, EventArgs e)
+    {
+        string command = Interlocked.Exchange(ref pending, null);
+        if (command != null && command.Trim().Length > 0) { Apply(command.Trim()); }
+        Point p = Cursor.Position;
+        Location = new Point(p.X + 24, p.Y + 28);
+        ticks++;
+        bool changed = !still && ticks % 2 == 0;
+        int goal = closeRequested ? 0 : 255;
+        if (alpha != goal)
+        {
+            alpha = closeRequested ? Math.Max(0, alpha - 16) : Math.Min(255, alpha + 24);
+            changed = true;
+        }
+        if (closeRequested && alpha == 0) { Environment.Exit(0); }
+        if (changed) { Redraw(); }
+        if (ticks % 40 == 0) { TopMost = true; }
+    }
+
+    public static void Run(string text)
+    {
+        try { SetProcessDPIAware(); } catch (Exception) { }
+        Application.EnableVisualStyles();
+        DetectingTagForm form = new DetectingTagForm(text);
+        Thread watch = new Thread(new ThreadStart(delegate()
+        {
+            try
+            {
+                string line;
+                while ((line = Console.In.ReadLine()) != null) { Interlocked.Exchange(ref pending, line); }
+            }
+            catch (Exception) { }
+            closeRequested = true;      // the form fades out and exits by itself, this is only the safety net
+            Thread.Sleep(1500);
+            Environment.Exit(0);
+        }));
+        watch.IsBackground = true;
+        watch.Start();
+        Application.Run(form);
+    }
+}
+"""
+
+
+_DETECTING_TAG_TK = r"""
+import sys, threading, math
+try:
+    import tkinter as tk
+    import tkinter.font as tkfont
+    root = tk.Tk()
+except Exception as exc:
+    sys.stderr.write(type(exc).__name__ + ": " + str(exc) + "\n")
+    sys.exit(2)
+pending = []
+
+
+def watch():
+    try:
+        while True:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            pending.append(line.strip())
+    except Exception:
+        pass
+    pending.append(None)
+
+
+threading.Thread(target=watch, daemon=True).start()
+face = ("Helvetica", 11, "bold")
+font = tkfont.Font(root=root, family=face[0], size=face[1], weight=face[2])
+state = {"text": sys.argv[1] if len(sys.argv) > 1 else "Detecting", "tick": 0, "still": False,
+         "alpha": 0.0, "closing": False}
+h, pad = 32, 16
+root.withdraw()
+root.overrideredirect(True)
+root.attributes("-topmost", True)
+try:
+    root.attributes("-alpha", 0.0)
+except tk.TclError:
+    pass
+canvas = tk.Canvas(root, height=h, highlightthickness=0, bd=0, bg="#1894F7")
+canvas.pack()
+label = canvas.create_text(pad, h // 2, anchor="w", fill="white", font=face)
+dots = [canvas.create_oval(0, 0, 0, 0, fill="white", outline="") for _ in range(3)]
+
+
+def hop():
+    x = pad + font.measure(state["text"]) + 8
+    for i, dot in enumerate(dots):
+        if state["still"]:
+            canvas.itemconfigure(dot, state="hidden")
+            continue
+        lift = max(0.0, math.sin(state["tick"] * 0.13 - i * 0.9))
+        y = h / 2 + 2 - lift * 5
+        tone = int(200 + 55 * lift)
+        canvas.coords(dot, x + i * 9, y - 2.5, x + i * 9 + 5, y + 2.5)
+        canvas.itemconfigure(dot, state="normal", fill="#%02x%02x%02x" % (tone, tone, tone))
+
+
+def fit():
+    canvas.configure(width=font.measure(state["text"]) + pad * 2 + (0 if state["still"] else 30))
+    canvas.itemconfigure(label, text=state["text"])
+    hop()
+
+
+def follow():
+    while pending:
+        command = pending.pop(0)
+        if command is None:
+            state["closing"] = True
+            continue
+        name, _, rest = command.partition("|")
+        color, _, flag = rest.partition("|")
+        if name:
+            state["text"] = name
+            state["still"] = flag.strip() == "1"
+            if color.strip():
+                try:
+                    canvas.configure(bg="#" + color.strip())
+                except tk.TclError:
+                    pass
+            fit()
+    try:
+        root.geometry("+%d+%d" % (root.winfo_pointerx() + 24, root.winfo_pointery() + 28))
+        state["tick"] += 1
+        goal = 0.0 if state["closing"] else 1.0
+        if state["alpha"] != goal:
+            step = -0.065 if state["closing"] else 0.09
+            state["alpha"] = min(1.0, max(0.0, state["alpha"] + step))
+            try:
+                root.attributes("-alpha", state["alpha"])
+            except tk.TclError:
+                state["alpha"] = goal
+        if state["closing"] and state["alpha"] <= 0.0:
+            root.quit()
+            return
+        if not state["still"] and state["tick"] % 2 == 0:
+            hop()
+        if state["tick"] % 40 == 0:
+            root.lift()
+    except tk.TclError:
+        root.quit()
+        return
+    root.after(15, follow)
+
+
+fit()
+root.geometry("+%d+%d" % (root.winfo_pointerx() + 24, root.winfo_pointery() + 28))
+root.update_idletasks()
+root.deiconify()
+follow()
+root.mainloop()
+"""
+
+
+class DetectingTag:
+
+    current: "DetectingTag | None" = None
+
+    def __init__(self, text: str = "Detecting") -> None:
+        self.text = text
+        self.proc: subprocess.Popen | None = None
+
+    def start(self) -> str:
+        if self.proc is not None:
+            return ""
+        if os.name == "nt":
+            script = ("$ErrorActionPreference = 'Stop'\n"
+                      "Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'\n"
+                      + _DETECTING_TAG_CS + "\n'@\n"
+                      f"[DetectingTagForm]::Run('{self.text}')\n")
+            encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+            command = ["powershell", "-NoProfile", "-NonInteractive", "-STA", "-OutputFormat", "Text",
+                       "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded]
+            extra = {"creationflags": subprocess.CREATE_NO_WINDOW}
+        elif sys.platform.startswith("linux"):
+            if not os.environ.get("DISPLAY"):
+                return "the Detecting tag needs an X11 desktop (no DISPLAY found)"
+            if importlib.util.find_spec("tkinter") is None:
+                return ("the Detecting tag needs tkinter, install it with: sudo apt install python3-tk (Debian/Ubuntu), "
+                        "sudo dnf install python3-tkinter (Fedora) or sudo pacman -S tk (Arch)")
+            command = [sys.executable, "-c", _DETECTING_TAG_TK, self.text]
+            extra = {"start_new_session": True}
+        else:
+            return ""
+        try:
+            self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL, **extra)
+        except OSError as exc:
+            return f"could not start the Detecting tag ({exc})"
+        DetectingTag.current = self
+        return ""
+
+    def update(self, text: str, color: str, still: bool = False) -> None:
+        if self.proc is None or text == self.text:
+            return
+        self.text = text
+        try:
+            self.proc.stdin.write(f"{text}|{color}|{int(still)}\n".encode("ascii"))
+            self.proc.stdin.flush()
+        except (OSError, ValueError):
+            pass
+
+    def stop(self) -> None:
+        proc, self.proc = self.proc, None
+        if DetectingTag.current is self:
+            DetectingTag.current = None
+        if proc is None:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def autotype_github_code(T: "TerminalInterface", user_code: str) -> bool:
+    if importlib.util.find_spec("pyautogui") is None:
+        if not _install_package("pyautogui"):
+            return False
+        importlib.invalidate_caches()
+    try:
+        import pyautogui
+    except (Exception, SystemExit):
+        return False
+    pyautogui.FAILSAFE = True
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+    T.log(f"{T.COLOR_PRIMARY}Hands off the mouse and keyboard{T.COLOR_TEXT} while the code is entered "
+          f"{T.COLOR_MUTED}(mouse into a screen corner aborts){T.COLOR_TEXT}")
+    tag = DetectingTag()
+    try:
+        screen = pyautogui.size()
+        _smooth_move(pyautogui, screen.width / 2, screen.height / 2)
+        problem = tag.start()
+        if problem:
+            T.warning("tag", problem)
+        time.sleep(GITHUB_AUTOFILL_DELAY)
+        if _github_vision_autoclick(T, pyautogui, user_code):
+            return True
+        T.warning("github", "could not find the GitHub buttons on screen, typing the code instead")
+        pyautogui.write(user_code.replace("-", "").upper(), interval=0.09)
+        time.sleep(0.5)
+        pyautogui.press("enter")
+    except Exception as exc:
+        T.warning("github", f"could not type the code ({exc}), paste it from your clipboard")
+        return False
+    finally:
+        tag.stop()
+    return True
+
+
 def github_device_login(T: "TerminalInterface") -> str:
     st, d = _github_request("https://github.com/login/device/code", data={"client_id": GITHUB_CLIENT_ID, "scope": ""}, accept="application/json")
     if st != 200 or not isinstance(d, dict) or "device_code" not in d:
@@ -2229,11 +3026,19 @@ def github_device_login(T: "TerminalInterface") -> str:
     T.log(f"Open {T.COLOR_PRIMARY}{url}{T.COLOR_TEXT} and enter the code {T.COLOR_PRIMARY}{d['user_code']}{T.COLOR_TEXT}")
     copied = copy_to_clipboard(str(d["user_code"]))
     opened = False
+    auto = False
     if can_open_browser():
+        if not GITHUB_AUTOFILL_OFF:
+            auto = arrow_menu("Auto-type the code", ["Yes (I am logged in to GitHub in my browser)", "No (I will paste it)"]) == 0
         try:
             opened = webbrowser.open(url)
         except Exception:
             pass
+    if opened and auto:
+        if autotype_github_code(T, str(d["user_code"])):
+            T.success("github", "code entered, click Authorize in the browser if it asks")
+            copied = False
+            opened = False
     if opened and copied:
         T.log("The page is opening in your browser and the code is in your clipboard, paste it there.")
     elif opened:
@@ -3590,7 +4395,7 @@ class ApplicationController:
             choice = arrow_menu("Select what badge to level", options)
             print()
             if choice is None or choice == 9:
-                BANNER.clear_screen()
+                BANNER.crt_shutdown()
                 break
             presence.set("Leveling badges")
             if choice == 0:
@@ -3621,12 +4426,12 @@ def execute_entrypoint() -> None:
     try:
         ApplicationController().start()
     except KeyboardInterrupt:
-        BANNER.clear_screen()
-        TerminalInterface().warning("exit", "Execution halted by user.")
+        BANNER.crt_shutdown()
+        TerminalInterface().warning("exit", "Execution halted by user.", delay=0.03)
     except EOFError:
         if sys.stdin.isatty():
-            BANNER.clear_screen()
-            TerminalInterface().warning("exit", "Execution halted by user.")
+            BANNER.crt_shutdown()
+            TerminalInterface().warning("exit", "Execution halted by user.", delay=0.03)
             return
         print()
         TerminalInterface().warning("exit", "No interactive terminal (stdin closed). Run BadgeMaxxer from a terminal window.")
