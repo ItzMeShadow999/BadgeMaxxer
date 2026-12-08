@@ -156,7 +156,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
 
   Installing system packages: python3-venv ffmpeg ...
   System packages installed: python3-venv ffmpeg
-  Release v1.3.10, fetching SHA256SUMS ...
+  Release v1.4.0, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 0f3f62e6e909d88b...)
   ...
@@ -200,7 +200,7 @@ less install.sh
 sh install.sh
 ```
 
-To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.3.10 sh install.sh`.
+To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.4.0 sh install.sh`.
 
 ## First start
 
@@ -782,7 +782,7 @@ More problems and fixes for all systems: [Troubleshooting](troubleshooting.md).
 `Could not load release checksums, nothing was installed: could not find the latest release on github.com. ...`: the installer could not reach GitHub. Check your internet connection and run the install command again. If it keeps failing, name the version yourself. Take the newest tag from https://github.com/ItzMeShadow999/BadgeMaxxer/releases, for example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.3.10 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
 ```
 
 `Could not install <file> : download failed` or `... checksum mismatch ...` means a file did not arrive or arrived broken. Nothing was changed, run the install command again.

@@ -650,5 +650,5 @@ More error messages for all systems: [Troubleshooting](troubleshooting.md).
 - Fix: check the internet connection and try again. Or name the version yourself: look up the newest tag on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases), type it like this (with that tag), then the five install lines again:
 
   ```
-  export BADGEMAXXER_TAG=v1.3.10
+  export BADGEMAXXER_TAG=v1.4.0
   ```

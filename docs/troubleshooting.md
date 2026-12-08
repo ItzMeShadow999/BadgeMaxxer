@@ -131,12 +131,12 @@ Could not load release checksums, nothing was installed: could not find the late
 
 1. Open https://github.com/ItzMeShadow999/BadgeMaxxer/releases in a browser on the same device. If the page does not load, fix the connection first: try another network, or turn a VPN off (or on).
 2. Run the install command again (see [Installer says HTTP 403](#installer-says-http-403) for the commands).
-3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.3.10`. Replace `v1.3.10` below with it.
+3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.4.0`. Replace `v1.4.0` below with it.
 
    Windows (PowerShell), two commands:
 
    ```powershell
-   $env:BADGEMAXXER_TAG = "v1.3.10"
+   $env:BADGEMAXXER_TAG = "v1.4.0"
    ```
 
    ```powershell
@@ -148,13 +148,13 @@ Could not load release checksums, nothing was installed: could not find the late
    Linux, macOS (Terminal):
 
    ```sh
-   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.3.10 sh
+   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
    ```
 
    Termux: first this line, then the [short lines](#commands-break-on-a-phone):
 
    ```sh
-   export BADGEMAXXER_TAG=v1.3.10
+   export BADGEMAXXER_TAG=v1.4.0
    ```
 
 Name the newest version. An older one can miss files the installer expects, then you get a [checksum error](#installer-checksum-error).

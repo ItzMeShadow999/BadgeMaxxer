@@ -64,7 +64,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
   BadgeMaxxer installer
 
   Streaming needs Node.js 22.18 or newer and ffmpeg. Install with Homebrew (https://brew.sh): brew install node ffmpeg
-  Release v1.3.10, fetching SHA256SUMS ...
+  Release v1.4.0, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 a149692ac960f6d3...)
   ...
@@ -88,10 +88,10 @@ The yellow line `Streaming needs Node.js 22.18 or newer and ffmpeg ...` is a hin
 
 ### A specific version
 
-To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.3.10` is only an example:
+To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.4.0` is only an example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.3.10/install.sh | BADGEMAXXER_TAG=v1.3.10 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.0/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
 ```
 
 ## First start
