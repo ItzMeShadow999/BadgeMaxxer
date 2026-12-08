@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import importlib.util
 import json
 import os
@@ -11,13 +12,18 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol, Sequence
+from xml.sax.saxutils import escape as xml_escape
 
 WORKSPACE_DIR = Path(__file__).resolve().parent.parent
 PROGRESS_PATH = Path(__file__).resolve().parent / "gametime_auto.json"
 LOCK_PATH = Path(__file__).resolve().parent / "gametime_auto.lock"
 STANDINS_SCRIPT = Path(__file__).resolve().parent / "StandIns.py"
+LAUNCHER_PATH = Path(__file__).resolve().parent / "gametime_run.cmd"
+TASK_XML_PATH = Path(__file__).resolve().parent / "gametime_task.xml"
 
 AUTO_GAME_HOURS = 0.472
 AUTO_DAILY_HOURS = 24.0
@@ -43,19 +49,39 @@ HOST: Any = None
 
 
 def setup(host: Any) -> None:
-    """BadgeMaxxer.py calls this once after loading. The host (arrow_menu and the other shared helpers) is also handed to StandIns.py."""
     global HOST
     HOST = host
 
 
 def _main_module(app: Any) -> Any:
-    """The BadgeMaxxer.py module the app object comes from, for its credential and ingestion helpers."""
     return sys.modules[type(app).__module__]
 
 
-class AutoProgress:
-    """Where the daily runs stopped, kept next to this file so every run continues from there."""
+def _prepare_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetStdHandle.restype = wintypes.HANDLE
+            kernel32.GetStdHandle.argtypes = [wintypes.DWORD]
+            kernel32.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel32.SetConsoleMode.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            for handle_id in (-11, -12):
+                handle = kernel32.GetStdHandle(wintypes.DWORD(handle_id & 0xFFFFFFFF))
+                mode = wintypes.DWORD()
+                if handle and kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+                    kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+        except Exception:
+            pass
 
+
+class AutoProgress:
     def __init__(self, path: Path = PROGRESS_PATH) -> None:
         self.path = path
         self.index = 0
@@ -67,6 +93,7 @@ class AutoProgress:
         self.last_result = ""
         self.day = ""
         self.day_hours = 0.0
+        self.attempt_day = ""
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             self.day = str(data.get("day", ""))
@@ -78,13 +105,14 @@ class AutoProgress:
             self.runs = max(0, int(data.get("runs", 0)))
             self.updated = str(data.get("updated", ""))
             self.last_result = str(data.get("last_result", ""))
+            self.attempt_day = str(data.get("attempt_day", ""))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 
     def save(self) -> None:
         data = {"index": self.index, "last_id": self.last_id, "games": self.games, "hours": round(self.hours, 4),
                 "runs": self.runs, "updated": self.updated, "last_result": self.last_result,
-                "day": self.day, "day_hours": round(self.day_hours, 4)}
+                "day": self.day, "day_hours": round(self.day_hours, 4), "attempt_day": self.attempt_day}
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -93,7 +121,6 @@ class AutoProgress:
             pass
 
     def resume_index(self, titles: Sequence[DetectableTitle]) -> int:
-        """Position of the next title, found again by the last title's id when the catalog changed."""
         idx = min(self.index, len(titles))
         if self.last_id and idx > 0 and titles[idx - 1].title_id != self.last_id:
             for pos, title in enumerate(titles):
@@ -105,7 +132,6 @@ class AutoProgress:
         return self.day_hours if self.day == time.strftime("%Y-%m-%d") else 0.0
 
     def titles_left_today(self) -> int:
-        """Whole titles that still fit in today's 24 h (the small epsilon keeps exact multiples from rounding down)."""
         return max(0, int((AUTO_DAILY_HOURS - self.hours_today() + 1e-9) // AUTO_GAME_HOURS))
 
     def mark(self, position: int, title: DetectableTitle, ran_hours: float, credited: bool,
@@ -123,8 +149,6 @@ class AutoProgress:
 
 
 class RunLock:
-    """One Game Time run at a time, so a manual run cannot collide with the scheduled one."""
-
     def __init__(self, path: Path = LOCK_PATH) -> None:
         self.path = path
         self.fh: Any = None
@@ -179,7 +203,6 @@ class GameTime:
         return self.app.state
 
     def game_time_menu(self) -> None:
-        """Entry point of the 'Game Time' main menu item: the stand-in games (Recommended) or the endpoint run (might not work)."""
         T = self.terminal
         arrow_menu = getattr(HOST, "arrow_menu", None)
         if arrow_menu is None:
@@ -211,7 +234,6 @@ class GameTime:
             return
 
     def _endpoint_menu(self) -> bool:
-        """Manual run or the daily task. True after a manual run, so the caller goes back to the main menu."""
         T = self.terminal
         while True:
             T.display_header()
@@ -229,7 +251,6 @@ class GameTime:
             self._auto_menu()
 
     def _auto_menu(self) -> None:
-        """Set up, remove or check the daily task (Windows Task Scheduler, Linux cron)."""
         T = self.terminal
         bm = _main_module(self.app)
         while True:
@@ -253,7 +274,6 @@ class GameTime:
             self.app._pause("go back")
 
     def _load_standins(self) -> Any:
-        """Load GameTime/StandIns.py next to this file, None (after saying why) when it cannot be used."""
         T = self.terminal
         if self._standins is not None:
             return self._standins
@@ -284,6 +304,9 @@ class GameTime:
             T.failure("game time", "another Game Time run is already active")
             return EXIT_BUSY
         try:
+            attempt = AutoProgress()
+            attempt.attempt_day = time.strftime("%Y-%m-%d")
+            attempt.save()
             return self._run_locked()
         finally:
             lock.release()
@@ -361,7 +384,6 @@ class GameTime:
         return done, False
 
     def _check_token(self, bm: Any) -> bool:
-        """True when Discord still accepts the saved token. Network errors are raised."""
         try:
             self.state.fetched_at = 0
             self.app._renew_session()
@@ -372,7 +394,6 @@ class GameTime:
             return False
 
     def _prepare_credentials(self, bm: Any) -> bool:
-        """Reuse the saved token while it is valid, fetch a new cookie on every run."""
         T = self.terminal
         state = self.state
         tries = 0
@@ -402,10 +423,6 @@ class GameTime:
         return self._fresh_cookie(bm) and bool(self.app._ensure_runtime_readiness())
 
     def _fresh_cookie(self, bm: Any) -> bool:
-        """Fetch new base cookies from discord.com on every run, nothing is asked.
-
-        A cf_clearance cookie saved earlier is kept (Discord's own fetch never returns one), a failed fetch keeps the saved cookie.
-        """
         T = self.terminal
         saved = self.state.cookie or ""
         T.log("fetching a fresh cookie from discord.com...")
@@ -440,7 +457,6 @@ def _console_python() -> str:
 
 
 def _read_crontab() -> list[str]:
-    """Lines of the user's crontab, empty when there is none. Raises OSError when it cannot be read."""
     if not shutil.which("crontab"):
         raise OSError("crontab was not found, install cron first")
     result = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
@@ -458,6 +474,22 @@ def _write_crontab(lines: list[str]) -> None:
         raise OSError("could not write the crontab: " + (result.stderr or result.stdout).strip())
 
 
+def _cron_running() -> bool | None:
+    if not shutil.which("systemctl"):
+        return None
+    known = False
+    for unit in ("cron", "crond", "cronie"):
+        try:
+            result = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
+        except OSError:
+            return None
+        state = result.stdout.strip()
+        if state == "active":
+            return True
+        known = known or state in ("inactive", "failed", "activating", "unknown")
+    return False if known else None
+
+
 def _load_main_module() -> Any:
     path = WORKSPACE_DIR / "BadgeMaxxer.py"
     if not path.is_file():
@@ -471,8 +503,16 @@ def _load_main_module() -> Any:
     return module
 
 
+def _cron_path() -> str:
+    folders = [str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin", str(Path.home() / ".local" / "bin")]
+    seen: list[str] = []
+    for folder in folders:
+        if folder and folder not in seen:
+            seen.append(folder)
+    return ":".join(seen)
+
+
 def _install_cron(when: str, script: Path, bm: Any = None) -> int:
-    """Daily cron job that opens a terminal window, so a token prompt has somewhere to appear."""
     try:
         existing = _read_crontab()
     except OSError as exc:
@@ -484,25 +524,163 @@ def _install_cron(when: str, script: Path, bm: Any = None) -> int:
         print("No graphical terminal was found. Run --install from a desktop session, the daily run opens a terminal window for the token prompt.")
         return EXIT_FAILED
     uid = os.getuid()
-    env = {"XDG_RUNTIME_DIR": f"/run/user/{uid}", "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus"}
+    env = {"PATH": _cron_path(),
+           "XDG_RUNTIME_DIR": f"/run/user/{uid}",
+           "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus"}
     if os.environ.get("DISPLAY"):
         env["DISPLAY"] = os.environ["DISPLAY"]
     if os.environ.get("WAYLAND_DISPLAY"):
         env["WAYLAND_DISPLAY"] = os.environ["WAYLAND_DISPLAY"]
+    if os.environ.get("XAUTHORITY"):
+        env["XAUTHORITY"] = os.environ["XAUTHORITY"]
     if "DISPLAY" not in env and "WAYLAND_DISPLAY" not in env:
         env["DISPLAY"] = ":0"
-    argv = [*terminal, "sh", "-c", 'cd "$0" && exec "$@"', str(script.parent), sys.executable, str(script), "--run"]
-    hour, minute = when.split(":")
+    argv = [*terminal, "sh", "-c", 'cd "$0" && exec "$@"', str(WORKSPACE_DIR), sys.executable, str(script), "--run"]
+    minute = when.split(":")[1]
     command = " ".join([f"{k}={shlex.quote(v)}" for k, v in env.items()] + [shlex.quote(a) for a in argv])
-    line = f"{int(minute)} {int(hour)} * * * {command} {CRON_MARK}".replace("%", "\\%")
+    check = f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} --due {when}"
+    line = f"{int(minute)} * * * * {check} && {command} {CRON_MARK}".replace("%", "\\%")
     try:
         _write_crontab([ln for ln in existing if CRON_MARK not in ln] + [line])
+        written = any(CRON_MARK in ln for ln in _read_crontab())
     except OSError as exc:
         print(str(exc))
         return EXIT_FAILED
-    print(f"Added a daily cron job at {when} ('{CRON_MARK[2:]}').")
+    if not written:
+        print("The crontab was written but the job is not listed, check it with: crontab -l")
+        return EXIT_FAILED
+    print(f"Added a cron job ('{CRON_MARK[2:]}'): it checks every hour at minute {minute} and opens the terminal once a day, from {when} on.")
     print("It opens a terminal window while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
           f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
+    if _cron_running() is False:
+        print("Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (or crond on Fedora and Arch).")
+    print("If the PC was off at that time, the next hourly check after it is on and logged in runs the batch.")
+    print(f"Remove it with: python \"{script}\" --remove")
+    return EXIT_OK
+
+
+def _write_launcher() -> Path:
+    def esc(value: object) -> str:
+        return str(value).replace("%", "%%")
+    lines = [
+        "@echo off",
+        "chcp 65001 >nul",
+        "title BadgeMaxxer Game Time",
+        f'cd /d "{esc(WORKSPACE_DIR)}"',
+        f'"{esc(_console_python())}" "{esc(Path(__file__).resolve())}" --run',
+        "if errorlevel 9009 pause",
+        "",
+    ]
+    LAUNCHER_PATH.write_text("\r\n".join(lines), encoding="utf-8", newline="")
+    return LAUNCHER_PATH
+
+
+def _next_start(when: str) -> str:
+    hour, minute = (int(part) for part in when.split(":"))
+    now = datetime.now()
+    start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if start <= now:
+        start += timedelta(days=1)
+    return start.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def _task_xml(when: str, launcher: Path) -> str:
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>{xml_escape(SCHEDULE_NAME)}</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>{_next_start(when)}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{xml_escape(str(launcher))}</Command>
+      <WorkingDirectory>{xml_escape(str(WORKSPACE_DIR))}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _windows_task_info() -> dict[str, str] | None:
+    result = subprocess.run(["schtasks", "/Query", "/TN", SCHEDULE_NAME, "/FO", "CSV", "/V", "/NH"], capture_output=True, text=True)
+    if result.returncode != 0:
+        return None
+    for row in csv.reader(result.stdout.splitlines()):
+        if len(row) >= 7:
+            return {"next": row[2], "status": row[3], "last_run": row[5], "last_result": row[6]}
+    return {}
+
+
+def _install_windows(when: str, script: Path) -> int:
+    try:
+        launcher = _write_launcher()
+    except OSError as exc:
+        print(f"could not write {LAUNCHER_PATH}: {exc}")
+        return EXIT_FAILED
+    created = False
+    problem = ""
+    try:
+        TASK_XML_PATH.write_text(_task_xml(when, launcher), encoding="utf-16")
+        result = subprocess.run(["schtasks", "/Create", "/TN", SCHEDULE_NAME, "/XML", str(TASK_XML_PATH), "/F"],
+                                capture_output=True, text=True)
+        created = result.returncode == 0
+        if not created:
+            problem = (result.stderr or result.stdout).strip()
+    except OSError as exc:
+        problem = str(exc)
+    finally:
+        try:
+            TASK_XML_PATH.unlink()
+        except OSError:
+            pass
+    if not created:
+        print("schtasks refused the full task definition" + (f": {problem}" if problem else "") + ", trying the basic form.")
+        result = subprocess.run(
+            ["schtasks", "/Create", "/TN", SCHEDULE_NAME, "/TR", f'"{launcher}"', "/SC", "DAILY", "/ST", when, "/F"],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            print("schtasks failed: " + (result.stderr or result.stdout).strip())
+            return EXIT_FAILED
+        print("Note: the basic form does not run on battery power and does not catch up after a missed start. "
+              "Open Task Scheduler and change those two options on the task if you need them.")
+    info = _windows_task_info()
+    if info is None:
+        print("schtasks said it worked but the task is not listed, open Task Scheduler and check.")
+        return EXIT_FAILED
+    print(f"Scheduled '{SCHEDULE_NAME}' daily at {when}." + (f" Next run: {info['next']}." if info.get("next") else ""))
+    print("It opens a console while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
+          f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
+    if created:
+        print("It also runs on battery, and runs late when the PC was off or asleep at that time.")
+    print(f"Test it now with: schtasks /Run /TN \"{SCHEDULE_NAME}\"")
     print(f"Remove it with: python \"{script}\" --remove")
     return EXIT_OK
 
@@ -514,19 +692,7 @@ def install_schedule(at: str, bm: Any = None) -> int:
         return EXIT_USAGE
     script = Path(__file__).resolve()
     if sys.platform == "win32":
-        command = f'"{_console_python()}" "{script}" --run'
-        result = subprocess.run(
-            ["schtasks", "/Create", "/TN", SCHEDULE_NAME, "/TR", command, "/SC", "DAILY", "/ST", when, "/F"],
-            capture_output=True, text=True,
-        )
-        if result.returncode != 0:
-            print("schtasks failed: " + (result.stderr or result.stdout).strip())
-            return EXIT_FAILED
-        print(f"Scheduled '{SCHEDULE_NAME}' daily at {when}.")
-        print("It opens a console while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
-              f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
-        print(f"Remove it with: python \"{script}\" --remove")
-        return EXIT_OK
+        return _install_windows(when, script)
     if sys.platform.startswith("linux"):
         return _install_cron(when, script, bm)
     print("The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.")
@@ -567,8 +733,13 @@ def show_status() -> int:
     print(f"last update   : {p.updated or 'never'}")
     print(f"last result   : {p.last_result or '-'}")
     scheduled: bool | None = None
+    info: dict[str, str] | None = None
     if sys.platform == "win32":
-        scheduled = subprocess.run(["schtasks", "/Query", "/TN", SCHEDULE_NAME], capture_output=True, text=True).returncode == 0
+        try:
+            info = _windows_task_info()
+            scheduled = info is not None
+        except OSError:
+            scheduled = None
     elif sys.platform.startswith("linux"):
         try:
             scheduled = any(CRON_MARK in ln for ln in _read_crontab())
@@ -576,18 +747,44 @@ def show_status() -> int:
             scheduled = None
     if scheduled is not None:
         print(f"daily task    : {'scheduled' if scheduled else 'not scheduled'}")
+    if info:
+        print(f"next run      : {info.get('next') or '-'}")
+        print(f"task last run : {info.get('last_run') or '-'} (result {info.get('last_result') or '-'}, 0 is ok, 267011 means it has not run yet)")
+    if sys.platform.startswith("linux") and scheduled and _cron_running() is False:
+        print("cron service  : not active, the daily task will not run until it is started")
     return EXIT_OK
 
 
+def is_due(at: str) -> int:
+    when = _normalize_time(at)
+    if not when:
+        return EXIT_USAGE
+    p = AutoProgress()
+    late = time.strftime("%H:%M") >= when
+    left = AUTO_DAILY_HOURS - p.hours_today() >= AUTO_GAME_HOURS
+    return EXIT_OK if late and left and p.attempt_day != time.strftime("%Y-%m-%d") else EXIT_FAILED
+
+
 def run_standalone() -> int:
-    bm = _load_main_module()
+    _prepare_console()
+    code = EXIT_OK
     try:
+        bm = _load_main_module()
         code = GameTime(bm.ApplicationController()).run_auto()
     except KeyboardInterrupt:
         print("\nstopped")
         code = EXIT_OK
     except EOFError:
         print("\nno terminal to read from, start it in a console window")
+        code = EXIT_FAILED
+    except SystemExit as exc:
+        if exc.code in (None, 0):
+            code = EXIT_OK
+        else:
+            print(exc.code if isinstance(exc.code, str) else f"exit {exc.code}")
+            code = EXIT_FAILED
+    except Exception:
+        traceback.print_exc()
         code = EXIT_FAILED
     if code != EXIT_OK and sys.stdin is not None and sys.stdin.isatty():
         try:
@@ -604,8 +801,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode.add_argument("--install", action="store_true", help="create the daily task (Windows Task Scheduler or Linux cron)")
     mode.add_argument("--remove", action="store_true", help="delete the daily task")
     mode.add_argument("--status", action="store_true", help="show progress")
+    mode.add_argument("--due", metavar="HH:MM", help="exit 0 when today's run is due and not tried yet (used by the cron check)")
     parser.add_argument("--at", default=SCHEDULE_DEFAULT_TIME, metavar="HH:MM", help="start time for --install (default %(default)s)")
     args = parser.parse_args(argv)
+    if args.due:
+        return is_due(args.due)
     if args.install:
         return install_schedule(args.at)
     if args.remove:
