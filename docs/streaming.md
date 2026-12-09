@@ -235,11 +235,11 @@ Over SSH (on Linux and on a Mac), on a Linux console or in proot-distro Debian, 
 · Tip: start BadgeMaxxer inside tmux and it opens the streamer in a new tmux window by itself.
 ```
 
-The Watcher prints its command the same way, without the tip.
+The Watcher prints its command the same way, without the tip and without `cd`.
 
 1. Open a second terminal: a second SSH session, or on Android a new Termux session followed by `proot-distro login debian`.
-2. Paste the whole command from `cd` to the end and press Enter.
-3. The streamer asks `token of the account that streams:`. Paste the token of the account BadgeMaxxer uses (not the alt) and press Enter. It saves it in `Streamer/streamertoken2.json` and does not ask again.
+2. Paste the whole command (for the streamer from `cd` to the end) and press Enter.
+3. The streamer asks `token of the account that streams:`. Paste the token of the account BadgeMaxxer uses (not the alt) and press Enter. It saves it in `Streamer/streamertoken2.json` and does not ask again. The Watcher asks `Alt account token:` instead: paste the alt's token there.
 
 Easier: start `tmux` first and BadgeMaxxer inside it. Then the streamer and the Watcher open as tmux windows by themselves, and they keep running when your SSH connection closes. In tmux, Ctrl+B then N switches to the next window. Install tmux with your package manager, for example inside Debian:
 
@@ -340,6 +340,7 @@ If you stop during a break and start again, the rest of the old break is kept, b
 | `ffmpeg · this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound` | Nothing needed. For sound use a full ffmpeg build |
 | `ffmpeg · streaming without sound on macOS` | Normal on macOS |
 | `feed · promo stamp skipped: no bold font found (Debian/Ubuntu: apt install fonts-dejavu-core)` | The stream shows a test pattern instead of the BadgeMaxxer card. Install the font for the card |
+| `feed · promo stamp skipped: this ffmpeg has no drawtext filter` | Same result, the card is missing. Install an ffmpeg build that includes the `drawtext` filter (a full build, not a minimal one) |
 | `ledger · another streamer window is streaming this account, its hours are not counted here` | Two streamer windows run for one account. Type `end` in one of them |
 | `gateway · discord does not accept the token any more (code 4004), stopping. …` | Discord reset the token. Get a new token, use **Refresh Credentials & Cookie** in BadgeMaxxer, start streaming again |
 
@@ -376,7 +377,7 @@ Other end lines:
 |---|---|
 | `ended · 00h:00m:05s counted streaming time this run` | Less than 10 seconds counted |
 | `ended · nothing counted, nobody else joined the voice channel` | Nobody else was there. The next line says: `use Start Watcher in BadgeMaxxer, or have a friend join the voice channel, so someone watches the stream` |
-| `ended · 0.00h counted (0 viewers were present, so hours were paused)` | Somebody was there before, but not while it was live |
+| `ended · 0.00h counted (0 viewers were present, so hours were paused)` | The stream was live and somebody was in the voice channel, but no time was counted, for example because they left again within seconds or Discord did not accept the start (`science · started events were not accepted, trying again`). The next line says: `have an alt or friend sit in the voice channel so hours count` |
 | `session ended` | It never went live |
 
 Good to know:

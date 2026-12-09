@@ -1,6 +1,6 @@
 # GameTime
 
-Levels the Game Time badge. BadgeMaxxer opens it from the **Game Time** menu entry. It has two modes: the **Endpoint run** (recommended) and **Stand-ins**. Discord counts at most 24 hours of Game Time a day on its own servers, and nothing in this tool can lift that.
+Levels the Game Time badge. BadgeMaxxer opens it from the **Game Time** menu entry. It has two modes: **Stand-ins** (recommended) and the **Endpoint run**, which BadgeMaxxer marks `might not work` because Discord may not count it. Discord counts at most 24 hours of Game Time a day on its own servers, and nothing in this tool can lift that.
 
 Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 
@@ -9,8 +9,9 @@ Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 
 Created while it runs:
 
-- `gametime_auto.json` progress of the Endpoint run, for each account used on this install
+- `gametime_auto.json` progress of the Endpoint run, for this install and not for a Discord account
 - `gametime_auto.lock` keeps two Endpoint runs from overlapping
+- `gametime_run.cmd` Windows only: a small starter that the daily task calls. Made when you set the task up, deleted by `--remove`
 
 ## Endpoint run
 
@@ -30,7 +31,7 @@ Runs real stand-in games on the Discord desktop app of the same computer, so Dis
 
 ## Guides
 
-- Both modes, the daily task and the progress per account: [Game Time](../README.md#game-time)
+- Both modes, the daily task and where the progress is kept: [Game Time](../README.md#game-time)
 - Step by step: [Windows](../docs/windows.md#game-time), [Linux](../docs/linux.md#game-time), [macOS](../docs/macos.md#game-time), [Android](../docs/android.md#game-time)
 - Problems: [Game Time says missing](../docs/troubleshooting.md#game-time-says-missing), [Stand-ins on a phone](../docs/troubleshooting.md#stand-ins-on-a-phone)
 
