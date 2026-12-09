@@ -18,6 +18,7 @@ Streamer/package-lock.json
 Streamer/assets/
 GameTime/gametime_auto.json*
 GameTime/gametime_auto.lock
+GameTime/gametime_run.cmd
 lib/stubs/
 lib/badgemaxxer_stub*
 
