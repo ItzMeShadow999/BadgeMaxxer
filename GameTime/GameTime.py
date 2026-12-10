@@ -332,7 +332,8 @@ class GameTime:
         remaining = len(titles) - start
         if remaining <= 0:
             T.success("game time", f"every title has been submitted once: {progress.games:,d} games, {progress.hours:,.1f}h added by this automation")
-            T.log(f"remove the daily task with: python \"{Path(__file__).resolve()}\" --remove")
+            py = "python" if sys.platform == "win32" else f"\"{sys.executable}\""
+            T.log(f"remove the daily task with: {py} \"{Path(__file__).resolve()}\" --remove")
             return EXIT_OK
         per_run = progress.titles_left_today()
         if per_run <= 0:
@@ -553,9 +554,9 @@ def _install_cron(when: str, script: Path, bm: Any = None) -> int:
     print("It opens a terminal window while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits "
           f"up to {AUTO_DAILY_HOURS:g}h of Game Time a day ({int(AUTO_DAILY_HOURS // AUTO_GAME_HOURS)} titles at {AUTO_GAME_HOURS:g}h each).")
     if _cron_running() is False:
-        print("Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (or crond on Fedora and Arch).")
+        print("Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (crond on Fedora, cronie on Arch).")
     print("If the PC was off at that time, the next hourly check after it is on and logged in runs the batch.")
-    print(f"Remove it with: python \"{script}\" --remove")
+    print(f"Remove it with: \"{sys.executable}\" \"{script}\" --remove")
     return EXIT_OK
 
 
@@ -706,6 +707,10 @@ def remove_schedule() -> int:
             print("schtasks failed: " + (result.stderr or result.stdout).strip())
             return EXIT_FAILED
         print(f"Removed '{SCHEDULE_NAME}'.")
+        try:
+            LAUNCHER_PATH.unlink(missing_ok=True)
+        except OSError:
+            pass
         return EXIT_OK
     if sys.platform.startswith("linux"):
         try:

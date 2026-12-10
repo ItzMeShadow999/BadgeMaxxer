@@ -43,7 +43,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 
   Release v1.4.0, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
-  Verified BadgeMaxxer.py (sha256 0f3f62e6e909d88b...)
+  Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
   Files saved to C:\Users\you\BadgeMaxxer (your session.json is never touched)
   Installing missing Python packages: websockets, davey, truststore ...
@@ -57,7 +57,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 1. It finds the newest release on GitHub and downloads its `SHA256SUMS` list. You can pick another version, see [A specific version](#a-specific-version).
 2. It looks for Python 3.9 or newer, in this order: `py -3`, `python`, `python3`.
 3. If there is none, it prints `Python 3.9 or newer not found, installing it with winget ...` and installs Python 3.12 with winget (`Python.Python.3.12`). This takes a minute or two.
-4. It downloads 16 files into `%USERPROFILE%\BadgeMaxxer` (for example `C:\Users\you\BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
+4. It downloads 16 files into `%USERPROFILE%\BadgeMaxxer` (for example `C:\Users\you\BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher, the streamer, the HypeSquad picker and the helper files in `lib`. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
 5. It installs the Python packages that are missing into that Python: `websockets`, `davey` (0.2.0 or newer, an older one is upgraded) and `truststore` (only on Python 3.10 or newer). There is no virtual environment on Windows.
 6. It starts BadgeMaxxer in the same window.
 
@@ -77,7 +77,7 @@ That is only a Store shortcut, not Python. The installer skips it and installs P
 
 Status lines start with the time. `✓` means done, `!` is a warning, `✗` is an error. On the first start it asks for everything once, in this order. Use ↑ and ↓ to move in a menu and Enter to pick.
 
-BadgeMaxxer may make the text smaller (in Windows Terminal) or the window bigger (in the older PowerShell window) so that its banner fits. In Windows Terminal, Ctrl+0 sets the text size back.
+BadgeMaxxer may make the text smaller or larger (in Windows Terminal) or the window bigger (in the older PowerShell window) so that its banner fits. In Windows Terminal, Ctrl+0 sets the text size back.
 
 ### GitHub login
 
@@ -107,7 +107,7 @@ BadgeMaxxer first asks `Auto-type the code` with two choices: `Yes (I am logged 
 
 With **Yes**, BadgeMaxxer opens the page, moves the mouse and types the code for you. It waits 6 seconds for the page first. Take your hands off the mouse and keyboard until it is done, and move the mouse into a screen corner to stop it. It looks at the screen for GitHub's green buttons, types the code and clicks **Continue**. You still click **Authorize** yourself: BadgeMaxxer only moves the pointer onto that button. When it is done you see `✓ github · code entered, click Authorize in the browser if it asks`. The first time, it installs two Python packages for this (`pyautogui` and `pillow`).
 
-If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above.
+If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above. That message only appears when the typing itself fails. If `pyautogui` cannot be installed or loaded, BadgeMaxxer types nothing and you paste the code yourself.
 
 On Windows a small blue label follows the mouse pointer while this runs (`Detecting`, `Autofilling`, `Click this`). BadgeMaxxer draws it with a small hidden PowerShell window.
 
@@ -186,7 +186,7 @@ While BadgeMaxxer runs, your Discord profile can show a BadgeMaxxer status (what
 
 ## Start BadgeMaxxer again
 
-The installer starts BadgeMaxxer with `py -3`. Use the same in PowerShell, from any folder:
+The installer starts BadgeMaxxer with the Python it found (`py -3`, `python` or `python3`). If you have the Python launcher, use `py -3` in PowerShell, from any folder:
 
 ```powershell
 py -3 "$env:USERPROFILE\BadgeMaxxer\BadgeMaxxer.py"
@@ -288,7 +288,7 @@ BadgeMaxxer writes a small launcher, `GameTime\gametime_run.cmd`, and the task s
 At that time a console window opens and runs the batch. It closes by itself when the run went fine and stays open on an error. Windows runs the task only while you are logged in. If the PC was off or asleep at that time, the task runs late, as soon as Windows can start it again. The basic form of the task does not catch up, run **Manual** then.
 
 - **Show status** shows the progress and `daily task    : scheduled` or `not scheduled`. For a scheduled task it also shows `next run      : <time>` and `task last run : <time> (result <code>, 0 is ok, 267011 means it has not run yet)`.
-- **Remove the daily task** removes it (`Removed 'BadgeMaxxer Game Time'.`). You can also remove it in PowerShell:
+- **Remove the daily task** removes it (`Removed 'BadgeMaxxer Game Time'.`). It also deletes the launcher `GameTime\gametime_run.cmd`. You can also remove it in PowerShell:
 
 ```powershell
 schtasks /Delete /TN "BadgeMaxxer Game Time" /F
@@ -439,7 +439,7 @@ Remove-Item -Recurse -Force "$env:USERPROFILE\BadgeMaxxer"
 4. Optional: remove the Python packages BadgeMaxxer installed:
 
 ```powershell
-py -3 -m pip uninstall -y websockets davey truststore pillow
+py -3 -m pip uninstall -y websockets davey truststore pillow pyautogui
 ```
 
 5. Optional: remove programs that were installed for BadgeMaxxer, only if nothing else on the PC needs them. Python only if the installer installed it (`installing it with winget`):

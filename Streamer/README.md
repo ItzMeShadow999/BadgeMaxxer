@@ -34,7 +34,7 @@ It asks for the token if none is saved, the mode and what that mode needs. Enter
 
 ## What it streams
 
-A 320x180 stream at 10 fps and about 120 kbps with a BadgeMaxxer card. If `assets/video.mp4` exists, that video plays with the card on top. Time counts only while someone watches, and after the counted hours of a round (10 by default) it takes a break. Settings such as the size, the frame rate, the bitrate and `autoJoin` (the voice channels Auto tries, see [Auto join](../docs/streaming.md#auto-join)) sit in the `CONFIG` block at the top of `Streamer.js`.
+A 320x180 stream at 10 fps and about 120 kbps with a BadgeMaxxer card. The card text needs a bold font: DejaVu Sans Bold on Linux and Android, Arial Bold on Windows and macOS. Without one the stream still runs, but without the card, and the log says `promo stamp skipped`. If `assets/video.mp4` exists, that video plays with the card on top. Time counts only while someone watches, and after the counted hours of a round (10 by default) it takes a break. Settings such as the size, the frame rate, the bitrate and `autoJoin` (the voice channels Auto tries, see [Auto join](../docs/streaming.md#auto-join)) sit in the `CONFIG` block at the top of `Streamer.js`.
 
 More: [Streaming and the Watcher](../docs/streaming.md), [Stream keeps restarting](../docs/troubleshooting.md#stream-keeps-restarting), [Hours do not count](../docs/troubleshooting.md#hours-do-not-count).
 

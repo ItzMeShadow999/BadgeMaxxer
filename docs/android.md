@@ -217,7 +217,7 @@ This shortcut belongs to the Termux install. Debian gets its own, see [Shortcut 
 
 ### Close BadgeMaxxer
 
-Pick **Exit**, or press ESC in the main menu. CTRL, then c stops it at any time. ESC and **Exit** both play the shutdown animation (a bar with `CLOSING PROCESSES`) for a few seconds, and CTRL, then c stops the animation at once. To skip it, set `BADGEMAXXER_NO_CRT` to `1` before you start BadgeMaxxer (see [Closing animation](troubleshooting.md#closing-animation)).
+Pick **Exit**, or press ESC in the main menu. CTRL, then c stops it at any time. ESC and **Exit** both play the shutdown animation (a bar with `CLOSING PROCESSES`) for a few seconds, and CTRL, then c stops the animation at once. To skip it, set `BADGEMAXXER_NO_CRT` to `1`, `true` or `yes` before you start BadgeMaxxer (see [Closing animation](troubleshooting.md#closing-animation)).
 
 ## Update
 
@@ -237,7 +237,7 @@ On a phone only the **Endpoint run** works. It needs no Discord app. BadgeMaxxer
 
 It sends up to 24 hours a day (Discord counts no more than that), 0.472 hours per title, and goes on with the next titles the next day. Run it once a day. The progress is kept in `GameTime/gametime_auto.json`, for this install and not for a single Discord account. Discord updates the badge progress within 24 to 48 hours.
 
-- **Auto · send every day** (the daily task) is not available on Android. Setting it up ends with a message and nothing is scheduled, for example `crontab was not found, install cron first` or `No graphical terminal was found. ...`. Run Manual once a day instead.
+- **Auto · send every day** (the daily task) is not available on Android. Setting it up ends with a message and nothing is scheduled, for example `crontab was not found, install cron first`, `No graphical terminal was found. ...` or `The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.` Run Manual once a day instead.
 - **Stand-ins** do not work on a phone. They say `✗ discord · Stand-ins need the Discord desktop app on this device, on a phone use the Endpoint run` and go back.
 
 ## Game Variety

@@ -192,7 +192,7 @@ On Windows a failed download shows Windows' own reason after `Could not install 
 - `SHA256SUMS of release <tag> is missing or unreadable`: the list could not be downloaded. The tag does not exist (a typo in `BADGEMAXXER_TAG`), github.com could not be reached, or the release is brand new: right after a new release GitHub needs about a minute until it is there.
 - `no checksum listed`: the version you install does not have that file. This happens when `BADGEMAXXER_TAG` names an older version than the installer expects, for example `v1.3.9`, which has no `GameTime` files.
 - `checksum mismatch`: the downloaded file is not the released one. A broken download, a proxy or an antivirus changed it.
-- `download failed`: https://raw.githubusercontent.com could not be reached.
+- `download failed`: https://raw.githubusercontent.com could not be reached, or the file does not exist in that tag (HTTP 404, for example with a very old version).
 - `invalid release tag`: `BADGEMAXXER_TAG` has a typo.
 
 **Fix:**
@@ -227,7 +227,7 @@ and if that does not work:
 Python 3.9 or newer is required. Install it from https://www.python.org/downloads/ (tick 'Add python.exe to PATH'), then run this again.
 ```
 
-Termux, when `pkg` could not install it: `Missing packages: python. Run: pkg install python` or `pkg could not install: python. Run it yourself: pkg install python`.
+Termux: `Missing packages: python. Run: pkg install python` when the command `pkg` is missing, or `pkg could not install: python. Run it yourself: pkg install python` when `pkg install` fails.
 
 **Why:** BadgeMaxxer needs Python 3.9 or newer. The installer looks for `python3` and `python` (Windows: `py -3`, `python`, `python3`) and found none that is new enough.
 
@@ -784,6 +784,8 @@ If it says afterwards:
 
 (Windows), close BadgeMaxxer and PowerShell, open a new PowerShell and start BadgeMaxxer again. A new window sees the new program.
 
+Two more messages end the automatic install without changing anything. On Windows: `Neither winget nor Chocolatey was found. Install App Installer (winget) from the Microsoft Store, or install manually.` Install App Installer from the Microsoft Store, or install Node.js yourself as below. On Linux: `Root is needed but neither sudo, pkexec nor doas exists. Run BadgeMaxxer as root or install manually.` Run BadgeMaxxer as root, or install Node.js yourself as below.
+
 To install it yourself instead, then start Streaming again:
 
 Windows (PowerShell), then open a new PowerShell window:
@@ -858,7 +860,7 @@ ffmpeg could not be started (ffmpeg: ENOENT). Install ffmpeg, or point FFMPEG_PA
 
 **Why:** The streamer makes its video with the program ffmpeg. `pip install ffmpeg` does not help: it installs an unrelated Python package, not the program.
 
-**Fix:** Pick `Yes, install automatically` at **Install now?**. Or install it yourself, then start Streaming again:
+**Fix:** Pick `Yes, install automatically` at **Install now?**. On Fedora and openSUSE this gives you an ffmpeg with libx264 only if RPM Fusion (Fedora) or Packman (openSUSE) is already set up, otherwise install it as in [ffmpeg has no libx264](#ffmpeg-has-no-libx264). Or install it yourself, then start Streaming again:
 
 Windows (PowerShell), then open a new PowerShell window:
 
@@ -1316,13 +1318,15 @@ or on macOS:
 ffmpeg   · streaming without sound on macOS
 ```
 
+On macOS the first line comes instead if your ffmpeg has no libzmq, for example the one from Homebrew.
+
 **Why:** For sound the streamer needs an ffmpeg with the parts libzmq (azmq filter) and libopus. Some builds leave them out. On macOS the streamer always streams without sound: its library controls the sound through a local address that macOS does not allow.
 
 **Fix:** Nothing is needed, the stream works without sound. For sound on Windows and Linux use a full ffmpeg build (Windows: `winget install -e --id Gyan.FFmpeg`, Fedora and openSUSE: see [ffmpeg has no libx264](#ffmpeg-has-no-libx264)).
 
 ## Break and voice channel settings
 
-Main menu > **Streaming**. The rows:
+Main menu > **Streaming**. The rows that matter here:
 
 - `Mode · <mode>`: `Stream for a set time`, `1 hour on, 15 min break, repeat`, `2 hours on, 15 min break, repeat`, `10 hours on, 30 min break, repeat` or `Own rhythm`.
 - `Break after 10h · <n> min`: only in `Stream for a set time`.
@@ -1429,7 +1433,13 @@ In plain Termux:
   ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/BadgeMaxxer.py
   ```
 
-- **Windows:** run the printed `py -3 -m pip install ...` command in PowerShell. With Python 3.9 or 3.10 see [Watcher needs Python 3.11 on Windows](#watcher-needs-python-311-on-windows).
+- **Windows:** run the printed `py -3 -m pip install ...` command in PowerShell. With Python 3.9 or 3.10 see [Watcher needs Python 3.11 on Windows](#watcher-needs-python-311-on-windows). `davey` has packages for Windows only in the 64-bit version. Check yours:
+
+  ```powershell
+  py -3 -c "import struct; print(struct.calcsize('P')*8)"
+  ```
+
+  It must show `64`. With `32`, install 64-bit Python 3.12 as in [Watcher needs Python 3.11 on Windows](#watcher-needs-python-311-on-windows).
 - **Phone:** `davey` has no Android build, the installer leaves it out in Termux. Run the Watcher inside Debian, see [Android: Watcher](android.md#watcher).
 - **Watcher started by hand on Linux or macOS:** use the same Python:
 

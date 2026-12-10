@@ -141,7 +141,7 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 
 ## Menu
 
-Move with the arrow keys (or k and j), Enter selects, Esc or q goes back.
+Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the main menu it quits BadgeMaxxer).
 
 | Menu option | What it does |
 |---|---|
@@ -170,7 +170,7 @@ Step by step for your system: [Windows](docs/windows.md#game-time), [Linux](docs
 ### Endpoint run
 
 - **Manual** runs today's batch now.
-- **Auto** sets up a daily task (time of day, default 09:00), removes it, or shows its status. The task is called `BadgeMaxxer Game Time` in Windows Task Scheduler, it also runs on battery and runs late when the PC was off or asleep at that time. On a Linux desktop it is a cron line marked `# BadgeMaxxer Game Time`, so cron has to be installed and running: it checks every hour and opens a terminal window once the time has passed, also later that day when the computer was off at that time. On macOS and Android run Manual once a day, or start `--run` from your own scheduler.
+- **Auto** sets up a daily task (time of day, default 09:00), removes it, or shows its status. The task is called `BadgeMaxxer Game Time` in Windows Task Scheduler, the full task also runs on battery and runs late when the PC was off or asleep at that time. If Windows refuses the full task, a basic form is set up that does neither (see [Windows](docs/windows.md#game-time)). On a Linux desktop it is a cron line marked `# BadgeMaxxer Game Time`, so cron has to be installed and running: it checks every hour and opens a terminal window once the time has passed, also later that day when the computer was off at that time. On macOS and Android run Manual once a day, or start `--run` from your own scheduler.
 - Each run reuses your saved token, fetches a fresh cookie (a saved `cf_clearance` is kept) and continues with the next titles after the last one sent. If a batch is refused, the run stops and the next one continues from that title. A `401` or `403` means the credentials need a refresh: use **Refresh Credentials & Cookie**. When every title has been sent once, it says so and you can remove the daily task.
 - It needs a saved account token and a passed GitHub star and follow check, so run BadgeMaxxer once and log in first.
 - Progress is kept in `GameTime/gametime_auto.json`, for this install and not for a Discord account: after you switch accounts the next run goes on after the last title sent, and the 24h a day count carries over. Only one run can be active at a time.
@@ -232,7 +232,7 @@ Everything about streaming and the Watcher: [docs/streaming.md](docs/streaming.m
 ## Requirements
 
 - Windows, Linux, macOS or Android (Termux). The fingerprint option is Windows only.
-- Python 3.9 or newer. On Windows the installer installs Python 3.12 with winget if it finds none, on macOS get it from python.org.
+- Python 3.9 or newer. On Windows the installer installs Python 3.12 with winget if it finds none and winget exists (without winget it prints a message and stops), on macOS get it from python.org.
 - On Linux: `curl` or `wget`, and Python with `venv` (on Debian and Ubuntu: `python3-venv`). `wl-copy`, `xclip` or `xsel` (on KDE Plasma the built-in Klipper also works) are optional, for copying the token snippet and the GitHub login code and for pasting with Ctrl+V in the token prompts. `secret-tool` is recommended so tokens go to the desktop keyring instead of a plaintext file (Debian and Ubuntu: `libsecret-tools`, Arch and Fedora: `libsecret`).
 - `websockets` and `davey` (0.2.0 or newer) for the Watcher (voice and stream connection with DAVE encryption). The installers and Start Watcher install them if they are missing or too old. On Windows the Watcher needs 64-bit x86 Python 3.11 or newer, davey has no build for older Python or for Windows on ARM. davey has no build for Android either: the installer skips it in plain Termux, and the Watcher runs inside proot-distro Debian, where the ready-made package installs.
 - `pillow` (optional): the HypeSquad picker shows its house icons with it, on 24-bit color terminals, and installs it on its first start (not on Termux). Without it the picker runs without icons. `Auto-type the code` at the GitHub login uses it too and installs it when it is missing.
@@ -248,7 +248,7 @@ Everything about streaming and the Watcher: [docs/streaming.md](docs/streaming.m
 
 Both download BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker, check them against the release's `SHA256SUMS` (see below), install the Python packages that are missing or too old (`websockets`, `davey` 0.2.0 or newer, and `truststore` on Python 3.10 or newer, packages already there are skipped), and start BadgeMaxxer in the same window. Your `session.json` is never overwritten. They do not install Node.js, BadgeMaxxer offers it when you first start Streaming.
 
-- `install.ps1` (Windows) installs into `%USERPROFILE%\BadgeMaxxer` and uses your normal Python (`py -3`, `python` or `python3`), there is no virtual environment. If it finds no Python 3.9 or newer, it installs Python 3.12 with winget.
+- `install.ps1` (Windows) installs into `%USERPROFILE%\BadgeMaxxer` and uses your normal Python (`py -3`, `python` or `python3`), there is no virtual environment. If it finds no Python 3.9 or newer, it installs Python 3.12 with winget. Without winget it prints a message and stops.
 - `install.sh` (Linux, macOS, Android) installs into `~/BadgeMaxxer`, with the Python packages in a virtual environment at `~/BadgeMaxxer/.venv`.
   - On Debian, Ubuntu and other apt systems it first installs the missing system packages (`python3`, `python3-venv`, `curl`, `ffmpeg`) with `sudo apt-get`. A Node.js older than 22.18 only gets a note. On other Linux distributions it installs no system packages.
   - On macOS it installs no system packages. If Node.js 22.18 or newer or ffmpeg is missing, it prints the `brew install` line for them. On an Intel Mac without Homebrew it points to nodejs.org and ffmpeg.org instead, because Homebrew no longer installs on Intel Macs.
@@ -268,6 +268,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 `BADGEMAXXER_TAG` stays set in that PowerShell window, so later install commands there install the same version. Open a new window to get the latest one.
+
+Three more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` and `BADGEMAXXER_AUTOFILL_DELAY` ([GitHub code autofill](docs/troubleshooting.md#github-code-autofill)), and `BADGEMAXXER_NO_CRT` ([Closing animation](docs/troubleshooting.md#closing-animation)).
 
 On Linux, macOS and Android:
 
@@ -309,6 +311,7 @@ Created while it runs:
 | `.venv/` | Linux, macOS and Android: the virtual environment with the Python packages (made by `install.sh`) |
 | `GameTime/gametime_auto.json` | Progress of the Endpoint run for this install, created on its first run |
 | `GameTime/gametime_auto.lock` | Keeps two Endpoint runs from overlapping while one is active |
+| `GameTime/gametime_run.cmd` | Windows only: the small starter that the daily task calls. Made when you set the task up, deleted by `--remove` |
 | `lib/stubs/` | Temporary folders for Game Time stand-ins (in `~/Downloads` if `lib/` cannot be written) |
 | `lib/badgemaxxer_stub_<hash>.exe` | Windows only: the small stand-in program that Stand-ins builds on first use with .NET's `csc.exe` |
 | `Watcher/watcher_session.json` | Alt account token for the Watcher (created on first Watcher run) |

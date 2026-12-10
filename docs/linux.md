@@ -158,7 +158,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
   System packages installed: python3-venv ffmpeg
   Release v1.4.0, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
-  Verified BadgeMaxxer.py (sha256 0f3f62e6e909d88b...)
+  Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
   Files saved to /home/you/BadgeMaxxer (your session.json is never touched)
   Installing missing Python packages: websockets davey truststore ...
@@ -428,10 +428,10 @@ sudo systemctl enable --now cron
 Added a cron job ('BadgeMaxxer Game Time'): it checks every hour at minute 00 and opens the terminal once a day, from 09:00 on.
 It opens a terminal window while you are logged in, fetches a fresh cookie by itself (and asks for the token only when it is no longer valid), then submits up to 24h of Game Time a day (50 titles at 0.472h each).
 If the PC was off at that time, the next hourly check after it is on and logged in runs the batch.
-Remove it with: python "/home/you/BadgeMaxxer/GameTime/GameTime.py" --remove
+Remove it with: "/home/you/BadgeMaxxer/.venv/bin/python" "/home/you/BadgeMaxxer/GameTime/GameTime.py" --remove
 ```
 
-If no cron service looks active, a line `Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (or crond on Fedora and Arch).` comes before the last two lines. If BadgeMaxxer cannot find the job in the crontab afterwards, it says `The crontab was written but the job is not listed, check it with: crontab -l`.
+If no cron service looks active, a line `Warning: no cron service looks active. Start it, for example: sudo systemctl enable --now cron (crond on Fedora, cronie on Arch).` comes before the last two lines. If BadgeMaxxer cannot find the job in the crontab afterwards, it says `The crontab was written but the job is not listed, check it with: crontab -l`.
 
 The cron line first runs `GameTime.py --due 09:00`. That says yes only when the time has passed, hours are left for today and no run was started today. Only then the terminal opens. A run that stopped on an error is not started again the same day, run **Manual** to try again.
 
@@ -463,7 +463,7 @@ Before you start:
 sudo snap connect discord:system-observe
 ```
 
-- Start BadgeMaxxer **without sudo**. As root it stops with `BadgeMaxxer runs as root (sudo), Discord only sees games of its own user, start it without sudo`.
+- Start BadgeMaxxer **without sudo**. As root it stops with `BadgeMaxxer runs as root (sudo), Discord only sees games of its own user, start it without sudo`. If Discord already runs as another user, it stops with `Discord runs as another user, it only sees games of its own user, start BadgeMaxxer without sudo`.
 - Other clients (Vesktop, Equibop, Legcord, ArmCord, WebCord) only get a warning: `... is open, but Game Time is only known to count with the official Discord app`.
 
 Then:

@@ -66,7 +66,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
   Streaming needs Node.js 22.18 or newer and ffmpeg. Install with Homebrew (https://brew.sh): brew install node ffmpeg
   Release v1.4.0, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
-  Verified BadgeMaxxer.py (sha256 a149692ac960f6d3...)
+  Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
   Files saved to /Users/you/BadgeMaxxer (your session.json is never touched)
   Installing missing Python packages: websockets davey truststore ...
@@ -129,6 +129,8 @@ With **Yes**, BadgeMaxxer opens the page, moves the mouse and types the code for
 If it cannot find the buttons it says `! github · could not find the GitHub buttons on screen, typing the code instead` and types the code without looking. If typing fails altogether it says `! github · could not type the code (<reason>), paste it from your clipboard`, and you paste the code as in the steps above.
 
 On macOS no pointer label is drawn. The autofill is the same otherwise.
+
+macOS only lets an app press keys if it is allowed under System Settings > **Privacy & Security** > **Accessibility**. If nothing is typed although BadgeMaxxer says `code entered, ...`, allow the app BadgeMaxxer runs in (for example Terminal) there, or choose **No** and paste the code: it is in your clipboard.
 
 ### No keyring on macOS
 
@@ -287,7 +289,7 @@ The progress is saved in `GameTime/gametime_auto.json`. It belongs to this insta
 
 ### No daily task on macOS
 
-BadgeMaxxer sets up the daily task only on Windows (Task Scheduler) and on Linux (cron). On macOS, **Auto · send every day** > **Set up the daily task** asks no time and shows:
+BadgeMaxxer sets up the daily task only on Windows (Task Scheduler) and on Linux (cron). On macOS, **Auto · send every day** > **Set up the daily task** still asks `time of day, HH:MM [09:00]:`. Type a time or press Return, then it shows:
 
 ```text
 The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.
@@ -300,7 +302,7 @@ The daily task is set up for Windows Task Scheduler and Linux cron. On other sys
 Stand-ins start small programs named like real games, one after another, so that the Discord desktop app on this Mac sees them as running games.
 
 - You need the official Discord desktop app (Stable, PTB or Canary) on this Mac. Discord counts the games for the account that is **logged in to the Discord app**, so log the app in to the account you want to level.
-- If the app is closed, BadgeMaxxer starts it (`discord · app is not open, starting it`) and waits up to 120 seconds for it. If it cannot find the app, it says `the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download`.
+- If the app is closed, BadgeMaxxer starts it (`discord · app is not open, starting it`) and waits up to 120 seconds for it. If it cannot find the app, it says `could not find the app to start, open Discord yourself, waiting for it`. If another Discord client such as Vesktop is open, it also says `the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download`.
 
 1. **Game Time** > **Recommended · Stand-ins (real games on the Discord desktop app)**.
 2. Pick one:
@@ -315,7 +317,7 @@ The stand-ins run without a window. Their temporary folders are in `~/BadgeMaxxe
 Main menu > **Game Variety**.
 
 1. **How many games?**: a number, or `All (<number>)` (the default). Titles you have not used yet come first.
-2. **Hours per game?**: 0.5 h to 24 h, default 1 h.
+2. **Hours per game?**: pick 0.5, 1, 2, 5, 10 or 24 h (default 1 h), or **Custom...** for any value above 0 up to 24 h.
 3. BadgeMaxxer sends them in batches of 50 and shows `posted batch <n> · <x>/<y> titles accepted`, then `✓ completed · ...`.
 
 Press Return on a menu to take the highlighted default. **Back** returns to the main menu.
@@ -328,7 +330,7 @@ Streaming opens a Go Live stream in a voice channel in its own Terminal window. 
 
 For hours to count, someone else must be in the voice channel (the [Watcher](#watcher) on an alt, or a friend), and both **Use data to personalize my Discord experience** and **Use data to improve Discord** must be on (Discord: User Settings > Data & Privacy).
 
-**On macOS the stream has no sound.** The streaming library sends the sound through a random local address like 127.45.6.7, and macOS only allows 127.0.0.1. The streamer window says `ffmpeg · streaming without sound on macOS`. That is normal.
+**On macOS the stream has no sound.** The streaming library sends the sound through a random local address like 127.45.6.7, and macOS only allows 127.0.0.1. The streamer window says `ffmpeg · streaming without sound on macOS`. If your ffmpeg is built without libzmq, as the Homebrew one is, it says `ffmpeg · this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound` instead. Both are normal.
 
 ### Install Node.js and ffmpeg
 
@@ -559,9 +561,10 @@ brew autoremove
 ```
 
    The second command removes the libraries ffmpeg brought along that nothing else uses. To remove Homebrew itself, follow "Uninstall Homebrew" on https://github.com/Homebrew/install.
-5. Optional: if you allowed an app to control Terminal, turn it off again in System Settings > **Privacy & Security** > **Automation**.
-6. Optional: revoke the GitHub login under GitHub Settings > Applications > Authorized OAuth Apps.
-7. Optional: leave the BadgeMaxxer help server in Discord. The Discord token you pasted keeps working until Discord resets it, for example when you log out of that browser session or change the password.
+5. Optional: if you set up ffmpeg by hand on an Intel Mac, delete the folder `~/ffmpeg` (`rm -rf ~/ffmpeg`) and the line that starts with `export FFMPEG_PATH=` in `~/.zprofile` (`open -e ~/.zprofile`).
+6. Optional: if you allowed an app to control Terminal, turn it off again in System Settings > **Privacy & Security** > **Automation**.
+7. Optional: revoke the GitHub login under GitHub Settings > Applications > Authorized OAuth Apps.
+8. Optional: leave the BadgeMaxxer help server in Discord. The Discord token you pasted keeps working until Discord resets it, for example when you log out of that browser session or change the password.
 
 Python from python.org can stay installed.
 
