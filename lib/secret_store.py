@@ -110,7 +110,7 @@ def protect(name: str, value: str) -> str:
         _warn("keyring", "could not reach the desktop keyring (locked or no session), "
                          "secrets are stored in plaintext with mode 0600.")
         return value
-    if sys.platform in ("darwin", "android") or os.environ.get("ANDROID_ROOT") or os.environ.get("TERMUX_VERSION"):
+    if sys.platform in ("darwin", "android", "ios") or os.environ.get("ANDROID_ROOT") or os.environ.get("TERMUX_VERSION"):
         _warn("nostore", "no keyring BadgeMaxxer can use on this system, secrets are stored in plaintext with mode 0600.")
     else:
         _warn("nostore", "install libsecret's secret-tool to keep secrets in the desktop keyring, "
@@ -182,6 +182,12 @@ def masked_input(prompt: str) -> str:
     """Like input(), but echoes one * per character so a token never shows on screen."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return input(prompt)
+    if os.environ.get("BADGEMAXXER_IOS") or sys.platform == "ios":
+        import getpass
+        try:
+            return getpass.getpass(prompt)
+        except Exception:
+            return input(prompt)
     room = max(1, shutil.get_terminal_size((80, 24)).columns - len(re.sub(r"\x1b\[[0-9;]*m", "", prompt)) - 1)
     chars: list[str] = []
     hinted = False
