@@ -59,6 +59,14 @@ SECRET_FIELDS = ("token", "cookie", "analytics_token", "github_token", "fingerpr
 SYSTEM_PYTHON_POSIX = os.name != "nt" and sys.prefix == sys.base_prefix
 STARTUP_PATH = os.environ.get("PATH", "")
 
+# iOS mode (a-Shell, Pythonista): numbered menus, no pinned banner, Game Variety and the Game Time endpoint run only.
+# Turn it on with --ios or BADGEMAXXER_IOS=1. It is also on when Python reports sys.platform == "ios".
+IOS_MODE = (sys.platform == "ios" or "--ios" in sys.argv
+            or os.environ.get("BADGEMAXXER_IOS", "").strip().lower() in ("1", "true", "yes"))
+if IOS_MODE:
+    os.environ["BADGEMAXXER_IOS"] = "1"
+    sys.argv = [a for a in sys.argv if a != "--ios"]
+
 
 def _install_package(name: str) -> bool:
     try:
@@ -465,7 +473,7 @@ class Banner:
         self.region_top = 1
         self.reserved = 0
         out = "\x1b]0;BadgeMaxxer\x07\x1b[r\x1b[2J\x1b[3J\x1b[H" + "\n".join(lines) + "\n"
-        if rows - top >= self.MIN_ROWS_BODY:
+        if not IOS_MODE and rows - top >= self.MIN_ROWS_BODY:
             out += f"\x1b[{top};{rows - 1}r\x1b[{top};1H"
             self.region_top = top
             tag = f"v{APP_VERSION}"
@@ -1038,12 +1046,17 @@ def menu_capacity() -> int:
 
 def arrow_menu(title: str, options: Sequence[str], start: int = 0) -> int | None:
     n = len(options)
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if IOS_MODE or not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(f"  {title}")
         for i, opt in enumerate(options, 1):
             print(f"    {i}. {opt}")
-        raw = input("  › ").strip()
-        return int(raw) - 1 if raw.isdecimal() and 1 <= int(raw) <= n else None
+        while True:
+            raw = input("  › ").strip()
+            if raw.isdecimal() and 1 <= int(raw) <= n:
+                return int(raw) - 1
+            if not IOS_MODE or raw.lower() == "q":
+                return None
+            print(f"  Enter a number from 1 to {n}, or q to go back.")
 
     sel = start if 0 <= start < n else 0
     view = min(n, menu_capacity())
@@ -2397,6 +2410,8 @@ def _github_request(url: str, data: dict | None = None, token: str = "",
 
 
 def can_open_browser() -> bool:
+    if IOS_MODE:
+        return False
     if os.name != "nt" and sys.platform != "darwin" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         return False
     try:
@@ -3321,7 +3336,7 @@ class ApplicationController:
             join_support_server(self.state, self.runtime_context.encoded_properties, self.terminal)
 
         time.sleep(0.5)
-        self.render_main_menu()
+        self.render_ios_menu() if IOS_MODE else self.render_main_menu()
 
     def _renew_session(self) -> None:
         self.runtime_context = RuntimeClientContext.initialize()
@@ -4363,6 +4378,38 @@ class ApplicationController:
         if code != 0:
             T.failure("hypesquad", f"picker exited with code {code}")
             self._pause()
+
+    def render_ios_menu(self) -> None:
+        T = self.terminal
+        options = [
+            "Game Variety (pick games and hours)",
+            "Game Time endpoint run (daily batch)",
+            INSPECT_MENU,
+            CREDENTIALS_MENU,
+            EXIT_MENU,
+        ]
+        while True:
+            T.display_header()
+            T.log(f"Detectable Titles: {T.COLOR_PRIMARY}{len(self.catalog)}{T.COLOR_TEXT}")
+            T.log(f"Cumulative Logged: {T.COLOR_PRIMARY}{self.state.total_games_claimed}{T.COLOR_TEXT} titles · {T.COLOR_PRIMARY}{self.state.total_hours_claimed:,.1f}h{T.COLOR_TEXT} playtime")
+            T.log(f"{T.COLOR_MUTED}iOS mode: Streaming, Watcher, HypeSquad and Stand-ins need a computer.{T.COLOR_RESET}")
+            print()
+            choice = arrow_menu("Select what to level", options)
+            print()
+            if choice is None or choice == 4:
+                BANNER.crt_shutdown()
+                break
+            if choice == 0:
+                self.trigger_playtime_ingestion(None, VARIETY_DEFAULT_HOURS, "Game Variety")
+            elif choice == 1:
+                game_time = self._load_game_time()
+                if game_time is not None:
+                    game_time.run_auto()
+                self._pause()
+            elif choice == 2:
+                self.inspect_profile()
+            elif choice == 3:
+                self._reconfigure_credentials()
 
     def render_main_menu(self) -> None:
         T = self.terminal
