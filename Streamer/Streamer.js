@@ -26,7 +26,6 @@ const CONFIG = {
   joinTimeoutMs: 60000,
   joinTries: 5,
   autoJoin: [
-    { guild: "1419245943999692854", channel: "1532531180229103626" },
     { guild: "1573044682051551262", channel: "1573245332492656702", region: "rotterdam" },
     { guild: "1573044682051551262", channel: "1579244407931019314", region: "us-central" },
   ],
