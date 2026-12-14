@@ -215,7 +215,7 @@ For stream time to count:
 1. A second account or a friend must sit in the voice channel. Streaming alone in an empty channel is not counted. **Start Watcher** does this with your alt account. The alt must be in the server the stream runs in.
 2. **Use data to improve Discord** and **Use data to personalize my Discord experience** must be on (User Settings > Data & Privacy). The streamer window tells you when one is off.
 
-With **Auto** the streamer picks a voice channel in one of a few known servers the account is already in, the BadgeMaxxer server last, where Watchers already sit in a channel in Rotterdam and one in the US. There it takes the channel nearer to you, or the other one when the nearer one is much fuller. It shows its pick in its `auto join:` line. It never joins a server for you. To use another channel, set it in the Streaming menu.
+With **Auto** the streamer picks a voice channel in the BadgeMaxxer server, if the account is already in it. Watchers already sit there in a channel in Rotterdam and one in the US. It takes the channel nearer to you, or the other one when the nearer one is much fuller. It shows its pick in its `auto join:` line. It never joins a server for you. To use another channel, set it in the Streaming menu.
 
 Where the streamer and the Watcher open:
 

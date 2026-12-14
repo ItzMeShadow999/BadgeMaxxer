@@ -149,7 +149,7 @@ Type a number and press Enter. Enter alone keeps the value in brackets.
 
 ### Pick the voice channel
 
-Pick the **Voice channel** row. BadgeMaxxer says: `Auto picks one of a few known voice channels this account can already use, the BadgeMaxxer server's one last. It never joins a server for you.`
+Pick the **Voice channel** row. BadgeMaxxer says: `Auto picks the BadgeMaxxer server's Watcher channel nearest to you, if this account is in that server. It never joins a server for you.`
 
 - **Auto (recommended)**: the streamer picks the channel itself. See [Auto join](#auto-join).
 - **Channel ID or link...**: paste a voice channel ID (17 to 21 digits) or a link like `https://discord.com/channels/<server ID>/<channel ID>`. In Discord, right-click the voice channel and pick **Copy Link**. For **Copy Channel ID** turn on Developer Mode first (User Settings > Advanced > Developer Mode). Enter alone keeps the current channel.
@@ -625,13 +625,12 @@ If the saved token belongs to another account than BadgeMaxxer's (`--expect`), t
 
 With Auto (the default) the streamer picks the voice channel like this:
 
-1. It has a short list of known voice channels in two servers (`autoJoin` in the `CONFIG` block at the top of `Streamer/Streamer.js`). The BadgeMaxxer server comes last. It has two Watcher channels, one with its voice server in Rotterdam and one in the US, each with its own Watcher.
-2. It tries the servers in that order.
-3. It only uses servers this account is already in. It never joins a server for you.
-4. It skips channels this account cannot see, join or go live in, for example `voice · auto join: this account cannot go live in <server> / <channel>`.
-5. It avoids a server where your account already sits in a voice channel on another device (your phone or the Discord app). One account can be in only one voice channel per server. If that server is the only choice at the start, it takes it and waits until you leave voice there.
-6. In the BadgeMaxxer server it picks one of the two Watcher channels (see below).
-7. It names its pick: `voice · auto join: <server> / <channel>`.
+1. It has a short list of known voice channels (`autoJoin` in the `CONFIG` block at the top of `Streamer/Streamer.js`): the two Watcher channels of the BadgeMaxxer server, one with its voice server in Rotterdam and one in the US, each with its own Watcher.
+2. It only uses servers this account is already in. It never joins a server for you.
+3. It skips channels this account cannot see, join or go live in, for example `voice · auto join: this account cannot go live in <server> / <channel>`.
+4. It avoids a server where your account already sits in a voice channel on another device (your phone or the Discord app). One account can be in only one voice channel per server. If that server is the only choice at the start, it takes it and waits until you leave voice there.
+5. It picks one of the two Watcher channels (see below).
+6. It names its pick: `voice · auto join: <server> / <channel>`.
 
 How it picks between the two Watcher channels:
 

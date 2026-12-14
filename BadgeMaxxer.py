@@ -3674,8 +3674,8 @@ class ApplicationController:
     def _pick_stream_channel(self) -> None:
         T = self.terminal
         s = self.state
-        T.log(f"{T.COLOR_MUTED}Auto picks one of a few known voice channels this account can already use, "
-              f"the BadgeMaxxer server's one last. It never joins a server for you.{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Auto picks the BadgeMaxxer server's Watcher channel nearest to you, "
+              f"if this account is in that server. It never joins a server for you.{T.COLOR_RESET}")
         idx = arrow_menu("Voice channel", ["Auto (recommended)", "Channel ID or link...", "Pick from your servers...", "Back"])
         if idx == 0:
             s.stream_channel_id, s.stream_channel_name = "", "Auto"
