@@ -42,7 +42,7 @@ BadgeMaxxer levels three Discord profile badges from a menu in the terminal:
 | Game Variety | Supported | Short sessions across the whole catalog of games Discord detects. |
 | Go Live Streaming | Supported | A real Go Live in a voice channel, in its own window. Hours count while someone else is in the channel. |
 
-Badge progress usually syncs within 24 to 48 hours. BadgeMaxxer also joins or leaves a HypeSquad house and lists the badges on your profile.
+Badge progress usually syncs within 24 to 48 hours. BadgeMaxxer also lists the badges on your profile.
 
 ## Disclaimer
 
@@ -136,7 +136,6 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 - **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The default is 10 hours on, 30 min break. The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them. For a set time it first asks how long, the streamer itself asks nothing.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
 - **Start Watcher**: opens the Watcher on a second account (an alt). It joins your stream's voice channel and watches the stream, so the hours count. While it watches, the alt shows the BadgeMaxxer bio and status, its own come back when the Watcher stops ([details](docs/streaming.md#the-alts-bio-and-status)).
-- **HypeSquad Picker**: joins or leaves a HypeSquad house (Bravery, Brilliance, Balance) with the same account.
 - **Inspect Discord Profile & Badges**: lists the badges on your profile and your progress on the level badges.
 
 ## Menu
@@ -150,7 +149,6 @@ Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the
 | Game Variety | Short sessions across many games |
 | Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window or tab |
-| HypeSquad Picker | Joins or leaves a HypeSquad house |
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
 | Refresh Credentials & Cookie | Replaces the token or the cookie and refreshes the analytics token |
 | Configure Executable Fingerprint | Optional, Windows only |
@@ -215,7 +213,7 @@ For stream time to count:
 1. A second account or a friend must sit in the voice channel. Streaming alone in an empty channel is not counted. **Start Watcher** does this with your alt account. The alt must be in the server the stream runs in.
 2. **Use data to improve Discord** and **Use data to personalize my Discord experience** must be on (User Settings > Data & Privacy). The streamer window tells you when one is off.
 
-With **Auto** the streamer picks a voice channel in one of a few known servers the account is already in, the BadgeMaxxer server last, where Watchers already sit in a channel in Rotterdam and one in the US. There it takes the channel nearer to you, or the other one when the nearer one is much fuller. It shows its pick in its `auto join:` line. It never joins a server for you. To use another channel, set it in the Streaming menu.
+With **Auto** the streamer picks a voice channel in the BadgeMaxxer server, if the account is already in it. Watchers already sit there in a channel in Rotterdam and one in the US. It takes the channel nearer to you, or the other one when the nearer one is much fuller. It shows its pick in its `auto join:` line. It never joins a server for you. To use another channel, set it in the Streaming menu.
 
 Where the streamer and the Watcher open:
 
@@ -235,7 +233,7 @@ Everything about streaming and the Watcher: [docs/streaming.md](docs/streaming.m
 - Python 3.9 or newer. On Windows the installer installs Python 3.12 with winget if it finds none and winget exists (without winget it prints a message and stops), on macOS get it from python.org.
 - On Linux: `curl` or `wget`, and Python with `venv` (on Debian and Ubuntu: `python3-venv`). `wl-copy`, `xclip` or `xsel` (on KDE Plasma the built-in Klipper also works) are optional, for copying the token snippet and the GitHub login code and for pasting with Ctrl+V in the token prompts. `secret-tool` is recommended so tokens go to the desktop keyring instead of a plaintext file (Debian and Ubuntu: `libsecret-tools`, Arch and Fedora: `libsecret`).
 - `websockets` and `davey` (0.2.0 or newer) for the Watcher (voice and stream connection with DAVE encryption). The installers and Start Watcher install them if they are missing or too old. On Windows the Watcher needs 64-bit x86 Python 3.11 or newer, davey has no build for older Python or for Windows on ARM. davey has no build for Android either: the installer skips it in plain Termux, and the Watcher runs inside proot-distro Debian, where the ready-made package installs.
-- `pillow` (optional): the HypeSquad picker shows its house icons with it, on 24-bit color terminals, and installs it on its first start (not on Termux). Without it the picker runs without icons. `Auto-type the code` at the GitHub login uses it too and installs it when it is missing.
+- `pillow` (optional): `Auto-type the code` at the GitHub login uses it and installs it when it is missing.
 - `pyautogui` (optional): only for `Auto-type the code` at the GitHub login, installed the first time you pick **Yes**. On Linux it works through X11, and the label that follows the pointer also needs `tkinter`.
 - `truststore` (Python 3.10 or newer, optional): certificates are checked through the system like in a browser. The installers add it.
 - For Streaming: a 64-bit system (x86_64 or arm64), Node.js 22.18 or newer with `npm`, and a release build of `ffmpeg` with the libx264 encoder on PATH (development builds with a version like `N-129150` break the stream). When they are missing or too old, BadgeMaxxer offers to install them: winget or Chocolatey on Windows, your package manager on Linux (Node.js 24 from NodeSource on apt and dnf systems), Homebrew on macOS (Apple silicon, or an Intel Mac that already has Homebrew). It installs the two npm packages from `Streamer/package.json` into `Streamer/` on first use, and again when their versions change.
@@ -246,7 +244,7 @@ Everything about streaming and the Watcher: [docs/streaming.md](docs/streaming.m
 
 ## What the installers do
 
-Both download BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker, check them against the release's `SHA256SUMS` (see below), install the Python packages that are missing or too old (`websockets`, `davey` 0.2.0 or newer, and `truststore` on Python 3.10 or newer, packages already there are skipped), and start BadgeMaxxer in the same window. Your `session.json` is never overwritten. They do not install Node.js, BadgeMaxxer offers it when you first start Streaming.
+Both download BadgeMaxxer, Game Time, the Watcher and the streamer, check them against the release's `SHA256SUMS` (see below), install the Python packages that are missing or too old (`websockets`, `davey` 0.2.0 or newer, and `truststore` on Python 3.10 or newer, packages already there are skipped), and start BadgeMaxxer in the same window. Your `session.json` is never overwritten. They do not install Node.js, BadgeMaxxer offers it when you first start Streaming.
 
 - `install.ps1` (Windows) installs into `%USERPROFILE%\BadgeMaxxer` and uses your normal Python (`py -3`, `python` or `python3`), there is no virtual environment. If it finds no Python 3.9 or newer, it installs Python 3.12 with winget. Without winget it prints a message and stops.
 - `install.sh` (Linux, macOS, Android) installs into `~/BadgeMaxxer`, with the Python packages in a virtual environment at `~/BadgeMaxxer/.venv`.
@@ -261,8 +259,8 @@ The installer pins to a release tag, downloads that release's `SHA256SUMS`, and 
 To pin an exact version, or to read the installer before running it:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.1"
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.1/install.ps1 -OutFile install.ps1
+$env:BADGEMAXXER_TAG = "v1.4.2"
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.ps1 -OutFile install.ps1
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -274,9 +272,9 @@ Three more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` a
 On Linux, macOS and Android:
 
 ```sh
-curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.1/install.sh
+curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.sh
 less install.sh
-BADGEMAXXER_TAG=v1.4.1 sh install.sh
+BADGEMAXXER_TAG=v1.4.2 sh install.sh
 ```
 
 ## Files
@@ -290,8 +288,6 @@ Installed:
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
-| `HypeSquad/HypeSquad_Picker.py` | The HypeSquad house picker, started from the menu |
-| `HypeSquad/icons/` | The picker's house icons and its Leave and Exit icons |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
@@ -299,7 +295,7 @@ Installed:
 | `Streamer/package.json` | Node packages for the streamer, with exact versions |
 | `requirements.txt` | Python packages: `websockets`, `davey`, `truststore`. Only in the repo, the installers install these themselves |
 
-Each folder has a short README: [GameTime](GameTime/README.md), [HypeSquad](HypeSquad/README.md), [Streamer](Streamer/README.md), [Watcher](Watcher/README.md).
+Each folder has a short README: [GameTime](GameTime/README.md), [Streamer](Streamer/README.md), [Watcher](Watcher/README.md).
 
 Created while it runs:
 

@@ -41,7 +41,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 ```text
   BadgeMaxxer installer
 
-  Release v1.4.0, fetching SHA256SUMS ...
+  Release v1.4.2, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -57,7 +57,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 1. It finds the newest release on GitHub and downloads its `SHA256SUMS` list. You can pick another version, see [A specific version](#a-specific-version).
 2. It looks for Python 3.9 or newer, in this order: `py -3`, `python`, `python3`.
 3. If there is none, it prints `Python 3.9 or newer not found, installing it with winget ...` and installs Python 3.12 with winget (`Python.Python.3.12`). This takes a minute or two.
-4. It downloads 16 files into `%USERPROFILE%\BadgeMaxxer` (for example `C:\Users\you\BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher, the streamer, the HypeSquad picker and the helper files in `lib`. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
+4. It downloads 10 files into `%USERPROFILE%\BadgeMaxxer` (for example `C:\Users\you\BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher, the streamer and the helper files in `lib`. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
 5. It installs the Python packages that are missing into that Python: `websockets`, `davey` (0.2.0 or newer, an older one is upgraded) and `truststore` (only on Python 3.10 or newer). There is no virtual environment on Windows.
 6. It starts BadgeMaxxer in the same window.
 
@@ -162,7 +162,6 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Game Variety | [Game Variety](#game-variety) |
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
-| HypeSquad Picker | [HypeSquad](#hypesquad) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Refresh Credentials & Cookie | Enter a new token or cookie |
 | Configure Executable Fingerprint | Optional, Windows only |
@@ -226,14 +225,14 @@ The update replaces only the program files. It keeps your logins (`session.json`
 
 ### A specific version
 
-To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.0` is only an example:
+To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.2` is only an example:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.0"
+$env:BADGEMAXXER_TAG = "v1.4.2"
 ```
 
 ```powershell
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.0/install.ps1 | iex
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.ps1 | iex
 ```
 
 The setting stays until you close this PowerShell window. To go back to the newest version in the same window:
@@ -410,14 +409,6 @@ To start the Watcher yourself, replace `YOUR_ACCOUNT_ID` with the ID of the stre
 ```powershell
 py -3 "$env:USERPROFILE\BadgeMaxxer\Watcher\stream_watcher.py" YOUR_ACCOUNT_ID
 ```
-
-## HypeSquad
-
-Main menu > **HypeSquad Picker**. It runs in the same window and uses the token from `session.json` (`Using main account from session.json: <name>.`).
-
-1. On its first start it installs Pillow, which it needs for the house icons. If that fails, the picker works the same without icons.
-2. Pick **Bravery**, **Brilliance** or **Balance** (or **Leave house**). You should see `HypeSquad <house> applied.` or `Left HypeSquad.`
-3. **Exit** goes back to BadgeMaxxer.
 
 ## Uninstall
 

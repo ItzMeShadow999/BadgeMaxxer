@@ -64,7 +64,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
   BadgeMaxxer installer
 
   Streaming needs Node.js 22.18 or newer and ffmpeg. Install with Homebrew (https://brew.sh): brew install node ffmpeg
-  Release v1.4.0, fetching SHA256SUMS ...
+  Release v1.4.2, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -82,16 +82,16 @@ The yellow line `Streaming needs Node.js 22.18 or newer and ffmpeg ...` is a hin
 1. It finds the newest release on GitHub and downloads its `SHA256SUMS` list. You can pick another version, see [A specific version](#a-specific-version).
 2. On macOS it installs no programs. It checks for Node.js and ffmpeg and prints the `brew install` line if one is missing (on an Intel Mac without Homebrew, the links to nodejs.org and ffmpeg.org).
 3. It looks for Python 3.9 or newer: first `python3`, then `python`.
-4. It downloads 16 files into `~/BadgeMaxxer` (for example `/Users/you/BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
+4. It downloads 10 files into `~/BadgeMaxxer` (for example `/Users/you/BadgeMaxxer`): BadgeMaxxer, Game Time, the Watcher and the streamer. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
 5. It creates a virtual environment in `~/BadgeMaxxer/.venv` and installs the Python packages there: `websockets`, `davey` (0.2.0 or newer) and `truststore` (only with Python 3.10 or newer). Your Python itself is not changed.
 6. It starts BadgeMaxxer in the same window.
 
 ### A specific version
 
-To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.4.0` is only an example:
+To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.4.2` is only an example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.0/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.sh | BADGEMAXXER_TAG=v1.4.2 sh
 ```
 
 ## First start
@@ -192,7 +192,6 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Game Variety | [Game Variety](#game-variety) |
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
-| HypeSquad Picker | [HypeSquad](#hypesquad) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Refresh Credentials & Cookie | Enter a new token or cookie |
 | Configure Executable Fingerprint | Windows only. On macOS it says `Fingerprint generation requires Windows OS.` You do not need it |
@@ -522,16 +521,6 @@ To start the Watcher yourself, replace `YOUR_ACCOUNT_ID` with the ID of the stre
 ```sh
 ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/Watcher/stream_watcher.py YOUR_ACCOUNT_ID
 ```
-
-## HypeSquad
-
-Main menu > **HypeSquad Picker**. It runs in the same window and uses the token from `session.json` (`Using main account from session.json: <name>.`).
-
-1. On its first start it installs Pillow, which it needs for the house icons. If that fails, the picker works the same without icons.
-2. Pick **Bravery**, **Brilliance** or **Balance** (or **Leave house**). You should see `HypeSquad <house> applied.` or `Left HypeSquad.`
-3. **Exit** goes back to BadgeMaxxer.
-
-In Terminal the picker may show `▪ icons off: no 24-bit color detected (BADGEMAXXER_ICONS=1 forces them)`. That only means no icons, picking a house works the same. In iTerm2 the icons show.
 
 ## Uninstall
 

@@ -56,9 +56,10 @@ def _node_version() -> tuple[int, ...] | None:
 def missing(node_min: tuple[int, int]) -> list[str]:
     need: list[str] = []
     version = _node_version()
-    if version is None or (version and version[:2] < tuple(node_min)):
+    # a node that is on PATH but does not start is reported by the caller, installing over it does not help
+    if (version is None and not shutil.which("node")) or (version and version[:2] < tuple(node_min)):
         need.append("node")
-    elif not shutil.which("npm"):
+    elif version is not None and not shutil.which("npm"):
         need.append("npm")
     ffmpeg = os.environ.get("FFMPEG_PATH") or shutil.which("ffmpeg")
     if not ffmpeg or not _runs([ffmpeg, "-version"]):

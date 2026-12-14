@@ -90,16 +90,12 @@ STREAMER_NODE_MIN = (22, 18)
 STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
-APP_VERSION = "1.4.0"
-HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
-HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
+APP_VERSION = "1.4.2"
 GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
 try:
     GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))
 except ValueError:
     GITHUB_AUTOFILL_DELAY = 6.0
-HYPESQUAD_MENU = "HypeSquad Picker"
-HYPESQUAD_STOPS = ((144, 121, 222), (225, 113, 95), (63, 203, 179))  
 DATABASE_STORAGE_PATH = WORKSPACE_DIR / "data" / "games.json"
 
 REST_IDENTITY_URL = "https://discord.com/api/v9/users/@me?with_analytics_token=true"
@@ -388,17 +384,6 @@ def gold_text(text: str) -> str:
         out.append(ch)
     out.append(ANSI_RESET)
     return "".join(out)
-
-
-def hypesquad_text(text: str) -> str:
-    span = max(1, len(text) - 1)
-    out: list[str] = []
-    for c, ch in enumerate(text):
-        s = c / span * (len(HYPESQUAD_STOPS) - 1)
-        i = min(int(s), len(HYPESQUAD_STOPS) - 2)
-        r, g, b = (int(x + (y - x) * (s - i)) for x, y in zip(HYPESQUAD_STOPS[i], HYPESQUAD_STOPS[i + 1]))
-        out.append(f"\x1b[1;38;2;{r};{g};{b}m{ch}")
-    return "".join(out) + ANSI_RESET
 
 
 class Banner:
@@ -1067,9 +1052,7 @@ def arrow_menu(title: str, options: Sequence[str], start: int = 0) -> int | None
                 elif i == off + view - 1 and off + view < n:
                     more = " \x1b[90m▼"
             item_color = MENU_ITEM_COLORS.get(raw)
-            if i == sel and raw == HYPESQUAD_MENU:
-                buf.append(f"\r\x1b[2K   {hypesquad_text('› ' + opt)}{more}{ANSI_RESET}\n")
-            elif item_color and i == sel:
+            if item_color and i == sel:
                 buf.append(f"\r\x1b[2K   \x1b[1;{item_color}m› {opt}{more}{ANSI_RESET}\n")
             elif i == sel:
                 buf.append(f"\r\x1b[2K   {GOLD_BOLD}› {opt}{more}{ANSI_RESET}\n")
@@ -3107,10 +3090,6 @@ def check_follow(token: str) -> tuple[bool | None, str, int]:
 DISCORD_RPC_APP_ID = os.environ.get("BADGEMAXXER_RPC_APP_ID", "1577634841107767296")
 
 
-HYPESQUAD_ICON_URL = ("https://media3.giphy.com/media/v1.Y2lkPTc5MGI3NjExdHN5cTZoaW82MnJjYjZtY2pvMzVndDF0eHY0cXg1M2oyd3YxZDJ4YyZl"
-                      "cD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9cw/gbB06yJAj52yVTMXqG/giphy.gif")
-
-
 STREAMING_PRESENCE = ("Leveling Streaming Badge", "https://i.postimg.cc/wRJstg1b/monitor.png", "Streaming")
 
 
@@ -3674,8 +3653,8 @@ class ApplicationController:
     def _pick_stream_channel(self) -> None:
         T = self.terminal
         s = self.state
-        T.log(f"{T.COLOR_MUTED}Auto picks one of a few known voice channels this account can already use, "
-              f"the BadgeMaxxer server's one last. It never joins a server for you.{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Auto picks the BadgeMaxxer server's Watcher channel nearest to you, "
+              f"if this account is in that server. It never joins a server for you.{T.COLOR_RESET}")
         idx = arrow_menu("Voice channel", ["Auto (recommended)", "Channel ID or link...", "Pick from your servers...", "Back"])
         if idx == 0:
             s.stream_channel_id, s.stream_channel_name = "", "Auto"
@@ -3721,11 +3700,17 @@ class ApplicationController:
             T.failure("servers", "this account is not in any server")
             self._pause("go back")
             return None
+        home = [g for g in guilds if g[0] == SUPPORT_GUILD_ID]
+        guilds = home + [g for g in guilds if g[0] != SUPPORT_GUILD_ID]
         while True:
-            pick = arrow_menu("Your servers", [name for _, name in guilds] + ["Back"])
+            pick = arrow_menu("Your servers", [("Recommended: " if g in home else "") + g[1] for g in guilds] + ["Back"])
             if pick is None or pick == len(guilds):
                 return None
             guild_id, guild_name = guilds[pick]
+            if guild_id == SUPPORT_GUILD_ID:
+                if arrow_menu(f"Voice channels in {guild_name}", ["Streaming (Auto picks the Watcher channel nearest to you)", "Back"]) == 0:
+                    return "", "Auto"
+                continue
             try:
                 channels = self._discord_get(f"{DISCORD_GUILDS_API}/{guild_id}/channels", props)
                 folders = {c.get("id"): c.get("position") or 0 for c in channels if c.get("type") == 4}
@@ -4112,12 +4097,22 @@ class ApplicationController:
         if not node:
             C.err("streamer", f"Node.js was not found on PATH, install Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer from https://nodejs.org and run BadgeMaxxer again")
             return None
-        out = ""
+        out, why = "", ""
         try:
-            out = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=15).stdout.strip()
+            done = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=15)
+            out = done.stdout.strip()
+            if done.returncode:
+                why = next((line.strip() for line in (done.stderr or "").splitlines() if line.strip()), f"exit code {done.returncode}")
             version = tuple(int(part) for part in out.lstrip("v").split(".")[:2])
+        except subprocess.TimeoutExpired:
+            why, version = "no answer within 15 seconds", ()
+        except OSError as exc:
+            why, version = exc.strerror or str(exc), ()
         except Exception:
             version = ()
+        if why:
+            C.err("streamer", f"Node.js at {node} does not start ({why}). Repair or reinstall Node.js and run BadgeMaxxer again")
+            return None
         if version and version < STREAMER_NODE_MIN:
             C.err("streamer", f"Node.js {out} is too old, the streamer needs Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer")
             return None
@@ -4349,21 +4344,6 @@ class ApplicationController:
         self.watcher_proc = self._open_watcher()
         self._pause()
 
-    def open_hypesquad_picker(self) -> None:
-        T = self.terminal
-        if not HYPESQUAD_SCRIPT.is_file():
-            T.failure("hypesquad", f"missing: {HYPESQUAD_SCRIPT}, run the install command again to get all files")
-            self._pause()
-            return
-        self.presence.set("Picking HypeSquad Badge", HYPESQUAD_ICON_URL, "HypeSquad")
-        try:
-            code = subprocess.run([sys.executable, str(HYPESQUAD_SCRIPT)], cwd=str(HYPESQUAD_DIR)).returncode
-        except KeyboardInterrupt:
-            return
-        if code != 0:
-            T.failure("hypesquad", f"picker exited with code {code}")
-            self._pause()
-
     def render_main_menu(self) -> None:
         T = self.terminal
         options = [
@@ -4372,7 +4352,6 @@ class ApplicationController:
             "Game Variety",
             "Streaming",
             "Start Watcher",
-            HYPESQUAD_MENU,
             INSPECT_MENU,
             CREDENTIALS_MENU,
             FINGERPRINT_MENU,
@@ -4394,7 +4373,7 @@ class ApplicationController:
 
             choice = arrow_menu("Select what badge to level", options)
             print()
-            if choice is None or choice == 9:
+            if choice is None or choice == 8:
                 BANNER.crt_shutdown()
                 break
             presence.set("Leveling badges")
@@ -4410,12 +4389,10 @@ class ApplicationController:
             elif choice == 4:
                 self.start_watcher()
             elif choice == 5:
-                self.open_hypesquad_picker()
-            elif choice == 6:
                 self.inspect_profile()
-            elif choice == 7:
+            elif choice == 6:
                 self._reconfigure_credentials()
-            elif choice == 8:
+            elif choice == 7:
                 self.configure_executable_fingerprint()
 
 

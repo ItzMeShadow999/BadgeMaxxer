@@ -156,7 +156,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
 
   Installing system packages: python3-venv ffmpeg ...
   System packages installed: python3-venv ffmpeg
-  Release v1.4.0, fetching SHA256SUMS ...
+  Release v1.4.2, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -178,7 +178,7 @@ The two `System packages` lines only show on Debian and Ubuntu, and only when so
   Node.js v20.19.2 is too old for the Streamer (needs 22.18 or newer), BadgeMaxxer checks this again when you start Streaming
 ```
 
-3. It finds the newest release on GitHub, downloads its `SHA256SUMS` list and then 16 files into `~/BadgeMaxxer`: BadgeMaxxer, Game Time, the Watcher, the streamer and the HypeSquad picker. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
+3. It finds the newest release on GitHub, downloads its `SHA256SUMS` list and then 10 files into `~/BadgeMaxxer`: BadgeMaxxer, Game Time, the Watcher and the streamer. Every file is checked against `SHA256SUMS` before anything is saved. If one file does not match, nothing is installed.
 4. It creates a Python virtual environment in `~/BadgeMaxxer/.venv` and installs the Python packages that are missing into it: `websockets`, `davey` (0.2.0 or newer, an older one is upgraded) and `truststore` (only on Python 3.10 or newer). Your system Python is not changed.
 5. It starts BadgeMaxxer in the same terminal.
 
@@ -200,7 +200,7 @@ less install.sh
 sh install.sh
 ```
 
-To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.4.0 sh install.sh`.
+To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.4.2 sh install.sh`.
 
 ## First start
 
@@ -288,7 +288,6 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Game Variety | [Game Variety](#game-variety) |
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
-| HypeSquad Picker | [HypeSquad](#hypesquad) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Refresh Credentials & Cookie | Enter a new token or cookie |
 | Configure Executable Fingerprint | Windows only, on Linux it says `Fingerprint generation requires Windows OS.` |
@@ -715,16 +714,6 @@ Without a desktop and without tmux, BadgeMaxxer prints the command to run in a s
 
 The Watcher writes a debug log without tokens to `~/BadgeMaxxer/Watcher/watcher_debug.log`. Send it when you ask for help.
 
-## HypeSquad
-
-Main menu > **HypeSquad Picker**. It runs in the same terminal and uses the token BadgeMaxxer already has.
-
-1. The first time, it installs Pillow into `~/BadgeMaxxer/.venv` for the house icons (`Installing pillow`).
-2. Pick **Bravery**, **Brilliance** or **Balance**, or **Leave house**. You should see `HypeSquad <house> applied.` or `Left HypeSquad.`
-3. **Exit** goes back to BadgeMaxxer.
-
-The icons need a terminal with 24-bit color (Konsole, GNOME Terminal, Ptyxis, kitty, WezTerm and most others). Otherwise it shows `icons off: no 24-bit color detected (BADGEMAXXER_ICONS=1 forces them)` and works without icons.
-
 ## Uninstall
 
 1. If you set up the Game Time [daily task](#daily-task), remove it first:
@@ -799,7 +788,7 @@ More problems and fixes for all systems: [Troubleshooting](troubleshooting.md).
 `Could not load release checksums, nothing was installed: could not find the latest release on github.com. ...`: the installer could not reach GitHub. Check your internet connection and run the install command again. If it keeps failing, name the version yourself. Take the newest tag from https://github.com/ItzMeShadow999/BadgeMaxxer/releases, for example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.2 sh
 ```
 
 `Could not install <file> : download failed` or `... checksum mismatch ...` means a file did not arrive or arrived broken. Nothing was changed, run the install command again.

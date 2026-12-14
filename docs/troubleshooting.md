@@ -35,6 +35,7 @@ One section per problem. Each one shows what you see, why it happens and how to 
 
 - [Streaming in plain Termux](#streaming-in-plain-termux)
 - [Node.js is too old](#nodejs-is-too-old)
+- [Node.js does not start](#nodejs-does-not-start)
 - [ffmpeg is missing](#ffmpeg-is-missing)
 - [ffmpeg has no libx264](#ffmpeg-has-no-libx264)
 - [ffmpeg development build](#ffmpeg-development-build)
@@ -133,12 +134,12 @@ Could not load release checksums, nothing was installed: could not find the late
 
 1. Open https://github.com/ItzMeShadow999/BadgeMaxxer/releases in a browser on the same device. If the page does not load, fix the connection first: try another network, or turn a VPN off (or on).
 2. Run the install command again (see [Installer says HTTP 403](#installer-says-http-403) for the commands).
-3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.4.0`. Replace `v1.4.0` below with it.
+3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.4.2`. Replace `v1.4.2` below with it.
 
    Windows (PowerShell), two commands:
 
    ```powershell
-   $env:BADGEMAXXER_TAG = "v1.4.0"
+   $env:BADGEMAXXER_TAG = "v1.4.2"
    ```
 
    ```powershell
@@ -150,13 +151,13 @@ Could not load release checksums, nothing was installed: could not find the late
    Linux, macOS (Terminal):
 
    ```sh
-   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.0 sh
+   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.2 sh
    ```
 
    Termux: first this line, then the [short lines](#commands-break-on-a-phone):
 
    ```sh
-   export BADGEMAXXER_TAG=v1.4.0
+   export BADGEMAXXER_TAG=v1.4.2
    ```
 
 Name the newest version. An older one can miss files the installer expects, then you get a [checksum error](#installer-checksum-error).
@@ -838,6 +839,25 @@ Windows (PowerShell):
 where.exe node
 ```
 
+## Node.js does not start
+
+**You see** after **Streaming** > **Start streaming**, for example:
+
+```text
+✗ streamer · Node.js at /usr/bin/node does not start (node: error while loading shared libraries: libsimdjson.so.39: cannot open shared object file: No such file or directory). Repair or reinstall Node.js and run BadgeMaxxer again
+```
+
+In the brackets is what Node.js itself said, `exit code <n>` when it said nothing, or `no answer within 15 seconds`.
+
+**Why:** Node.js is installed, but it does not run. On Arch-based systems this can happen after an update when Node.js comes from one repository and a library it needs comes in an older version from another one (seen on CachyOS with simdjson). A Node.js built for another processor type does not run either (`Exec format error`). BadgeMaxxer does not offer to install Node.js here, installing over it does not help.
+
+**Fix:** Run `node --version` in a terminal, it shows the same error. Then:
+
+- **Arch, CachyOS, Manjaro:** update again with `sudo pacman -Syu`. If a library is still missing, install it from the same repository as Node.js, on CachyOS for simdjson: `sudo pacman -S extra/simdjson`.
+- **Other systems:** reinstall Node.js as under [Node.js is too old](#nodejs-is-too-old).
+
+When `node --version` shows a version, start Streaming again.
+
 ## ffmpeg is missing
 
 **You see** after **Streaming** > **Start streaming**:
@@ -1073,7 +1093,7 @@ uname -m
 
 `x86_64` or `aarch64` is 64-bit. `i686`, `i386`, `armv7l` or `armv8l` is 32-bit. Windows: Settings > System > About > System type.
 
-**Fix:** There is no way to stream from this device. Game Variety, the Game Time Endpoint run, HypeSquad and Inspect work. Stream from a 64-bit computer or phone.
+**Fix:** There is no way to stream from this device. Game Variety, the Game Time Endpoint run and Inspect work. Stream from a 64-bit computer or phone.
 
 ## Terminal window does not open
 
