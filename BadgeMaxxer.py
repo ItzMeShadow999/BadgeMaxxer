@@ -4118,12 +4118,22 @@ class ApplicationController:
         if not node:
             C.err("streamer", f"Node.js was not found on PATH, install Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer from https://nodejs.org and run BadgeMaxxer again")
             return None
-        out = ""
+        out, why = "", ""
         try:
-            out = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=15).stdout.strip()
+            done = subprocess.run([node, "--version"], capture_output=True, text=True, timeout=15)
+            out = done.stdout.strip()
+            if done.returncode:
+                why = next((line.strip() for line in (done.stderr or "").splitlines() if line.strip()), f"exit code {done.returncode}")
             version = tuple(int(part) for part in out.lstrip("v").split(".")[:2])
+        except subprocess.TimeoutExpired:
+            why, version = "no answer within 15 seconds", ()
+        except OSError as exc:
+            why, version = exc.strerror or str(exc), ()
         except Exception:
             version = ()
+        if why:
+            C.err("streamer", f"Node.js at {node} does not start ({why}). Repair or reinstall Node.js and run BadgeMaxxer again")
+            return None
         if version and version < STREAMER_NODE_MIN:
             C.err("streamer", f"Node.js {out} is too old, the streamer needs Node.js {STREAMER_NODE_MIN[0]}.{STREAMER_NODE_MIN[1]} or newer")
             return None
