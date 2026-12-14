@@ -4,7 +4,7 @@ BadgeMaxxer runs in Termux, a terminal app for Android. You type everything into
 
 There are two places to run it:
 
-- **Termux**: Game Variety, Game Time (Endpoint run), HypeSquad and Inspect.
+- **Termux**: Game Variety, Game Time (Endpoint run) and Inspect.
 - **Debian inside Termux** (with proot-distro): all of that, plus Streaming and the Watcher. Needs a 64-bit phone and more space.
 
 Start with Termux and add Debian later, or go straight to [Streaming](#streaming) and use only Debian.
@@ -21,7 +21,6 @@ Back to the [README](../README.md).
 | Game Time, Endpoint run | yes | yes |
 | Game Time, Stand-ins | no | no |
 | Inspect Discord Profile & Badges | yes | yes |
-| HypeSquad Picker | yes, without icons | yes |
 | Streaming | no | yes, 64-bit phones only |
 | Watcher | no | yes, 64-bit phones only |
 
@@ -157,7 +156,6 @@ Your token, cookie and GitHub login are saved as plain text in `~/BadgeMaxxer/se
 - Game Variety
 - Streaming
 - Start Watcher
-- HypeSquad Picker
 - Inspect Discord Profile & Badges
 - Refresh Credentials & Cookie (change token or cookie, or switch accounts)
 - Configure Executable Fingerprint (Windows only)
@@ -496,14 +494,6 @@ $P Watcher/stream_watcher.py
 ```
 
 At `User ID of the account to watch:` type that number, then paste the alt's token at `Alt account token:`.
-
-## HypeSquad
-
-1. Main menu > **HypeSquad Picker**.
-2. It uses the saved token: `▪ Using main account from session.json: <your name>`.
-3. Pick **Bravery**, **Brilliance**, **Balance**, **Leave house** or **Exit**.
-
-In Termux the picker shows no house icons (their image package is not installed there). Everything else works.
 
 ## Uninstall
 

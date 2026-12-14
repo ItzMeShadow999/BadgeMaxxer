@@ -1093,7 +1093,7 @@ uname -m
 
 `x86_64` or `aarch64` is 64-bit. `i686`, `i386`, `armv7l` or `armv8l` is 32-bit. Windows: Settings > System > About > System type.
 
-**Fix:** There is no way to stream from this device. Game Variety, the Game Time Endpoint run, HypeSquad and Inspect work. Stream from a 64-bit computer or phone.
+**Fix:** There is no way to stream from this device. Game Variety, the Game Time Endpoint run and Inspect work. Stream from a 64-bit computer or phone.
 
 ## Terminal window does not open
 

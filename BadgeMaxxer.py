@@ -91,15 +91,11 @@ STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
 APP_VERSION = "1.4.0"
-HYPESQUAD_DIR = WORKSPACE_DIR / "HypeSquad"
-HYPESQUAD_SCRIPT = HYPESQUAD_DIR / "HypeSquad_Picker.py"
 GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
 try:
     GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))
 except ValueError:
     GITHUB_AUTOFILL_DELAY = 6.0
-HYPESQUAD_MENU = "HypeSquad Picker"
-HYPESQUAD_STOPS = ((144, 121, 222), (225, 113, 95), (63, 203, 179))  
 DATABASE_STORAGE_PATH = WORKSPACE_DIR / "data" / "games.json"
 
 REST_IDENTITY_URL = "https://discord.com/api/v9/users/@me?with_analytics_token=true"
@@ -388,17 +384,6 @@ def gold_text(text: str) -> str:
         out.append(ch)
     out.append(ANSI_RESET)
     return "".join(out)
-
-
-def hypesquad_text(text: str) -> str:
-    span = max(1, len(text) - 1)
-    out: list[str] = []
-    for c, ch in enumerate(text):
-        s = c / span * (len(HYPESQUAD_STOPS) - 1)
-        i = min(int(s), len(HYPESQUAD_STOPS) - 2)
-        r, g, b = (int(x + (y - x) * (s - i)) for x, y in zip(HYPESQUAD_STOPS[i], HYPESQUAD_STOPS[i + 1]))
-        out.append(f"\x1b[1;38;2;{r};{g};{b}m{ch}")
-    return "".join(out) + ANSI_RESET
 
 
 class Banner:
@@ -1067,9 +1052,7 @@ def arrow_menu(title: str, options: Sequence[str], start: int = 0) -> int | None
                 elif i == off + view - 1 and off + view < n:
                     more = " \x1b[90m▼"
             item_color = MENU_ITEM_COLORS.get(raw)
-            if i == sel and raw == HYPESQUAD_MENU:
-                buf.append(f"\r\x1b[2K   {hypesquad_text('› ' + opt)}{more}{ANSI_RESET}\n")
-            elif item_color and i == sel:
+            if item_color and i == sel:
                 buf.append(f"\r\x1b[2K   \x1b[1;{item_color}m› {opt}{more}{ANSI_RESET}\n")
             elif i == sel:
                 buf.append(f"\r\x1b[2K   {GOLD_BOLD}› {opt}{more}{ANSI_RESET}\n")
@@ -3107,10 +3090,6 @@ def check_follow(token: str) -> tuple[bool | None, str, int]:
 DISCORD_RPC_APP_ID = os.environ.get("BADGEMAXXER_RPC_APP_ID", "1577634841107767296")
 
 
-HYPESQUAD_ICON_URL = ("https://media3.giphy.com/media/v1.Y2lkPTc5MGI3NjExdHN5cTZoaW82MnJjYjZtY2pvMzVndDF0eHY0cXg1M2oyd3YxZDJ4YyZl"
-                      "cD12MV9pbnRlcm5hbF9naWZfYnlfaWQmY3Q9cw/gbB06yJAj52yVTMXqG/giphy.gif")
-
-
 STREAMING_PRESENCE = ("Leveling Streaming Badge", "https://i.postimg.cc/wRJstg1b/monitor.png", "Streaming")
 
 
@@ -4365,21 +4344,6 @@ class ApplicationController:
         self.watcher_proc = self._open_watcher()
         self._pause()
 
-    def open_hypesquad_picker(self) -> None:
-        T = self.terminal
-        if not HYPESQUAD_SCRIPT.is_file():
-            T.failure("hypesquad", f"missing: {HYPESQUAD_SCRIPT}, run the install command again to get all files")
-            self._pause()
-            return
-        self.presence.set("Picking HypeSquad Badge", HYPESQUAD_ICON_URL, "HypeSquad")
-        try:
-            code = subprocess.run([sys.executable, str(HYPESQUAD_SCRIPT)], cwd=str(HYPESQUAD_DIR)).returncode
-        except KeyboardInterrupt:
-            return
-        if code != 0:
-            T.failure("hypesquad", f"picker exited with code {code}")
-            self._pause()
-
     def render_main_menu(self) -> None:
         T = self.terminal
         options = [
@@ -4388,7 +4352,6 @@ class ApplicationController:
             "Game Variety",
             "Streaming",
             "Start Watcher",
-            HYPESQUAD_MENU,
             INSPECT_MENU,
             CREDENTIALS_MENU,
             FINGERPRINT_MENU,
@@ -4410,7 +4373,7 @@ class ApplicationController:
 
             choice = arrow_menu("Select what badge to level", options)
             print()
-            if choice is None or choice == 9:
+            if choice is None or choice == 8:
                 BANNER.crt_shutdown()
                 break
             presence.set("Leveling badges")
@@ -4426,12 +4389,10 @@ class ApplicationController:
             elif choice == 4:
                 self.start_watcher()
             elif choice == 5:
-                self.open_hypesquad_picker()
-            elif choice == 6:
                 self.inspect_profile()
-            elif choice == 7:
+            elif choice == 6:
                 self._reconfigure_credentials()
-            elif choice == 8:
+            elif choice == 7:
                 self.configure_executable_fingerprint()
 
 
