@@ -153,7 +153,7 @@ Pick the **Voice channel** row. BadgeMaxxer says: `Auto picks the BadgeMaxxer se
 
 - **Auto (recommended)**: the streamer picks the channel itself. See [Auto join](#auto-join).
 - **Channel ID or link...**: paste a voice channel ID (17 to 21 digits) or a link like `https://discord.com/channels/<server ID>/<channel ID>`. In Discord, right-click the voice channel and pick **Copy Link**. For **Copy Channel ID** turn on Developer Mode first (User Settings > Advanced > Developer Mode). Enter alone keeps the current channel.
-- **Pick from your servers...**: shows your servers, then the voice channels in the one you pick. Stage channels show `(stage)`.
+- **Pick from your servers...**: shows your servers, then the voice channels in the one you pick. Stage channels show `(stage)`. The BadgeMaxxer server comes first, marked `Recommended`. In it you only pick `Streaming`, which is the same as Auto: the streamer takes the Watcher channel nearest to you, see [Auto join](#auto-join).
 - **Back**
 
 A channel you pick yourself is never switched, only a move by someone else changes it. Your alt with the Watcher, or your friend, must be in the same server.
@@ -576,7 +576,7 @@ Without options it asks, in this order:
 1. `token of the account that streams:`, only when it has no saved token. Paste the token of the account that streams (not the alt) and press Enter. It is saved in `Streamer/streamertoken2.json`. Ctrl+Shift+V or a right click always pastes. Ctrl+V needs a clipboard tool on Linux (`wl-clipboard` or `xclip`) and on Termux (`termux-api` and the Termux:API app).
 2. `modes:`, a list. Pick with the arrow keys and Enter, or type the number. Enter alone takes 4 (10 hours on, 30 min break).
 3. For Own rhythm: `hours per round (0.25 to 10):` and `break length in minutes (15 to 525600):`.
-4. A voice channel, only when Auto finds none: `voice channel id or link (blank = pick from your servers):`.
+4. A voice channel, only when Auto finds none: `voice channel id or link (blank = pick from your servers):`. In the list the BadgeMaxxer server comes first as `<server> / Streaming (auto join picks the channel nearest to you)`, which is the same as Auto.
 5. For "Stream for a set time": `duration in minutes that count for the badge (blank or 0 = until Ctrl+C):`. When you leave it blank, or it does not fit into what is left of the 10-hour round, it also asks `break length in minutes after 10h counted (15 to 525600):`. A long time is split into rounds, for example `20h will be divided into 10h and 10h sessions, with 45 min breaks in between`.
 
 With `--mode` it asks nothing, only the token when it has none and runs in a terminal. A missing or wrong value stops it with a message.

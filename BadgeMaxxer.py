@@ -3721,11 +3721,17 @@ class ApplicationController:
             T.failure("servers", "this account is not in any server")
             self._pause("go back")
             return None
+        home = [g for g in guilds if g[0] == SUPPORT_GUILD_ID]
+        guilds = home + [g for g in guilds if g[0] != SUPPORT_GUILD_ID]
         while True:
-            pick = arrow_menu("Your servers", [name for _, name in guilds] + ["Back"])
+            pick = arrow_menu("Your servers", [("Recommended: " if g in home else "") + g[1] for g in guilds] + ["Back"])
             if pick is None or pick == len(guilds):
                 return None
             guild_id, guild_name = guilds[pick]
+            if guild_id == SUPPORT_GUILD_ID:
+                if arrow_menu(f"Voice channels in {guild_name}", ["Streaming (Auto picks the Watcher channel nearest to you)", "Back"]) == 0:
+                    return "", "Auto"
+                continue
             try:
                 channels = self._discord_get(f"{DISCORD_GUILDS_API}/{guild_id}/channels", props)
                 folders = {c.get("id"): c.get("position") or 0 for c in channels if c.get("type") == 4}

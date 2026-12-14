@@ -1400,10 +1400,18 @@ async function main() {
     if (ref && !(channel = await byId(ref.channelId))) console.log("that is not a voice channel I can see, using the list instead");
   }
   if (!channel) {
-    const guilds = [...client.guilds.cache.values()];
+    const home = new Set(CONFIG.autoJoin.map(a => a.guild));
+    const guilds = [...client.guilds.cache.values()].sort((x, y) => home.has(y.id) - home.has(x.id));
     if (!guilds.length) { say(31, "this account is not in any server, join one with a voice channel and start again"); await waitForEnter(); process.exit(1); }
     while (!channel) {
-      const g = await pick("servers:", "server #", guilds, x => x.name || `${x.id} (not available right now)`);
+      const g = await pick("servers:", "server #", guilds, x => (x.name || `${x.id} (not available right now)`) + (home.has(x.id) ? " / Streaming (auto join picks the channel nearest to you)" : ""));
+      if (home.has(g.id)) {
+        auto = true;
+        autoOrder = null;
+        if ((channel = await nextAuto())) log("voice", `auto join: ${channel.guild.name} / ${channel.name}`);
+        else { auto = false; console.log("auto join finds no voice channel there this account can use, pick another server"); }
+        continue;
+      }
       let vcs = [...g.channels.cache.values()].filter(isVoice);
       if (!vcs.length && !g.available) { try { vcs = [...(await g.channels.fetch()).values()].filter(isVoice); } catch {} }
       if (!vcs.length) { console.log(g.available ? "no voice channels in that server, pick another one" : "discord does not send this server right now, pick another one"); continue; }
