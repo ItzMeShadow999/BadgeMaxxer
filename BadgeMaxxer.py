@@ -90,7 +90,7 @@ STREAMER_NODE_MIN = (22, 18)
 STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.2"
 GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
 try:
     GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))

@@ -41,7 +41,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 ```text
   BadgeMaxxer installer
 
-  Release v1.4.0, fetching SHA256SUMS ...
+  Release v1.4.2, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -225,14 +225,14 @@ The update replaces only the program files. It keeps your logins (`session.json`
 
 ### A specific version
 
-To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.0` is only an example:
+To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.2` is only an example:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.0"
+$env:BADGEMAXXER_TAG = "v1.4.2"
 ```
 
 ```powershell
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.0/install.ps1 | iex
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.ps1 | iex
 ```
 
 The setting stays until you close this PowerShell window. To go back to the newest version in the same window:
