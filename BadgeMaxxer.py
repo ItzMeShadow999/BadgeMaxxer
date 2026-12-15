@@ -74,6 +74,9 @@ def _install_package(name: str) -> bool:
 
 WORKSPACE_DIR = Path(__file__).resolve().parent
 STATE_STORAGE_PATH = WORKSPACE_DIR / "session.json"
+PRIMARY_STATE_PATH = STATE_STORAGE_PATH
+ACCOUNTS_DIR = WORKSPACE_DIR / "accounts"
+LAST_ACCOUNT_FILE = ACCOUNTS_DIR / ".last"
 WATCHER_DIR = WORKSPACE_DIR / "Watcher"
 WATCHER_SCRIPT = WATCHER_DIR / "stream_watcher.py"
 WATCHER_FILES = ("stream_watcher.py", "watcher_voice.py", "watcher_common.py")
@@ -345,7 +348,11 @@ GOLD_BOLD = "\x1b[1;38;2;237;203;64m"
 INSPECT_MENU = "Inspect Discord Profile & Badges"
 FINGERPRINT_MENU = "Configure Executable Fingerprint"
 EXIT_MENU = "Exit"
+SWITCH_ACCOUNT_MENU = "Switch Account"
+ADD_ACCOUNT_MENU = "Add Another Account"
 MENU_ITEM_COLORS = {
+    SWITCH_ACCOUNT_MENU: "38;2;155;120;255",
+    ADD_ACCOUNT_MENU: "38;2;92;214;130",
     INSPECT_MENU: "38;2;88;101;242",      
     CREDENTIALS_MENU: "38;2;255;159;67",  
     FINGERPRINT_MENU: "38;2;46;196;182",  
@@ -3188,6 +3195,89 @@ class DiscordPresence:
                     pass
 
 
+def account_slots() -> list[Path]:
+    slots = [PRIMARY_STATE_PATH] if PRIMARY_STATE_PATH.is_file() else []
+    try:
+        slots += sorted(ACCOUNTS_DIR.glob("*.json"))
+    except OSError:
+        pass
+    return slots
+
+
+def read_slot_token(path: Path) -> str:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    try:
+        return secret_store.reveal("token", str(data.get("token") or "")) or ""
+    except Exception:
+        return ""
+
+
+def read_last_account() -> str:
+    try:
+        return LAST_ACCOUNT_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def write_last_account(snowflake: str) -> None:
+    if not snowflake:
+        return
+    try:
+        ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+        LAST_ACCOUNT_FILE.write_text(snowflake, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def fetch_account_name(token: str, props_b64: str) -> tuple[str, str]:
+    req = urllib.request.Request(
+        f"{DISCORD_USERS_API}/@me",
+        headers={"authorization": token, "user-agent": USER_AGENT_IDENTIFIER, "x-super-properties": props_b64},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return "", "token rejected" if exc.code == 401 else f"HTTP {exc.code}"
+    except Exception:
+        return "", "offline"
+    name = str(data.get("username") or "")
+    disc = str(data.get("discriminator") or "0")
+    if name and disc not in ("0", ""):
+        name += f"#{disc}"
+    return name, ("" if name else "no username")
+
+
+def list_accounts(props_b64: str) -> list[dict]:
+    from concurrent.futures import ThreadPoolExecutor
+    slots, tokens, seen = [], [], set()
+    for path in account_slots():
+        token = read_slot_token(path)
+        sid = extract_account_snowflake(token)
+        if not token or sid in seen:
+            continue
+        seen.add(sid)
+        slots.append(path)
+        tokens.append(token)
+    if not slots:
+        return []
+    with ThreadPoolExecutor(max_workers=min(8, len(slots))) as pool:
+        names = list(pool.map(lambda t: fetch_account_name(t, props_b64), tokens))
+    out = [{"path": path, "id": extract_account_snowflake(token), "name": name, "problem": problem}
+           for path, token, (name, problem) in zip(slots, tokens, names)]
+    out.sort(key=lambda a: (not a["name"], a["name"].lower()))
+    return out
+
+
+def account_title(acc: dict) -> str:
+    return acc["name"] or (f"ID {acc['id']}" if acc["id"] else "unknown account")
+
+
 class ApplicationController:
     def __init__(self) -> None:
         self.terminal = TerminalInterface()
@@ -3198,6 +3288,7 @@ class ApplicationController:
         self.catalog: list[DetectableTitle] = []
         self.game_time: Any = None
         self.streamers: dict[str, Any] = {}
+        self.account_name = ""
 
     def _star_gate(self, quiet: bool = False) -> bool:
         T = self.terminal
@@ -3256,23 +3347,9 @@ class ApplicationController:
             self._pause("exit")
             return
 
-        if not self.state.token:
-            self._prompt_account_token()
-        else:
-            self.terminal.success("auth", "User token loaded from state")
+        self._choose_account_at_startup()
 
-        if not self.state.token:
-            self.terminal.failure("token", "Account token is required, start BadgeMaxxer again and paste your token.")
-            self._pause("exit")
-            return
-
-        if not self.state.cookie:
-            self._choose_cookie()
-        else:
-            self.terminal.success("auth", "Clearance cookie loaded from state")
-
-        if not self.state.cookie:
-            self.terminal.failure("cookie", "A cookie is required, run BadgeMaxxer again and pick Auto fetch cookies or Paste your cookie.")
+        if not self._prepare_account():
             self._pause("exit")
             return
 
@@ -3284,29 +3361,211 @@ class ApplicationController:
             return
         self.terminal.success("catalog", f"{len(self.catalog)} verified titles loaded")
 
-        if not self.state.fingerprint and os.name == "nt":
-            self.terminal.warning("fingerprint", "Executable fingerprint not set (optional for hours, recommended for variety).")
+        self._connect_account()
 
-        self.terminal.log("synchronizing analytics credentials...")
+        time.sleep(0.5)
+        self.render_main_menu()
+
+    def _prepare_account(self, startup: bool = True) -> bool:
+        T = self.terminal
+        if not self.state.token:
+            self._prompt_account_token()
+        else:
+            T.success("auth", "User token loaded from state")
+
+        if not self.state.token:
+            T.failure("token", "Account token is required, start BadgeMaxxer again and paste your token." if startup
+                      else "That account has no token saved, add it again with its token.")
+            return False
+
+        if not self.state.cookie:
+            self._choose_cookie()
+        else:
+            T.success("auth", "Clearance cookie loaded from state")
+
+        if not self.state.cookie:
+            T.failure("cookie", "A cookie is required, run BadgeMaxxer again and pick Auto fetch cookies or Paste your cookie." if startup
+                      else "A cookie is required for that account, switch again and pick Auto fetch cookies or Paste your cookie.")
+            return False
+        return True
+
+    def _connect_account(self) -> None:
+        T = self.terminal
+        if not self.state.fingerprint and os.name == "nt":
+            T.warning("fingerprint", "Executable fingerprint not set (optional for hours, recommended for variety).")
+
+        T.log("synchronizing analytics credentials...")
         self._renew_session()
         try:
             self._synchronize_or_ask_token()
         except Exception as exc:
-            self.terminal.failure("auth", str(exc))
-            self.terminal.warning("auth", f"Opening the menu anyway, use '{CREDENTIALS_MENU}' to fix your token or cookie.")
+            T.failure("auth", str(exc))
+            T.warning("auth", f"Opening the menu anyway, use '{CREDENTIALS_MENU}' to fix your token or cookie.")
             self._pause("continue")
         else:
-            self.terminal.success("auth", "Ingestion pipeline initialized")
-            join_support_server(self.state, self.runtime_context.encoded_properties, self.terminal)
+            T.success("auth", "Ingestion pipeline initialized")
+            join_support_server(self.state, self.runtime_context.encoded_properties, T)
+        self._refresh_account_name()
 
-        time.sleep(0.5)
-        self.render_main_menu()
+    def _account_props(self) -> str:
+        if self.runtime_context is None:
+            self.runtime_context = RuntimeClientContext.initialize()
+        return self.runtime_context.encoded_properties
+
+    def _refresh_account_name(self) -> None:
+        sid = extract_account_snowflake(self.state.token)
+        name = fetch_account_name(self.state.token, self._account_props())[0] if self.state.token else ""
+        self.account_name = name or (f"ID {sid}" if sid else "")
+
+    def _remember_account(self) -> None:
+        write_last_account(extract_account_snowflake(self.state.token))
+
+    def _activate_slot(self, path: Path) -> None:
+        global STATE_STORAGE_PATH
+        gh_user, gh_token = self.state.github_user, self.state.github_token
+        STATE_STORAGE_PATH = path
+        self.state = AccountSessionState.restore()
+        self.game_time = None
+        if gh_token and (self.state.github_user, self.state.github_token) != (gh_user, gh_token):
+            self.state.github_user, self.state.github_token = gh_user, gh_token
+            if path.exists():
+                self.state.persist()
+
+    def _write_slot(self, path: Path, token: str) -> None:
+        global STATE_STORAGE_PATH
+        keep = STATE_STORAGE_PATH
+        STATE_STORAGE_PATH = path
+        try:
+            acc = AccountSessionState.restore()
+            if token != acc.token:
+                acc.fetched_at = 0
+                acc.analytics_token = ""
+            acc.token = token
+            if not acc.cookie:
+                acc.cookie = self.state.cookie
+            if self.state.github_token:
+                acc.github_user, acc.github_token = self.state.github_user, self.state.github_token
+            acc.persist()
+        finally:
+            STATE_STORAGE_PATH = keep
+
+    def _account_menu(self, title: str, accounts: list[dict], start: int = 0, mark_current: bool = True) -> int | None:
+        here = extract_account_snowflake(self.state.token) if mark_current else ""
+        rows = []
+        for acc in accounts:
+            tag = "current" if here and acc["id"] == here else acc["problem"]
+            rows.append(account_title(acc) + (f"  ·  {tag}" if tag else ""))
+        return arrow_menu(title, rows, start=start)
+
+    def _choose_account_at_startup(self) -> None:
+        T = self.terminal
+        if not account_slots():
+            return
+        T.log("checking your accounts...")
+        accounts = list_accounts(self._account_props())
+        if not accounts:
+            return
+        here = next((i for i, a in enumerate(accounts) if a["path"] == STATE_STORAGE_PATH), -1)
+        if len(accounts) == 1:
+            if here < 0:
+                self._activate_slot(accounts[0]["path"])
+            return
+        last = read_last_account()
+        start = next((i for i, a in enumerate(accounts) if a["id"] == last), max(here, 0))
+        print()
+        pick = self._account_menu("Who is logging in today?", accounts, start=start, mark_current=False)
+        print()
+        acc = accounts[start if pick is None else pick]
+        if acc["path"] != STATE_STORAGE_PATH:
+            self._activate_slot(acc["path"])
+        T.success("account", f"Using {account_title(acc)}")
+        self._remember_account()
+
+    def _swap_to(self, path: Path) -> bool:
+        T = self.terminal
+        back = STATE_STORAGE_PATH
+        self._activate_slot(path)
+        if not self._prepare_account(startup=False):
+            T.warning("account", "Could not log in to that account, going back to the previous one.")
+            self._activate_slot(back)
+            self._connect_account()
+            return False
+        self._connect_account()
+        self._remember_account()
+        return True
+
+    def switch_account(self) -> None:
+        T = self.terminal
+        T.display_header()
+        T.log(f"{T.COLOR_PRIMARY}{SWITCH_ACCOUNT_MENU}{T.COLOR_RESET}")
+        T.log("checking your accounts...")
+        accounts = list_accounts(self._account_props())
+        if len(accounts) < 2:
+            T.warning("account", f"Only one account is saved, use '{ADD_ACCOUNT_MENU}' to add another.")
+            self._pause()
+            return
+        here = extract_account_snowflake(self.state.token)
+        start = next((i for i, a in enumerate(accounts) if a["id"] == here), 0)
+        print()
+        pick = self._account_menu("Switch to", accounts, start=start)
+        print()
+        if pick is None or accounts[pick]["id"] == here:
+            return
+        if self._swap_to(accounts[pick]["path"]):
+            T.success("account", f"Switched to {account_title(accounts[pick])}")
+            time.sleep(1)
+        else:
+            self._pause()
+
+    def add_account(self) -> None:
+        T = self.terminal
+        T.display_header()
+        T.log(f"{T.COLOR_PRIMARY}{ADD_ACCOUNT_MENU}{T.COLOR_RESET}")
+        T.log(f"Log in with another Discord account. Pick it at startup, or with '{SWITCH_ACCOUNT_MENU}'.")
+        token = self._ask_token_value()
+        if not token:
+            T.failure("token", "No token entered, nothing was added.")
+            self._pause()
+            return
+        sid = extract_account_snowflake(token)
+        if sid == extract_account_snowflake(self.state.token):
+            T.warning("account", f"That is the account you are on, use '{CREDENTIALS_MENU}' to change its token.")
+            self._pause()
+            return
+        T.log("checking the token...")
+        name, problem = fetch_account_name(token, self._account_props())
+        if problem == "token rejected":
+            T.failure("token", "Discord rejected that token, nothing was added.")
+            self._pause()
+            return
+        if problem:
+            T.warning("token", f"Could not verify the token ({problem}), saving it anyway.")
+        existing = next((p for p in account_slots() if extract_account_snowflake(read_slot_token(p)) == sid), None)
+        target = existing or ACCOUNTS_DIR / f"{sid}.json"
+        try:
+            ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+            self._write_slot(target, token)
+        except OSError as exc:
+            T.failure("account", f"Could not save the account ({exc}).")
+            self._pause()
+            return
+        title = name or f"ID {sid}"
+        T.success("account", f"{'Updated the token for' if existing else 'Added'} {title}")
+        print()
+        if arrow_menu("Use it now?", [f"Switch to {title}", "Stay on the current account"]) != 0:
+            return
+        print()
+        if self._swap_to(target):
+            T.success("account", f"Switched to {title}")
+            time.sleep(1)
+        else:
+            self._pause()
 
     def _renew_session(self) -> None:
         self.runtime_context = RuntimeClientContext.initialize()
         self.fabricator = TelemetryEventFabricator(self.state, self.runtime_context)
 
-    def _prompt_account_token(self) -> None:
+    def _ask_token_value(self) -> str:
         T = self.terminal
         T.log("Fetch the token with the Discord console snippet?")
         T.log(TOKEN_SNIPPET)
@@ -3327,6 +3586,10 @@ class ApplicationController:
             if val:
                 break
             T.failure("token", problem)
+        return val
+
+    def _prompt_account_token(self) -> None:
+        val = self._ask_token_value()
         if val:
             if val != self.state.token:
                 self.state.fetched_at = 0
@@ -3383,6 +3646,7 @@ class ApplicationController:
             return
         self._renew_session()
         self.state.persist()
+        self._refresh_account_name()
         T.success("auth", "Credentials refreshed successfully")
         time.sleep(1)
 
@@ -4353,6 +4617,8 @@ class ApplicationController:
             "Streaming",
             "Start Watcher",
             INSPECT_MENU,
+            SWITCH_ACCOUNT_MENU,
+            ADD_ACCOUNT_MENU,
             CREDENTIALS_MENU,
             FINGERPRINT_MENU,
             EXIT_MENU,
@@ -4365,6 +4631,9 @@ class ApplicationController:
                 presence.set(*STREAMING_PRESENCE)
             else:
                 presence.set("Idling in the main menu")
+            saved = sum(1 for slot in account_slots() if read_slot_token(slot))
+            more = f"{T.COLOR_MUTED} · {saved} saved" if saved > 1 else ""
+            T.log(f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{more}")
             T.log(f"Detectable Titles: {T.COLOR_PRIMARY}{len(self.catalog)}{T.COLOR_TEXT}")
             T.log(f"Cumulative Logged: {T.COLOR_PRIMARY}{self.state.total_games_claimed}{T.COLOR_TEXT} titles · {T.COLOR_PRIMARY}{self.state.total_hours_claimed:,.1f}h{T.COLOR_TEXT} playtime")
             stream_hours, stream_sessions = self._streamer_totals()
@@ -4373,7 +4642,8 @@ class ApplicationController:
 
             choice = arrow_menu("Select what badge to level", options)
             print()
-            if choice is None or choice == 8:
+            picked = None if choice is None else options[choice]
+            if picked is None or picked == EXIT_MENU:
                 BANNER.crt_shutdown()
                 break
             presence.set("Leveling badges")
@@ -4390,9 +4660,13 @@ class ApplicationController:
                 self.start_watcher()
             elif choice == 5:
                 self.inspect_profile()
-            elif choice == 6:
+            elif picked == SWITCH_ACCOUNT_MENU:
+                self.switch_account()
+            elif picked == ADD_ACCOUNT_MENU:
+                self.add_account()
+            elif picked == CREDENTIALS_MENU:
                 self._reconfigure_credentials()
-            elif choice == 7:
+            elif picked == FINGERPRINT_MENU:
                 self.configure_executable_fingerprint()
 
 
