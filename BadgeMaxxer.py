@@ -4004,6 +4004,23 @@ class ApplicationController:
             return self._ask_number("Minutes that count for the badge", minutes or 60, 1, STREAM_BREAK_MAX)
         return minutes
 
+    def _pick_stream_account(self) -> bool:
+        accounts = list_accounts(self._account_props())
+        if len(accounts) < 2:
+            return True
+        here = extract_account_snowflake(self.state.token)
+        start = next((i for i, a in enumerate(accounts) if a["id"] == here), 0)
+        self.terminal.display_header()
+        print()
+        pick = self._account_menu("Stream on which account?", accounts, start=start)
+        print()
+        if pick is None:
+            return False
+        if accounts[pick]["id"] != here and not self._swap_to(accounts[pick]["path"]):
+            self._pause()
+            return False
+        return True
+
     def trigger_streaming(self) -> None:
         T = self.terminal
         if not self._star_gate(quiet=True):
@@ -4012,6 +4029,8 @@ class ApplicationController:
             return
         if not self._ensure_runtime_readiness():
             self._pause()
+            return
+        if not self._pick_stream_account():
             return
         T.display_header()
         minutes, tier, goal = self._stream_goal()
