@@ -295,6 +295,31 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 
 Esc or q goes back one menu. Ctrl+C in a menu quits BadgeMaxxer (`Execution halted by user.`).
 
+Above the menu, the account line shows the name and the ID of the account you level, and how many accounts are saved when there is more than one:
+
+```text
+Account: Example · ID 123456789012345678 · 2 saved
+```
+
+### Tray icon
+
+On a Linux desktop, BadgeMaxxer shows a tray icon while the main menu runs, one icon for each BadgeMaxxer window. The tooltip says `BadgeMaxxer · <account name>`. A green dot on the icon means this account's streamer runs, grey means it does not. Left click opens the menu:
+
+- the account name and ID
+- `Streamer: running`, `Streamer: running in the server mode` or `Streamer: not running`
+- your badge progress (Streaming, Game Time, Game Variety). It is read at the start and again every 30 minutes, and a line that rose shows `(+N since HH:MM)`.
+- `Total streamed: <hours>h over <number> sessions`
+- **Stop stream**: ends the streamer window of this account cleanly, like `end` in it. It does nothing to the [server mode](server.md), and is greyed out when no streamer window runs.
+- **Quit BadgeMaxxer**: closes BadgeMaxxer.
+
+The icon needs a tray that supports StatusNotifierItem: KDE Plasma, Ubuntu's GNOME, and XFCE, Cinnamon or MATE with their tray plugin. Plain GNOME shows nothing unless the AppIndicator extension is on. Without a desktop (SSH, a console) nothing happens, and BadgeMaxxer works as before. To turn the icon off, start BadgeMaxxer with `BADGEMAXXER_NO_TRAY=1`:
+
+```sh
+BADGEMAXXER_NO_TRAY=1 ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/BadgeMaxxer.py
+```
+
+No icon: see [No tray icon](troubleshooting.md#no-tray-icon-on-linux).
+
 ### Discord status
 
 While BadgeMaxxer runs, your Discord profile can show a BadgeMaxxer status (what it is doing, with **Download** and **Join Server** buttons). It only shows when the Discord desktop app on this computer (also the Flatpak or Snap app) is logged in to the **same account** as BadgeMaxxer. If the app runs another account, BadgeMaxxer leaves that account's status alone and tries again later, at most once a minute. There is no setting to turn it off.
@@ -648,6 +673,8 @@ Closing BadgeMaxxer does not stop the streamer or the Watcher, they keep running
 
 ### Over SSH
 
+To run the streamer around the clock on a server or VPS, use the [server mode](server.md) instead of tmux.
+
 Without a desktop (a server, or SSH) BadgeMaxxer cannot open a window. Use **tmux**, then the streamer and the Watcher open as tmux windows and keep running after you log out.
 
 1. Install tmux once. Debian, Ubuntu: `sudo apt install tmux`, Fedora: `sudo dnf install tmux`, Arch: `sudo pacman -S --needed tmux`, openSUSE: `sudo zypper install tmux`.
@@ -723,13 +750,13 @@ The Watcher writes a debug log without tokens to `~/BadgeMaxxer/Watcher/watcher_
 ```
 
 2. Close BadgeMaxxer, stop the streamer (`end` in its window) and the Watcher (Ctrl+C).
-3. If you use a keyring, remove BadgeMaxxer's entries. In your keyring app (for example "Passwords and Keys" on GNOME, KWalletManager on KDE) delete the entries named "BadgeMaxxer token", "BadgeMaxxer cookie", "BadgeMaxxer analytics_token", "BadgeMaxxer github_token" and "BadgeMaxxer watcher_token". Or with the keyring unlocked, in a terminal:
+3. If you use a keyring, remove BadgeMaxxer's entries. In your keyring app (for example "Passwords and Keys" on GNOME, KWalletManager on KDE) delete the entries named "BadgeMaxxer token", "BadgeMaxxer cookie", "BadgeMaxxer analytics_token", "BadgeMaxxer github_token" and "BadgeMaxxer watcher_token". Accounts you added with **Add Another Account** have entries with the same labels, so delete all of them. Or with the keyring unlocked, in a terminal:
 
 ```sh
 secret-tool clear service badgemaxxer
 ```
 
-It prints nothing. It removes the BadgeMaxxer entries of every BadgeMaxxer folder of your user, not only of `~/BadgeMaxxer`.
+It prints nothing. It removes the BadgeMaxxer entries of every BadgeMaxxer folder of your user, not only of `~/BadgeMaxxer`, and of every saved account. Each entry has the attributes `service badgemaxxer` and a `name` like `token@<12 characters>` for the first account and `token@<12 characters>/<account ID>` for an added one, so `secret-tool search --all service badgemaxxer` lists them.
 
 4. Delete the folder with everything in it (program, logins, settings, stream hours):
 

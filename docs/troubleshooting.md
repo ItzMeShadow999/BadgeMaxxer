@@ -54,6 +54,13 @@ One section per problem. Each one shows what you see, why it happens and how to 
 - [Stream has no sound](#stream-has-no-sound)
 - [Break and voice channel settings](#break-and-voice-channel-settings)
 
+**Server mode and tray (Linux)**
+
+- [badgemaxxer: command not found](#badgemaxxer-command-not-found)
+- [Server mode streamer stops or keeps restarting](#server-mode-streamer-stops-or-keeps-restarting)
+- [No tray icon on Linux](#no-tray-icon-on-linux)
+- [Already streams warning](#already-streams-warning)
+
 **Watcher**
 
 - [Watcher already running](#watcher-already-running)
@@ -1354,6 +1361,90 @@ Main menu > **Streaming**. The rows that matter here:
 - `Voice channel · <Auto, ID or server / channel>`: `Auto (recommended)`, `Channel ID or link...` or `Pick from your servers...`. Auto picks a voice channel from a short built-in list, only in servers this account is already in. If one does not work, it tries the next.
 
 BadgeMaxxer saves these settings and uses them at the next **Start streaming**.
+
+## badgemaxxer: command not found
+
+**You see** after the server mode setup:
+
+```text
+badgemaxxer: command not found
+```
+
+**Why:** The setup puts the `badgemaxxer` command into `~/.local/bin`. Your login shell only adds that folder to its PATH when you log in, so a session that was open during the setup does not know it yet.
+
+**Fix:** Log out and back in once (over SSH: `exit`, then ssh in again). Until then the full path works:
+
+```sh
+~/.local/bin/badgemaxxer status
+```
+
+If it is still not found after logging in again, `~/.local/bin` is not on your PATH at all. The setup then prints `~/.local/bin is not on your PATH, add it once:`. Run:
+
+```sh
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.profile
+```
+
+Then log out and back in. More in the [server mode guide](server.md#log-out-and-back-in-once).
+
+## Server mode streamer stops or keeps restarting
+
+**You see:** `badgemaxxer status` shows the streamer as not running, or it starts again and again.
+
+**Why:** The streamer is a systemd user service. It stops for a reason the log shows, for example a rejected Discord login, an ffmpeg failure, no connection to Discord, or voice traffic (UDP) that does not get through. After too many failures within an hour systemd stops it for good.
+
+**Fix:** Look at the errors of the last 24 hours, `errors` adds a fix hint for the common ones:
+
+```sh
+badgemaxxer errors
+```
+
+```sh
+badgemaxxer status
+```
+
+`badgemaxxer logs` shows the live log. `badgemaxxer check` tests the network (IP, ports, Discord). If `stop` hangs, `badgemaxxer kill` stops it hard. Causes and fixes: [Problems in the server mode guide](server.md#problems). A streamer that restarts after every break or error is explained in [Stream keeps restarting](#stream-keeps-restarting).
+
+## No tray icon on Linux
+
+**You see:** BadgeMaxxer runs, but no icon shows up in the panel.
+
+**Why:** The icon needs a tray that supports StatusNotifierItem: KDE Plasma, Ubuntu's GNOME, and XFCE, Cinnamon or MATE with their tray plugin. Plain GNOME has no tray, so it needs the AppIndicator extension. Without a desktop (SSH, a console), or when `BADGEMAXXER_NO_TRAY` is set to `1`, `true` or `yes`, BadgeMaxxer shows no icon and works as before. There is no icon on Windows, macOS and Android.
+
+**Fix:**
+
+1. Check that the variable is not set:
+
+```sh
+echo "$BADGEMAXXER_NO_TRAY"
+```
+
+2. On GNOME, install and turn on the AppIndicator extension (on Ubuntu it is already on), then log out and back in.
+3. Start BadgeMaxxer from a terminal inside the desktop session, not over SSH.
+
+More in [Tray icon](linux.md#tray-icon).
+
+## Already streams warning
+
+**You see** when you pick **Start streaming**:
+
+```text
+! streamer · this account already streams in another window (process 4242). Stop it there first.
+· Two streams on one account get in each other's way and neither counts reliably.
+```
+
+or:
+
+```text
+! streamer · this account already streams in the BadgeMaxxer server mode on this machine.
+· Stop that stream first with: badgemaxxer stop
+· Two streams on one account get in each other's way and neither counts reliably.
+```
+
+followed by `Stream anyway?`.
+
+**Why:** The same account already streams, in another streamer window or in the [server mode](server.md#what-it-does) on this machine. Two streams of one account fight over the voice channel.
+
+**Fix:** Pick **No, back to the Main menu**. Then stop the other stream: type `end` in its window, use **Stop stream** in the tray menu, or run `badgemaxxer stop` for the server mode. Start streaming again afterwards. For the warning that this BadgeMaxxer window already runs a streamer, see [Streamer already running](#streamer-already-running).
 
 ## Watcher already running
 
