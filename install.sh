@@ -5,8 +5,8 @@ OWNER="ItzMeShadow999"
 REPO="badgemaxxer"
 TAG="${BADGEMAXXER_TAG:-}"
 RELEASES="https://github.com/$OWNER/$REPO/releases"
-DIR="$HOME/BadgeMaxxer"
-FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py lib/tray.py lib/icon.png Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json GameTime/GameTime.py GameTime/StandIns.py"
+DIR="${BADGEMAXXER_DIR:-$HOME/BadgeMaxxer}"
+FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py lib/tray.py lib/icon.png Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json GameTime/GameTime.py GameTime/StandIns.py Server/server.py"
 PACKAGES="websockets davey"
 
 if [ -t 1 ]; then
@@ -277,13 +277,38 @@ install_badgemaxxer() {
         fi
     fi
 
-    ok "Starting BadgeMaxxer"
+    case "$START" in
+        none)
+            ok "Installed in $DIR"
+            return 0
+            ;;
+        server)
+            ok "Setting up the server mode"
+            set -- "$DIR/Server/server.py" setup
+            ;;
+        *)
+            ok "Starting BadgeMaxxer"
+            set -- "$DIR/BadgeMaxxer.py"
+            ;;
+    esac
     echo
     cd "$DIR"
     if (exec </dev/tty) 2>/dev/null; then
-        exec "$DIR/.venv/bin/python" "$DIR/BadgeMaxxer.py" </dev/tty
+        exec "$DIR/.venv/bin/python" "$@" </dev/tty
     fi
-    exec "$DIR/.venv/bin/python" "$DIR/BadgeMaxxer.py"
+    exec "$DIR/.venv/bin/python" "$@"
 }
+
+START="menu"
+for arg in "$@"; do
+    case "$arg" in
+        --server) START="server" ;;
+        --no-start) START="none" ;;
+        *)
+            bad "Unknown option $arg, nothing was installed. Use --server (set up the server mode) or --no-start (install only)."
+            exit 2
+            ;;
+    esac
+done
 
 install_badgemaxxer

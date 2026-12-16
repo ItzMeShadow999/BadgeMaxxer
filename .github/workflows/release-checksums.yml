@@ -19,7 +19,7 @@ jobs:
       - name: Generate SHA256SUMS
         shell: bash
         run: |
-          find BadgeMaxxer.py lib Watcher Streamer GameTime -type f | sort | xargs sha256sum > SHA256SUMS
+          find BadgeMaxxer.py lib Watcher Streamer GameTime Server -type f | sort | xargs sha256sum > SHA256SUMS
           cat SHA256SUMS
 
       - name: Check the installers against SHA256SUMS
