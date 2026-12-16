@@ -1676,8 +1676,9 @@ class AccountSessionState:
         kept = {key: existing[key] for key in unreadable if existing.get(key)}
         self._unreadable = unreadable
         existing.update(asdict(self))
+        slot = "" if STATE_STORAGE_PATH == PRIMARY_STATE_PATH else STATE_STORAGE_PATH.stem
         for key in SECRET_FIELDS:
-            existing[key] = secret_store.protect(key, str(existing.get(key) or ""))
+            existing[key] = secret_store.protect(key, str(existing.get(key) or ""), slot)
         existing.update(kept)
         tmp = STATE_STORAGE_PATH.with_name(STATE_STORAGE_PATH.name + ".tmp")
         try:

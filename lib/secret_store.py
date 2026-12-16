@@ -21,8 +21,8 @@ _restricted: set[str] = set()
 _SCOPE = hashlib.sha256(str(Path(__file__).resolve().parent.parent).encode("utf-8")).hexdigest()[:12]
 
 
-def _item(name: str) -> str:
-    return f"{name}@{_SCOPE}"
+def _item(name: str, slot: str = "") -> str:
+    return f"{name}@{_SCOPE}/{slot}" if slot else f"{name}@{_SCOPE}"
 
 
 def _warn(key: str, message: str) -> None:
@@ -90,7 +90,7 @@ def is_protected(stored: str) -> bool:
     return stored.startswith((DPAPI_TAG, KEYRING_TAG))
 
 
-def protect(name: str, value: str) -> str:
+def protect(name: str, value: str, slot: str = "") -> str:
     if not value:
         return ""
     if os.name == "nt":
@@ -103,10 +103,11 @@ def protect(name: str, value: str) -> str:
         _warn("dpapi", "Windows DPAPI failed, secrets are stored in plaintext.")
         return value
     if _keyring_tool_present():
-        done = _secret_tool(["store", "--label", f"BadgeMaxxer {name}", "service", SERVICE, "name", _item(name)],
+        item = _item(name, slot)
+        done = _secret_tool(["store", "--label", f"BadgeMaxxer {name}", "service", SERVICE, "name", item],
                             value.encode("utf-8"))
         if done is not None:
-            return KEYRING_TAG + _item(name)
+            return KEYRING_TAG + item
         _warn("keyring", "could not reach the desktop keyring (locked or no session), "
                          "secrets are stored in plaintext with mode 0600.")
         return value
@@ -139,9 +140,9 @@ def reveal(name: str, stored: str) -> str:
     return stored
 
 
-def discard(name: str) -> None:
+def discard(name: str, slot: str = "") -> None:
     if _keyring_tool_present():
-        _secret_tool(["clear", "service", SERVICE, "name", _item(name)])
+        _secret_tool(["clear", "service", SERVICE, "name", _item(name, slot)])
 
 
 def read_clipboard() -> str | None:
