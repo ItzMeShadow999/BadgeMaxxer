@@ -6,7 +6,7 @@ REPO="badgemaxxer"
 TAG="${BADGEMAXXER_TAG:-}"
 RELEASES="https://github.com/$OWNER/$REPO/releases"
 DIR="$HOME/BadgeMaxxer"
-FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json GameTime/GameTime.py GameTime/StandIns.py"
+FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py lib/tray.py lib/icon.png Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json GameTime/GameTime.py GameTime/StandIns.py"
 PACKAGES="websockets davey"
 
 if [ -t 1 ]; then

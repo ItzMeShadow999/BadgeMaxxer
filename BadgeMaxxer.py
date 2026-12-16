@@ -148,6 +148,7 @@ DISCORD_EXPERIMENTS_URL = "https://discord.com/api/v9/experiments"
 BACK_TO_MENU = -1.0
 CREDENTIALS_MENU = "Refresh Credentials & Cookie"
 LEVEL_BADGE_IDS = (20, 21, 19, 18)
+TRAY_BADGE_SEC = 1800
 STREAMING_BADGE_ID = 19
 ESC_SEQ_TIMEOUT = 0.5
 
@@ -936,6 +937,113 @@ def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
             value = None
         rows.append((badge_id, line, value if value is not None and math.isfinite(value) else None))
     return rows
+
+
+def tray_badges(app: Any, seen: dict) -> list[tuple[str, str]]:
+    try:
+        if not app.state.token:
+            raise RuntimeError("no saved Discord login")
+        rows = badge_progress(app._fetch_badges(app._account_props()))
+    except urllib.error.HTTPError as exc:
+        return [("badge:error", f"Badges: not available (HTTP {exc.code})")]
+    except (Exception, SystemExit) as exc:
+        return [("badge:error", f"Badges: not available ({getattr(exc, 'reason', exc)})")]
+    lines = []
+    for badge_id, line, value in rows:
+        line = re.sub(r"\s*\bfor others\b", "", line)
+        before = seen.get(badge_id)
+        if before and value is not None and value > before[0]:
+            line += f" (+{value - before[0]:g} since {before[1]})"
+        if value is not None:
+            seen[badge_id] = (value, time.strftime("%H:%M"))
+        lines.append((f"badge:{badge_id}", line))
+    return lines or [("badge:error", "Badges: no level badges on this account yet")]
+
+
+class MenuTray:
+    def __init__(self, app: Any) -> None:
+        self.app, self.wake = app, threading.Event()
+        self.account, self.badges, self.seen = "", [], {}
+        self.due, self.busy = 0.0, False
+        self.note, self.note_at = "", 0.0
+        self.tray: Any = None
+        self.icon: Any = None
+
+    def start(self) -> None:
+        if sys.platform.startswith("linux"):
+            threading.Thread(target=self.run, name="tray", daemon=True).start()
+
+    def run(self) -> None:
+        try:
+            import tray
+        except ImportError:
+            return
+        if not tray.available():
+            return
+        self.tray, self.icon = tray, tray.Tray("badgemaxxer", "BadgeMaxxer")
+        while True:
+            try:
+                self.refresh()
+            except Exception:
+                pass
+            self.icon.start()
+            self.wake.wait(5)
+            self.wake.clear()
+
+    def fetch(self, account: str) -> None:
+        try:
+            lines = tray_badges(self.app, self.seen)
+        finally:
+            self.busy = False
+        if account == self.account:
+            self.badges = lines
+            self.wake.set()
+
+    def stop_stream(self) -> None:
+        sent = 0
+        for pid, service in streamers_elsewhere(self.account):
+            if not service:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    sent += 1
+                except OSError:
+                    pass
+        self.note = "Stop stream: the stream ends in a few seconds" if sent else "Stop stream: no streamer found"
+        self.note_at = time.monotonic()
+        self.wake.set()
+
+    def refresh(self) -> None:
+        app, item = self.app, self.tray.MenuItem
+        account = extract_account_snowflake(app.state.token)
+        if account != self.account:
+            self.account, self.badges, self.seen, self.due = account, [], {}, 0.0
+        if account and not self.busy and time.monotonic() >= self.due:
+            self.busy, self.due = True, time.monotonic() + TRAY_BADGE_SEC
+            threading.Thread(target=self.fetch, args=(account,), name="badges", daemon=True).start()
+        found = streamers_elsewhere(account)
+        windows = any(not service for _, service in found)
+        own = app.streamers.get(account)
+        mine = own is not None and own.poll() is None
+        if windows or mine:
+            stream = "Streamer: running"
+        elif found:
+            stream = "Streamer: running in the server mode"
+        else:
+            stream = "Streamer: not running"
+        name = app.account_name or "unknown"
+        who = f"Account: {name}" + (f" · ID {account}" if account and name != f"ID {account}" else "")
+        hours, sessions = app._streamer_totals()
+        lines = [("account", who if account else "Account: not logged in"), ("streamer", stream), *self.badges,
+                 ("total", f"Total streamed: {hours:.2f}h over {sessions} sessions")]
+        if self.note and time.monotonic() - self.note_at < 60:
+            lines.append(("note", self.note))
+        self.icon.set_state("live" if found or mine else "off")
+        self.icon.set_tooltip(f"BadgeMaxxer · {name}", [text for _, text in lines])
+        self.icon.set_menu([*(item(text, enabled=False, key=f"info:{key}") for key, text in lines),
+                            item(separator=True),
+                            item("Stop stream", self.stop_stream, enabled=windows),
+                            item(separator=True),
+                            item("Quit BadgeMaxxer", lambda: os.kill(os.getpid(), signal.SIGTERM))])
 
 
 def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
@@ -4865,7 +4973,10 @@ class ApplicationController:
             EXIT_MENU,
         ]
         self.presence = presence = DiscordPresence(DISCORD_RPC_APP_ID, lambda: extract_account_snowflake(self.state.token))
+        self.menu_tray = MenuTray(self)
+        self.menu_tray.start()
         while True:
+            self.menu_tray.wake.set()
             T.display_header()
             streamer = self.streamers.get(extract_account_snowflake(self.state.token))
             if streamer is not None and streamer.poll() is None:
