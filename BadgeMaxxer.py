@@ -873,6 +873,31 @@ class PosixWatcherProcess:
         return self.terminal.poll()
 
 
+def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
+    by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
+    rows = []
+    for badge_id in (i for i in LEVEL_BADGE_IDS if i in by_id):
+        badge = by_id[badge_id]
+        tiers = {t.get("key"): t for t in badge.get("tiers") or [] if isinstance(t, dict)}
+        current = (tiers.get(badge.get("current_tier")) or {}).get("name") or "none"
+        line = f"{badge.get('name')}: {badge.get('info_label') or '-'} · tier {current}"
+        upcoming = tiers.get(badge.get("next_tier"))
+        if upcoming:
+            need = (upcoming.get("requirements") or [{}])[0]
+            line += f" · next {upcoming.get('name')} at {need.get('threshold')} {need.get('unit', '')}".rstrip()
+        elif badge.get("current_tier"):
+            line += " · highest tier"
+        if badge.get("hidden"):
+            line += " · hidden on profile"
+        progress = badge.get("progress") if isinstance(badge.get("progress"), list) else []
+        try:
+            value = float(progress[0].get("current"))
+        except (IndexError, AttributeError, TypeError, ValueError):
+            value = None
+        rows.append((badge_id, line, value if value is not None and math.isfinite(value) else None))
+    return rows
+
+
 def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
     env = os.environ
     if env.get("TERMINAL", "").strip() and (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
@@ -4421,23 +4446,11 @@ class ApplicationController:
         except Exception as exc:
             T.log(f"{T.COLOR_MUTED}Badge progress is not available ({exc}).{T.COLOR_RESET}")
             return
-        by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
-        rows = [by_id[i] for i in LEVEL_BADGE_IDS if i in by_id]
+        rows = badge_progress(badges)
         if not rows:
             return
         T.log("Badge progress:")
-        for badge in rows:
-            tiers = {t.get("key"): t for t in badge.get("tiers") or [] if isinstance(t, dict)}
-            current = (tiers.get(badge.get("current_tier")) or {}).get("name") or "none"
-            line = f"{badge.get('name')}: {badge.get('info_label') or '-'} · tier {current}"
-            upcoming = tiers.get(badge.get("next_tier"))
-            if upcoming:
-                need = (upcoming.get("requirements") or [{}])[0]
-                line += f" · next {upcoming.get('name')} at {need.get('threshold')} {need.get('unit', '')}".rstrip()
-            elif badge.get("current_tier"):
-                line += " · highest tier"
-            if badge.get("hidden"):
-                line += " · hidden on profile"
+        for _, line, _ in rows:
             T.log(f"  {T.COLOR_PRIMARY}•{T.COLOR_RESET} {line}")
 
     def run_gateway_live_streamer(self, args: list[str], plan: str) -> None:
