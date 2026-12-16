@@ -873,6 +873,46 @@ class PosixWatcherProcess:
         return self.terminal.poll()
 
 
+def _streams_for(args: list[str], account: str) -> bool:
+    return any(os.path.basename(a) == "Streamer.js" for a in args) and any(
+        a == "--expect" and i + 1 < len(args) and args[i + 1] == account for i, a in enumerate(args))
+
+
+def streamers_elsewhere(account: str) -> list[tuple[int, bool]]:
+    if not account or os.name == "nt":
+        return []
+    found: list[tuple[int, bool]] = []
+    try:
+        entries = [entry for entry in os.listdir("/proc") if entry.isdigit()]
+    except OSError:
+        entries = []
+    if entries:
+        for entry in entries:
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                    args = fh.read().decode("utf-8", "ignore").split("\0")
+            except OSError:
+                continue
+            if not _streams_for(args, account):
+                continue
+            try:
+                with open(f"/proc/{entry}/cgroup", encoding="utf-8") as fh:
+                    service = "badgemaxxer-streamer.service" in fh.read()
+            except OSError:
+                service = False
+            found.append((int(entry), service))
+        return found
+    try:
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and _streams_for(command.split(), account):
+            found.append((int(pid), False))
+    return found
+
+
 def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
     by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
     rows = []
@@ -4461,6 +4501,17 @@ class ApplicationController:
             C.warn("streamer", "already running for this account in its window, stop it there first (type end, then press enter to close it)")
             self._pause()
             return
+        elsewhere = streamers_elsewhere(account)
+        if elsewhere:
+            if any(service for _, service in elsewhere):
+                C.warn("streamer", "this account already streams in the BadgeMaxxer server mode on this machine.")
+                C.info("Stop that stream first with: badgemaxxer stop")
+            else:
+                C.warn("streamer", f"this account already streams in another window (process {elsewhere[0][0]}). Stop it there first.")
+            C.info("Two streams on one account get in each other's way and neither counts reliably.")
+            print()
+            if arrow_menu("Stream anyway?", ["No, back to the Main menu", "Yes, start a second stream"]) != 1:
+                return
         proc = self._open_streamer(args)
         if proc is not None:
             self.streamers[account] = proc
