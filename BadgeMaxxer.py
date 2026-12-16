@@ -4810,7 +4810,9 @@ class ApplicationController:
                 presence.set("Idling in the main menu")
             saved = sum(1 for slot in account_slots() if read_slot_token(slot))
             more = f"{T.COLOR_MUTED} · {saved} saved" if saved > 1 else ""
-            T.log(f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{more}")
+            sid = extract_account_snowflake(self.state.token)
+            uid = f" · ID {sid}" if sid and self.account_name != f"ID {sid}" else ""
+            T.log(f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{uid}{more}")
             T.log(f"Detectable Titles: {T.COLOR_PRIMARY}{len(self.catalog)}{T.COLOR_TEXT}")
             T.log(f"Cumulative Logged: {T.COLOR_PRIMARY}{self.state.total_games_claimed}{T.COLOR_TEXT} titles · {T.COLOR_PRIMARY}{self.state.total_hours_claimed:,.1f}h{T.COLOR_TEXT} playtime")
             stream_hours, stream_sessions = self._streamer_totals()
