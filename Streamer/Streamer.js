@@ -1657,7 +1657,7 @@ async function main() {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return sayDebug("[warn] track not open yet, ignoring frame");
     if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
-    if (/ERR_STREAM|write after end|Cannot read propert/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
+    if (/ERR_STREAM|write after end|Cannot read propert|valid MessageComponentType/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
     console.error(e);
     toFile(format(e));
     shutdown(1);
