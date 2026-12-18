@@ -142,6 +142,9 @@ TOKEN_HELP = (
     "5. Headers > Request Headers > find authorization and copy its value.",
     "Never share your token. Anyone with it has full access to the account.",
 )
+DISCORD_LOGIN_URL = "https://discord.com/api/v9/auth/login"
+DISCORD_MFA_URL = "https://discord.com/api/v9/auth/mfa/totp"
+DISCORD_EXPERIMENTS_URL = "https://discord.com/api/v9/experiments"
 BACK_TO_MENU = -1.0
 CREDENTIALS_MENU = "Refresh Credentials & Cookie"
 LEVEL_BADGE_IDS = (20, 21, 19, 18)
@@ -1841,6 +1844,126 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
     server.shutdown()
     server.server_close()
     return result.get("token", "")
+
+
+class LoginFailed(RuntimeError):
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
+
+
+def _login_messages(node: Any, out: list[str]) -> None:
+    if isinstance(node, dict):
+        if isinstance(node.get("message"), str) and node["message"]:
+            out.append(node["message"])
+        for value in node.values():
+            if isinstance(value, (dict, list)):
+                _login_messages(value, out)
+    elif isinstance(node, list):
+        for value in node:
+            _login_messages(value, out)
+
+
+def _login_error_text(status: int, body: dict) -> str:
+    found: list[str] = []
+    _login_messages(body.get("errors") or {}, found)
+    text = "; ".join(dict.fromkeys(found)) or str(body.get("message") or "")
+    if status == 429:
+        wait = body.get("retry_after")
+        return f"Rate limited by Discord, wait {wait}s and try again." if wait else "Rate limited by Discord, wait a bit and try again."
+    if status == 403 and not text:
+        return (f"Discord blocked the request (HTTP 403, Cloudflare). Paste a cookie with cf_clearance in "
+                f"'{CREDENTIALS_MENU}' or use a private window or fresh network, then try again.")
+    if not text:
+        return f"Discord refused the login (HTTP {status})."
+    if "verif" in text.lower():
+        text += " (check the account's email for a verification link, then try again)"
+    return text
+
+
+def discord_login(email: str, password: str, props_b64: str, cookie: str, terminal) -> str:
+    base = {
+        "content-type": "application/json",
+        "origin": "https://discord.com",
+        "referer": "https://discord.com/login",
+        "user-agent": USER_AGENT_IDENTIFIER,
+        "x-super-properties": props_b64,
+        "x-discord-locale": CLIENT_LOCALE,
+        "x-discord-timezone": CLIENT_TIMEZONE,
+        "accept-language": "en-US,en;q=0.9",
+    }
+    if cookie:
+        base["cookie"] = cookie
+    try:
+        fp_req = urllib.request.Request(DISCORD_EXPERIMENTS_URL,
+                                        headers={k: v for k, v in base.items() if k != "content-type"})
+        with urllib.request.urlopen(fp_req, timeout=15) as resp:
+            fingerprint = str(json.loads(resp.read().decode("utf-8")).get("fingerprint") or "")
+    except Exception:
+        fingerprint = ""
+    if fingerprint:
+        base["x-fingerprint"] = fingerprint
+
+    def post(url: str, payload: dict, extra: dict | None = None) -> tuple[int, dict]:
+        request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), method="POST",
+                                         headers={**base, **(extra or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                status, raw = resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            status, raw = exc.code, exc.read()
+        except OSError as exc:
+            raise LoginFailed(f"Could not reach Discord ({getattr(exc, 'reason', exc)}), check the internet connection.") from exc
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        return status, body if isinstance(body, dict) else {}
+
+    payload = {"login": email, "password": password, "undelete": False,
+               "login_source": None, "gift_code_sku_id": None}
+    status, body = post(DISCORD_LOGIN_URL, payload)
+
+    if "captcha_key" in body and body.get("captcha_sitekey"):
+        if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
+            raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.")
+        if not can_open_browser():
+            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.")
+        terminal.log("Discord wants a captcha, opening only the captcha ...")
+        solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
+        if not solved:
+            raise LoginFailed("Captcha not solved in time.")
+        extra = {"x-captcha-key": solved}
+        if body.get("captcha_rqtoken"):
+            extra["x-captcha-rqtoken"] = str(body["captcha_rqtoken"])
+        status, body = post(DISCORD_LOGIN_URL, payload, extra)
+
+    if body.get("mfa") and body.get("ticket"):
+        if not body.get("totp"):
+            raise LoginFailed("This account uses 2FA without an authenticator app (SMS or security key). "
+                              "Use an account without 2FA, or the token option.")
+        ticket = str(body["ticket"])
+        status, body = 0, {}
+        for _ in range(3):
+            code = re.sub(r"\D", "", input(f"  {terminal.COLOR_MUTED}2FA code:{terminal.COLOR_RESET} "))
+            if len(code) != 6:
+                terminal.failure("login", "The code is 6 digits, no spaces.")
+                continue
+            status, body = post(DISCORD_MFA_URL, {"code": code, "ticket": ticket,
+                                                  "login_source": None, "gift_code_sku_id": None})
+            if body.get("token"):
+                break
+            terminal.failure("login", _login_error_text(status, body))
+        else:
+            raise LoginFailed("2FA code was not accepted.")
+
+    token = str(body.get("token") or "")
+    if not token:
+        raise LoginFailed(_login_error_text(status, body), retryable=(status == 400))
+    val, problem = clean_token(token)
+    if not val:
+        raise LoginFailed(f"Discord returned a token in an unexpected shape. {problem}")
+    return val
 
 
 def in_support_server(state: AccountSessionState, super_props: str) -> bool | None:
@@ -3565,8 +3688,42 @@ class ApplicationController:
         self.runtime_context = RuntimeClientContext.initialize()
         self.fabricator = TelemetryEventFabricator(self.state, self.runtime_context)
 
+    def _ask_email_login(self) -> str:
+        T = self.terminal
+        T.log("Log in with the email and password of the throwaway account. The password goes to Discord only and is never saved, only the token it returns.")
+        for _ in range(3):
+            email = read_pasted_line(f"  {T.COLOR_MUTED}email:{T.COLOR_RESET} ").strip()
+            if not email:
+                return ""
+            password = secret_store.masked_input(f"  {T.COLOR_MUTED}password:{T.COLOR_RESET} ")
+            if not password:
+                return ""
+            cookie = self.state.cookie or fetch_base_cookies()
+            T.log("logging in...")
+            try:
+                token = discord_login(email, password, self._account_props(), cookie, T)
+            except LoginFailed as exc:
+                T.failure("login", str(exc))
+                if exc.retryable:
+                    continue
+                return ""
+            finally:
+                password = ""
+            T.success("login", "Logged in, token received")
+            return token
+        return ""
+
     def _ask_token_value(self) -> str:
         T = self.terminal
+        method = arrow_menu("Login", ["Email and password", "Paste a token"])
+        if method is None:
+            return ""
+        if method == 0:
+            val = self._ask_email_login()
+            if val:
+                return val
+            if arrow_menu("Email login did not work", ["Paste a token instead", "Cancel"]) != 0:
+                return ""
         T.log("Fetch the token with the Discord console snippet?")
         T.log(TOKEN_SNIPPET)
         print_cookie_help(T, TOKEN_HELP)
