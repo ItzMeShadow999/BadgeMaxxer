@@ -1,6 +1,6 @@
 # Server
 
-The server mode of BadgeMaxxer, Linux only. `server.py` sets up the streamer (and Game Time once a day, and optionally the Watcher) as systemd user services, and gives you the `badgemaxxer` command to control them: `status`, `logs`, `errors`, `start`, `stop`, `restart`, `kill`, `update`, `check`, `setup`, `gametime`, `tray`, `uninstall`.
+The server mode of BadgeMaxxer, Linux only. `server.py` sets up a streamer for each account you pick (and Game Time once a day, and optionally the Watcher) as systemd user services, and gives you the `badgemaxxer` command to control them: `status`, `logs`, `errors`, `start`, `stop`, `restart`, `kill`, `accounts`, `add-account`, `remove-account`, `update`, `check`, `setup`, `gametime`, `tray`, `uninstall`.
 
 Install and set up in one go, on the server as your normal user:
 
@@ -16,8 +16,9 @@ Files, keep them in this folder:
 
 Created while it runs:
 
-- `server.json` the settings from the setup (git-ignored)
-- `~/.config/systemd/user/badgemaxxer-*.service` and `badgemaxxer-gametime.timer` the services
+- `server.json` the settings from the setup, with one entry per account (git-ignored)
+- `gametime-<ID>.json` the Game Time progress of each account except the first one of the folder (git-ignored)
+- `~/.config/systemd/user/badgemaxxer-streamer@.service` (one instance per account), `badgemaxxer-watcher.service`, `badgemaxxer-gametime.service` and `badgemaxxer-gametime.timer` the services
 - `~/.local/bin/badgemaxxer` the command (`/usr/local/bin` as root)
 - `~/.config/autostart/badgemaxxer-tray.desktop` only when you turn the tray icon on
 

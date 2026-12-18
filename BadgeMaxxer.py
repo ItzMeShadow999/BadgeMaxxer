@@ -898,7 +898,7 @@ def streamers_elsewhere(account: str) -> list[tuple[int, bool]]:
                 continue
             try:
                 with open(f"/proc/{entry}/cgroup", encoding="utf-8") as fh:
-                    service = "badgemaxxer-streamer.service" in fh.read()
+                    service = re.search(r"badgemaxxer-streamer(@[^/\s]*)?\.service", fh.read()) is not None
             except OSError:
                 service = False
             found.append((int(entry), service))

@@ -21,6 +21,8 @@ GameTime/gametime_auto.lock
 GameTime/gametime_run.cmd
 Server/server.json
 Server/installed_release
+Server/gametime-*
+Streamer/.handoff.lock
 lib/stubs/
 lib/badgemaxxer_stub*
 

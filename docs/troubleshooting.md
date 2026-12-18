@@ -1390,7 +1390,7 @@ Then log out and back in. More in the [server mode guide](server.md#log-out-and-
 
 **You see:** `badgemaxxer status` shows the streamer as not running, or it starts again and again.
 
-**Why:** The streamer is a systemd user service. It stops for a reason the log shows, for example a rejected Discord login, an ffmpeg failure, no connection to Discord, or voice traffic (UDP) that does not get through. After too many failures within an hour systemd stops it for good.
+**Why:** The streamer is a systemd user service. It stops for a reason the log shows, for example a rejected Discord login, an ffmpeg failure, no connection to Discord, or voice traffic (UDP) that does not get through. After too many failures within an hour systemd stops it for good. With several accounts each account has its own streamer service, and too little memory (each streamer needs about 300 MB) can also make them fail.
 
 **Fix:** Look at the errors of the last 24 hours, `errors` adds a fix hint for the common ones:
 
@@ -1402,7 +1402,7 @@ badgemaxxer errors
 badgemaxxer status
 ```
 
-`badgemaxxer logs` shows the live log. `badgemaxxer check` tests the network (IP, ports, Discord). If `stop` hangs, `badgemaxxer kill` stops it hard. Causes and fixes: [Problems in the server mode guide](server.md#problems). A streamer that restarts after every break or error is explained in [Stream keeps restarting](#stream-keeps-restarting).
+With several accounts each error line starts with its account (`@name`), `badgemaxxer logs @name` shows only that account's streamer and `badgemaxxer start @name` starts it again. `badgemaxxer logs` shows the live log. `badgemaxxer check` tests the network (IP, ports, Discord) and the login of every account. If `stop` hangs, `badgemaxxer kill` stops it hard. Causes and fixes: [Problems in the server mode guide](server.md#problems). A streamer that restarts after every break or error is explained in [Stream keeps restarting](#stream-keeps-restarting).
 
 ## No tray icon on Linux
 

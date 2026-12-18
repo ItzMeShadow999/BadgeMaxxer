@@ -94,7 +94,7 @@ A phone often breaks a long line when you copy it. The [Android guide](docs/andr
 
 ### Server mode (Linux)
 
-On a Linux server or VPS, BadgeMaxxer can run the streamer around the clock as a systemd user service and send Game Time once a day. One command installs it and asks the setup questions:
+On a Linux server or VPS, BadgeMaxxer can run the streamer around the clock as a systemd user service and send Game Time once a day, also for several Discord accounts at the same time. One command installs it and asks the setup questions:
 
 ```sh
 curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | sh -s -- --server
@@ -137,7 +137,7 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 - [macOS](docs/macos.md): [Install](docs/macos.md#install) · [First start](docs/macos.md#first-start) · [Start again](docs/macos.md#start-badgemaxxer-again) · [Update](docs/macos.md#update) · [Game Time](docs/macos.md#game-time) · [Streaming](docs/macos.md#streaming) · [Uninstall](docs/macos.md#uninstall) · [Problems](docs/macos.md#problems)
 - [Android (Termux)](docs/android.md): [Install](docs/android.md#install) · [First start](docs/android.md#first-start) · [Start again](docs/android.md#start-badgemaxxer-again) · [Update](docs/android.md#update) · [Game Time](docs/android.md#game-time) · [Streaming](docs/android.md#streaming) · [Uninstall](docs/android.md#uninstall) · [Problems](docs/android.md#problems)
 - [Streaming and the Watcher](docs/streaming.md), for every system: [Watcher](docs/streaming.md#watcher)
-- [Server mode (Linux)](docs/server.md): [Install](docs/server.md#install) · [Commands](docs/server.md#commands) · [Update](docs/server.md#update) · [Uninstall](docs/server.md#uninstall) · [Problems](docs/server.md#problems)
+- [Server mode (Linux)](docs/server.md): [Install](docs/server.md#install) · [Commands](docs/server.md#commands) · [Several accounts](docs/server.md#several-accounts) · [Update](docs/server.md#update) · [Uninstall](docs/server.md#uninstall) · [Problems](docs/server.md#problems)
 - [Troubleshooting](docs/troubleshooting.md): error messages, what they mean and how to fix them
 
 ## Features

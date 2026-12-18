@@ -31,6 +31,8 @@ MAIN_SCRIPT = WORKSPACE_DIR / "BadgeMaxxer.py"
 STREAMER_DIR = WORKSPACE_DIR / "Streamer"
 STREAMER_SCRIPT = STREAMER_DIR / "Streamer.js"
 STREAMER_STATS = STREAMER_DIR / "streamer_stats.json"
+STREAMER_HANDOFF = STREAMER_DIR / "streamertoken_handoff.json"
+HANDOFF_LOCK = STREAMER_DIR / ".handoff.lock"
 WATCHER_SCRIPT = WORKSPACE_DIR / "Watcher" / "stream_watcher.py"
 GAMETIME_SCRIPT = WORKSPACE_DIR / "GameTime" / "GameTime.py"
 VENV_PYTHON = WORKSPACE_DIR / ".venv" / "bin" / "python"
@@ -39,14 +41,19 @@ USER_AGENT = "BadgeMaxxer-server"
 GITHUB_DEVICE_URL = "https://github.com/login/device"
 
 PARTS = ("streamer", "watcher", "gametime")
-SERVICE = {"streamer": "badgemaxxer-streamer.service", "watcher": "badgemaxxer-watcher.service",
-           "gametime": "badgemaxxer-gametime.service"}
+STREAMER_TEMPLATE = "badgemaxxer-streamer@.service"
+OLD_STREAMER = "badgemaxxer-streamer.service"
+SERVICE = {"watcher": "badgemaxxer-watcher.service", "gametime": "badgemaxxer-gametime.service"}
 TIMER = "badgemaxxer-gametime.timer"
-ALL_UNITS = (*SERVICE.values(), TIMER)
+UNIT_FILES = (STREAMER_TEMPLATE, OLD_STREAMER, *SERVICE.values(), TIMER)
+INSTANCE = re.compile(r"badgemaxxer-streamer@([^.\s/]+)\.service")
 RESTART_SEC = 60
 RESTART_BURST = 5
 RESTART_WINDOW_SEC = 3600
 WATCH_SEC = 90
+HANDOFF_WAIT_SEC = 180
+HANDOFF_STALE_SEC = 90
+STREAMER_MB = 300
 GAMETIME_DEFAULT_AT = "04:00"
 SERVER_MODES = (4, 3, 2, 5)
 TRAY_ID = "badgemaxxer-server"
@@ -59,10 +66,10 @@ TRAY_ENV = ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "
 STREAM_STATUS = re.compile(r"LIVE \((\d+) viewers?|break · back in (\d+) min|back at (\d\d:\d\d)|down \d+s|starting stream|reconnecting")
 EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
 
-DEFAULTS: dict[str, Any] = {
-    "streamer": True, "mode": 4, "own_hours": 2.0, "own_break": 20, "channel": "", "channel_name": "Auto",
-    "watcher": False, "target": "", "gametime": False, "gametime_at": GAMETIME_DEFAULT_AT,
-    "account": "", "account_name": "", "slot": "", "tray": False,
+DEFAULTS: dict[str, Any] = {"watcher": False, "target": "", "gametime_at": GAMETIME_DEFAULT_AT, "tray": False}
+ACCOUNT_DEFAULTS: dict[str, Any] = {
+    "id": "", "name": "", "slot": "", "streamer": True, "mode": 4, "own_hours": 2.0, "own_break": 20,
+    "channel": "", "channel_name": "Auto", "gametime": False,
 }
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -293,13 +300,13 @@ def server_github_login(bm: Any) -> None:
     bm.github_device_login = login
 
 
-def slot_path(cfg: dict[str, Any]) -> Path | None:
-    slot = str(cfg.get("slot") or "")
+def slot_path(acc: dict[str, Any]) -> Path | None:
+    slot = str(acc.get("slot") or "")
     return WORKSPACE_DIR / slot if slot else None
 
 
-def open_app(bm: Any, cfg: dict[str, Any] | None = None) -> Any:
-    path = slot_path(load_config() if cfg is None else cfg)
+def open_app(bm: Any, acc: dict[str, Any]) -> Any:
+    path = slot_path(acc)
     bm.STATE_STORAGE_PATH = path if path is not None else bm.PRIMARY_STATE_PATH
     return bm.ApplicationController()
 
@@ -336,14 +343,33 @@ def app_version() -> str:
     return found.group(1) if found else "?"
 
 
+def account_entry(data: dict[str, Any]) -> dict[str, Any]:
+    acc = dict(ACCOUNT_DEFAULTS)
+    acc.update({k: v for k, v in data.items() if k in ACCOUNT_DEFAULTS})
+    acc["id"], acc["name"], acc["slot"] = str(acc["id"]), str(acc["name"] or ""), str(acc["slot"] or "")
+    return acc
+
+
 def load_config() -> dict[str, Any]:
-    cfg = dict(DEFAULTS)
+    cfg: dict[str, Any] = {**DEFAULTS, "accounts": []}
     try:
         data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
     except (OSError, ValueError):
-        pass
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    cfg.update({k: v for k, v in data.items() if k in DEFAULTS})
+    raw = data.get("accounts")
+    if not isinstance(raw, list):
+        old = {k: v for k, v in data.items() if k in ACCOUNT_DEFAULTS}
+        old.update(id=data.get("account") or "", name=data.get("account_name") or "")
+        raw = [old] if old["id"] else []
+    seen: set[str] = set()
+    for item in raw:
+        acc = account_entry(item) if isinstance(item, dict) else None
+        if acc and acc["id"].isdigit() and acc["id"] not in seen:
+            seen.add(acc["id"])
+            cfg["accounts"].append(acc)
     return cfg
 
 
@@ -351,7 +377,8 @@ def save_config(cfg: dict[str, Any]) -> None:
     tmp = CONFIG_PATH.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump({k: cfg[k] for k in DEFAULTS}, fh, indent=2)
+        json.dump({**{k: cfg[k] for k in DEFAULTS},
+                   "accounts": [{k: acc[k] for k in ACCOUNT_DEFAULTS} for acc in cfg["accounts"]]}, fh, indent=2)
     os.replace(tmp, CONFIG_PATH)
 
 
@@ -359,15 +386,58 @@ def configured() -> bool:
     return CONFIG_PATH.is_file()
 
 
+def label(acc: dict[str, Any]) -> str:
+    return "@" + (acc["name"] or acc["id"])
+
+
+def streamer_unit(acc: dict[str, Any] | str) -> str:
+    return f"badgemaxxer-streamer@{acc if isinstance(acc, str) else acc['id']}.service"
+
+
+def streaming(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    return [acc for acc in cfg["accounts"] if acc["streamer"]]
+
+
+def gametime_on(cfg: dict[str, Any]) -> bool:
+    return any(acc["gametime"] for acc in cfg["accounts"])
+
+
+def part_on(cfg: dict[str, Any], part: str) -> bool:
+    return bool(streaming(cfg)) if part == "streamer" else bool(cfg["watcher"]) if part == "watcher" else gametime_on(cfg)
+
+
+def find_account(cfg: dict[str, Any], name: str) -> dict[str, Any] | None:
+    want = name.strip().lstrip("@").lower()
+    return next((acc for acc in cfg["accounts"] if want in (acc["id"], acc["name"].lower())), None)
+
+
 def wanted_units(cfg: dict[str, Any]) -> list[str]:
-    units = []
-    if cfg["streamer"]:
-        units.append(SERVICE["streamer"])
+    units = [streamer_unit(acc) for acc in streaming(cfg)]
     if cfg["watcher"]:
         units.append(SERVICE["watcher"])
-    if cfg["gametime"]:
+    if gametime_on(cfg):
         units.append(TIMER)
     return units
+
+
+def streamer_instances() -> list[str]:
+    found = set()
+    wants = unit_dir() / "default.target.wants"
+    try:
+        found.update(p.name for p in wants.glob("badgemaxxer-streamer@*.service"))
+    except OSError:
+        pass
+    done = sc("list-units", "--all", "--plain", "--no-legend", "badgemaxxer-streamer@*")
+    for line in (done.stdout or "").splitlines():
+        words = line.replace("●", " ").split()
+        if words and INSTANCE.fullmatch(words[0]):
+            found.add(words[0])
+    return sorted(found)
+
+
+def all_units(cfg: dict[str, Any]) -> list[str]:
+    instances = dict.fromkeys([*(streamer_unit(acc) for acc in cfg["accounts"]), *streamer_instances()])
+    return [*instances, OLD_STREAMER, *SERVICE.values(), TIMER]
 
 
 def os_name() -> str:
@@ -478,18 +548,19 @@ def service_env() -> list[str]:
 def unit_files(cfg: dict[str, Any]) -> dict[str, str]:
     run = f"{unit_text_quote(python_path())} {unit_text_quote(str(Path(__file__).resolve()))} run"
     env = "\n".join(service_env())
+    hours = 4 * max(1, sum(1 for acc in cfg["accounts"] if acc["gametime"]))
 
-    def service(part: str, description: str, folder: Path, restart: bool) -> str:
+    def service(part: str, description: str, folder: Path, restart: bool, instance: bool = False) -> str:
         limits = (f"StartLimitIntervalSec={RESTART_WINDOW_SEC}\nStartLimitBurst={RESTART_BURST}\n") if restart else ""
         body = (f"Type=simple\nRestart=always\nRestartSec={RESTART_SEC}\nRestartPreventExitStatus={EXIT_USAGE}\n"
-                f"TimeoutStopSec=30\n") if restart else "Type=oneshot\nTimeoutStartSec=4h\n"
+                f"TimeoutStopSec=30\n") if restart else f"Type=oneshot\nTimeoutStartSec={hours}h\n"
         install = "\n[Install]\nWantedBy=default.target\n" if restart else ""
         return (f"[Unit]\nDescription={description}\n{limits}\n[Service]\n{body}"
-                f"WorkingDirectory={str(folder).replace('%', '%%')}\n{env}\nExecStart={run} {part}\n"
-                f"SyslogIdentifier=badgemaxxer-{part}\n{install}")
+                f"WorkingDirectory={str(folder).replace('%', '%%')}\n{env}\nExecStart={run} {part}{' %i' if instance else ''}\n"
+                f"SyslogIdentifier=badgemaxxer-{part}{'-%i' if instance else ''}\n{install}")
 
     files = {
-        SERVICE["streamer"]: service("streamer", "BadgeMaxxer streamer (Go Live)", STREAMER_DIR, True),
+        STREAMER_TEMPLATE: service("streamer", "BadgeMaxxer streamer (Go Live) for account %i", STREAMER_DIR, True, True),
         SERVICE["watcher"]: service("watcher", "BadgeMaxxer Watcher (alt account watches the stream)", WATCHER_SCRIPT.parent, True),
         SERVICE["gametime"]: service("gametime", "BadgeMaxxer Game Time (daily Endpoint run)", WORKSPACE_DIR, False),
         TIMER: (f"[Unit]\nDescription=BadgeMaxxer Game Time, every day at {cfg['gametime_at']}\n\n"
@@ -504,26 +575,38 @@ def unit_dir() -> Path:
     return Path(base) / "systemd" / "user"
 
 
-def write_units(cfg: dict[str, Any]) -> None:
+def write_units(cfg: dict[str, Any]) -> bool:
     folder = unit_dir()
     folder.mkdir(parents=True, exist_ok=True)
     for name, text in unit_files(cfg).items():
         (folder / name).write_text(text, encoding="utf-8")
+    old = folder / OLD_STREAMER
+    was_on = False
+    if old.exists():
+        was_on = unit_info(OLD_STREAMER).get("UnitFileState") == "enabled"
+        sc("disable", "--now", OLD_STREAMER)
+        try:
+            old.unlink()
+        except OSError:
+            pass
+        sc("reset-failed", OLD_STREAMER)
     sc("daemon-reload")
+    return was_on
 
 
-def remove_units() -> str:
-    units = known(ALL_UNITS)
+def remove_units(cfg: dict[str, Any]) -> str:
+    units = known(all_units(cfg))
     done = sc("disable", "--now", *units) if units else None
     if done and done.returncode:
         return (done.stderr or "").strip() or "systemctl failed"
-    for name in ALL_UNITS:
+    for name in UNIT_FILES:
         try:
             (unit_dir() / name).unlink()
         except OSError:
             pass
     sc("daemon-reload")
-    sc("reset-failed", *ALL_UNITS)
+    if units:
+        sc("reset-failed", *units)
     return ""
 
 
@@ -573,10 +656,13 @@ def path_hint(launcher: Path) -> list[str]:
 
 def command_rows(cfg: dict[str, Any], full: bool) -> list[tuple[str, str]]:
     rows = [("badgemaxxer status", "what runs, LIVE, hours, next Game Time"),
-            ("badgemaxxer logs", "live log (ctrl+c stops showing it)"),
+            ("badgemaxxer logs [what]", "live log (ctrl+c stops showing it)"),
             ("badgemaxxer errors", "only errors of the last 24 hours, with hints"),
-            ("badgemaxxer stop | start | restart", "stop stays off after a reboot, start turns it on again"),
+            ("badgemaxxer stop | start | restart [what]", "stop stays off after a reboot, start turns it on again"),
             ("badgemaxxer kill", "hard stop when stop hangs"),
+            ("badgemaxxer accounts", "the accounts of this server and their settings"),
+            ("badgemaxxer add-account", "stream with one more account"),
+            ("badgemaxxer remove-account <account>", "stop using an account on this server"),
             ("badgemaxxer update", "newest release, then the services run again"),
             ("badgemaxxer check", "network check (IP, ports, Discord)")]
     if cfg["tray"]:
@@ -584,7 +670,7 @@ def command_rows(cfg: dict[str, Any], full: bool) -> list[tuple[str, str]]:
     rows += [("badgemaxxer setup", "change these settings"),
              ("badgemaxxer uninstall", "remove the services and the command, asks whether to delete the folder")]
     if full:
-        rows += [("badgemaxxer gametime", "send today's Game Time now"),
+        rows += [("badgemaxxer gametime [account]", "send today's Game Time now"),
                  ("badgemaxxer version", "show the version"),
                  ("badgemaxxer <command> --help", "options of one command, for example: badgemaxxer logs --help")]
     else:
@@ -594,7 +680,8 @@ def command_rows(cfg: dict[str, Any], full: bool) -> list[tuple[str, str]]:
 
 def print_commands(cfg: dict[str, Any], full: bool) -> None:
     for cmd, what in command_rows(cfg, full):
-        print(f"  {paint(92, cmd.ljust(36))} {what}")
+        print(f"  {paint(92, cmd.ljust(42))} {what}")
+    print(f"  {paint(90, '[what] is streamer, watcher, gametime or an account (ID, name or @name), without it: everything')}")
     hint = path_hint(launcher_path())
     if hint:
         print()
@@ -612,20 +699,20 @@ def cmd_help(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def stream_args(cfg: dict[str, Any]) -> list[str]:
-    mode = cfg["mode"] if cfg["mode"] in SERVER_MODES else 4
+def stream_args(acc: dict[str, Any]) -> list[str]:
+    mode = acc["mode"] if acc["mode"] in SERVER_MODES else 4
     args = ["--mode", str(mode)]
     if mode == 5:
-        args += ["--hours", f"{float(cfg['own_hours']):g}", "--break", str(int(cfg["own_break"]))]
-    return args + ["--channel", cfg["channel"] or "auto"]
+        args += ["--hours", f"{float(acc['own_hours']):g}", "--break", str(int(acc["own_break"]))]
+    return args + ["--channel", acc["channel"] or "auto"]
 
 
-def mode_label(cfg: dict[str, Any]) -> str:
+def mode_label(acc: dict[str, Any]) -> str:
     labels = {2: "1 hour on, 15 min break, repeat", 3: "2 hours on, 15 min break, repeat",
               4: "10 hours on, 30 min break, repeat"}
-    if cfg["mode"] == 5:
-        return f"{float(cfg['own_hours']):g} hours on, {int(cfg['own_break'])} min break, repeat"
-    return labels.get(cfg["mode"], labels[4])
+    if acc["mode"] == 5:
+        return f"{float(acc['own_hours']):g} hours on, {int(acc['own_break'])} min break, repeat"
+    return labels.get(acc["mode"], labels[4])
 
 
 def menu_streamers(account: str) -> list[int]:
@@ -640,7 +727,7 @@ def menu_streamers(account: str) -> list[int]:
         except OSError:
             continue
         try:
-            if SERVICE["streamer"] in (entry / "cgroup").read_text():
+            if re.search(r"badgemaxxer-streamer(@[^/\s]*)?\.service", (entry / "cgroup").read_text()):
                 continue
         except OSError:
             pass
@@ -753,7 +840,7 @@ def account_check(app: Any) -> tuple[bool, str, dict[str, Any]]:
     return True, f"logged in as @{me.get('username', '?')} ({me['id']})", me
 
 
-def network_check(app: Any = None) -> bool:
+def network_check() -> bool:
     good = True
     status, body, _ = http_get("https://www.cloudflare.com/cdn-cgi/trace", timeout=10)
     trace = dict(line.split("=", 1) for line in body.splitlines() if "=" in line) if status == 200 else {}
@@ -788,10 +875,6 @@ def network_check(app: Any = None) -> bool:
     else:
         fail("udp", f"{detail}. Discord voice needs outgoing UDP, allow it in the provider's firewall")
         good = False
-    if app is not None and getattr(app.state, "token", ""):
-        passed, detail, _ = account_check(app)
-        (ok if passed else fail)("account", detail)
-        good = good and passed
     return good
 
 
@@ -868,37 +951,53 @@ def describe(unit: str) -> str:
     return f"{paint(90, active or 'stopped')} · {auto}"
 
 
+def last_result(lines: Sequence[str], acc: dict[str, Any], pattern: re.Pattern) -> str:
+    head = label(acc) + " "
+    for line in reversed(lines):
+        text = ANSI.sub("", line).strip()
+        if text.startswith(head) and pattern.search(text):
+            return text[len(head):]
+    return ""
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = load_config()
     title(f"BadgeMaxxer {app_version()} · server mode")
     if not configured():
         warn("setup", "not set up yet, run: badgemaxxer setup")
         return EXIT_FAILED
-    if cfg["account_name"]:
-        info(f"account   @{cfg['account_name']} ({cfg['account']})")
-    print()
-    if cfg["streamer"]:
-        print(f"  streamer   {describe(SERVICE['streamer'])}")
-        info(f"           {mode_label(cfg)} · channel {cfg['channel_name'] or 'Auto'}")
-        live = last_line(SERVICE["streamer"], re.compile(r"\b(LIVE|break|reconnecting|starting stream|down \d+s)\b"))
+    for acc in cfg["accounts"]:
+        print()
+        print(f"  account    {paint(1, label(acc))} ({acc['id']})")
+        if not acc["streamer"]:
+            print(f"  streamer   {paint(90, 'off in setup')}")
+            continue
+        unit = streamer_unit(acc)
+        print(f"  streamer   {describe(unit)}")
+        info(f"           {mode_label(acc)} · channel {acc['channel_name'] or 'Auto'}")
+        live = last_line(unit, re.compile(r"\b(LIVE|break|reconnecting|starting stream|down \d+s)\b"))
         if live:
             info(f"           last: {live}")
-        try:
-            stats = json.loads(STREAMER_STATS.read_text(encoding="utf-8"))
-            info(f"           total {float(stats.get('totalHours') or 0):.2f}h over {int(stats.get('sessions') or 0)} sessions")
-        except (OSError, ValueError, TypeError):
-            pass
-    else:
-        print(f"  streamer   {paint(90, 'off in setup')}")
+    print()
+    try:
+        stats = json.loads(STREAMER_STATS.read_text(encoding="utf-8"))
+        info(f"total      {float(stats.get('totalHours') or 0):.2f}h streamed over {int(stats.get('sessions') or 0)} sessions"
+             f"{', all accounts of this folder' if len(cfg['accounts']) > 1 else ''}")
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
     if cfg["watcher"]:
-        print(f"  watcher    {describe(SERVICE['watcher'])}")
+        target = find_account(cfg, cfg["target"])
+        print(f"  watcher    {describe(SERVICE['watcher'])}" + (f" · watches {label(target)}" if target and len(streaming(cfg)) > 1 else ""))
     else:
         print(f"  watcher    {paint(90, 'not on this server')} (the BadgeMaxxer server's watchers watch the Auto channel)")
-    if cfg["gametime"]:
+    if gametime_on(cfg):
         print(f"  game time  {describe(TIMER)}")
-        done = last_line(SERVICE["gametime"], re.compile(r"game time|already submitted|titles left|failed", re.I))
-        if done:
-            info(f"           last: {done}")
+        lines = journal([SERVICE["gametime"]], "-o", "cat", "-n", "2000")
+        pattern = re.compile(r"game time|already submitted|titles left|failed", re.I)
+        for acc in cfg["accounts"]:
+            if acc["gametime"]:
+                done = last_result(lines, acc, pattern)
+                info(f"           {label(acc)}: {done or paint(90, 'no run yet')}")
     else:
         print(f"  game time  {paint(90, 'off in setup')}")
     print(f"  autostart  {'on, also without a login (linger)' if linger_on() else paint(93, 'only while you are logged in (linger is off, run: badgemaxxer setup)')}")
@@ -909,16 +1008,35 @@ def cmd_status(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def parts_of(names: Sequence[str], cfg: dict[str, Any]) -> list[str]:
-    picked = list(names) or [p for p in PARTS if cfg[p]]
-    bad = [p for p in picked if p not in PARTS]
-    if bad:
-        raise SystemExit(f"unknown part: {', '.join(bad)} (use streamer, watcher or gametime)")
-    return picked
+def resolve_targets(names: Sequence[str], cfg: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+    parts: list[str] = []
+    accounts: list[dict[str, Any]] = []
+    for name in names:
+        acc = find_account(cfg, name)
+        if name.lower() in PARTS:
+            parts.append(name.lower())
+        elif acc:
+            accounts.append(acc)
+        else:
+            known_names = ", ".join(label(a) for a in cfg["accounts"]) or "none set up"
+            raise SystemExit(f"unknown part or account: {name} (use streamer, watcher, gametime or an account: {known_names})")
+    return list(dict.fromkeys(parts)), list({a["id"]: a for a in accounts}.values())
 
 
-def units_for(parts: Sequence[str]) -> list[str]:
-    return [TIMER if p == "gametime" else SERVICE[p] for p in parts]
+def pick_targets(names: Sequence[str], cfg: dict[str, Any], every: bool = False) -> tuple[list[str], list[dict[str, Any]]]:
+    parts, accounts = resolve_targets(names, cfg)
+    if not parts and not accounts:
+        parts = [p for p in PARTS if every or part_on(cfg, p)]
+    if accounts:
+        parts = [p for p in parts if p != "streamer"]
+    elif "streamer" in parts:
+        parts.remove("streamer")
+        accounts = cfg["accounts"] if every else streaming(cfg)
+    return parts, accounts
+
+
+def target_units(parts: Sequence[str], accounts: Sequence[dict[str, Any]]) -> list[str]:
+    return [*(streamer_unit(a) for a in accounts), *(TIMER if p == "gametime" else SERVICE[p] for p in parts)]
 
 
 def known(units: Sequence[str]) -> list[str]:
@@ -936,23 +1054,31 @@ def cmd_start(args: argparse.Namespace) -> int:
     if need_setup():
         return EXIT_FAILED
     cfg = load_config()
-    parts = parts_of(args.parts, cfg)
-    off = [p for p in parts if not cfg[p]]
+    names = args.targets
+    parts, accounts = pick_targets(names, cfg)
+    off = [p for p in parts if not part_on(cfg, p)] + [label(a) for a in accounts if not a["streamer"]]
+    if names and "streamer" in [n.lower() for n in names] and not streaming(cfg):
+        off.append("streamer")
     if off:
         fail("start", f"{', '.join(off)} is off in the setup, turn it on with: badgemaxxer setup")
         return EXIT_FAILED
-    if "streamer" in parts:
-        others = menu_streamers(cfg["account"])
+    if not parts and not accounts:
+        fail("start", "nothing is turned on in the setup, run: badgemaxxer setup")
+        return EXIT_FAILED
+    for acc in accounts:
+        others = menu_streamers(acc["id"])
         if others:
-            warn("streamer", f"a streamer for this account already runs on this computer (PID {', '.join(map(str, others))}), "
+            warn("streamer", f"a streamer for {label(acc)} already runs on this computer (PID {', '.join(map(str, others))}), "
                              "stop it first, the same account cannot stream twice")
             return EXIT_FAILED
-    units = units_for(parts)
+    units = target_units(parts, accounts)
     sc("reset-failed", *units)
     done = sc("enable", "--now", *units)
     if done.returncode:
         fail("start", (done.stderr or "").strip() or "systemctl failed")
         return EXIT_FAILED
+    for acc in accounts:
+        ok("streamer", f"{label(acc)} started, autostart on")
     for part in parts:
         ok(part, f"on, every day at {cfg['gametime_at']}" if part == "gametime" else "started, autostart on")
     if not linger_on():
@@ -964,14 +1090,24 @@ def cmd_stop(args: argparse.Namespace) -> int:
     if need_setup():
         return EXIT_FAILED
     cfg = load_config()
-    parts = parts_of(args.parts, cfg) if args.parts else list(PARTS)
-    units = known(units_for(parts) + ([SERVICE["gametime"]] if "gametime" in parts else []))
-    done = sc("disable", "--now", *units) if units else None
+    if args.targets:
+        parts, accounts = pick_targets(args.targets, cfg, every=True)
+        units = target_units(parts, accounts) + ([SERVICE["gametime"]] if "gametime" in parts else [])
+    else:
+        parts, accounts = [p for p in PARTS if p != "streamer"], cfg["accounts"]
+        units = all_units(cfg)
+    done = None
+    units = known(units)
+    if units:
+        done = sc("disable", "--now", *units)
     if done and done.returncode:
         fail("stop", (done.stderr or "").strip() or "systemctl failed")
         return EXIT_FAILED
+    for acc in accounts:
+        if acc["streamer"] or args.targets:
+            ok("streamer", f"{label(acc)} stopped, stays off until: badgemaxxer start")
     for part in parts:
-        if cfg[part] or args.parts:
+        if part_on(cfg, part) or args.targets:
             ok(part, "stopped, stays off until: badgemaxxer start")
     return EXIT_OK
 
@@ -980,42 +1116,59 @@ def cmd_restart(args: argparse.Namespace) -> int:
     if need_setup():
         return EXIT_FAILED
     cfg = load_config()
-    parts = [p for p in parts_of(args.parts, cfg) if p != "gametime"]
-    units = units_for(parts)
+    parts, accounts = pick_targets(args.targets, cfg)
+    parts = [p for p in parts if p != "gametime"]
+    off = [p for p in parts if not part_on(cfg, p)] + [label(a) for a in accounts if not a["streamer"]]
+    if off:
+        fail("restart", f"{', '.join(off)} is off in the setup, turn it on with: badgemaxxer setup")
+        return EXIT_FAILED
+    units = target_units(parts, accounts)
+    if not units:
+        fail("restart", "nothing to restart, Game Time runs once a day (send it now with: badgemaxxer gametime)")
+        return EXIT_FAILED
     sc("reset-failed", *units)
     done = sc("restart", *units)
     if done.returncode:
         fail("restart", (done.stderr or "").strip() or "systemctl failed")
         return EXIT_FAILED
+    for acc in accounts:
+        ok("streamer", f"{label(acc)} restarted")
     for part in parts:
         ok(part, "restarted")
     return EXIT_OK
 
 
 def cmd_kill(args: argparse.Namespace) -> int:
-    services = known(SERVICE.values())
+    cfg = load_config()
+    units = known(all_units(cfg))
+    services = [u for u in units if u.endswith(".service")]
     if services:
         sc("kill", "--signal=SIGKILL", *services)
-    if services or known([TIMER]):
-        sc("disable", "--now", *services, *known([TIMER]))
+    if units:
+        sc("disable", "--now", *units)
+    if services:
         sc("reset-failed", *services)
     ok("kill", "every BadgeMaxxer service was killed and stays off until: badgemaxxer start")
-    others = menu_streamers(load_config()["account"])
-    if others:
-        warn("kill", f"streamers started from the menu still run (PID {', '.join(map(str, others))}), they are not services")
+    for acc in cfg["accounts"]:
+        others = menu_streamers(acc["id"])
+        if others:
+            warn("kill", f"streamers of {label(acc)} started from the menu still run (PID {', '.join(map(str, others))}), "
+                         "they are not services")
     return EXIT_OK
 
 
 def cmd_logs(args: argparse.Namespace) -> int:
     cfg = load_config()
-    parts = parts_of(args.parts, cfg) if args.parts else list(PARTS)
+    parts, accounts = pick_targets(args.targets, cfg, every=True)
     cmd = ["journalctl", "--user", "--no-pager", "-o", "short", "-n", str(args.lines)]
     if not args.no_follow:
         cmd.append("-f")
-    for part in parts:
-        cmd += ["-u", SERVICE[part]]
+    for unit in target_units(parts, accounts):
+        cmd += ["-u", SERVICE["gametime"] if unit == TIMER else unit]
+    if len(accounts) > 1:
+        print(paint(90, "  " + " · ".join(f"badgemaxxer-streamer-{a['id']} = {label(a)}" for a in accounts)))
     if not args.no_follow:
-        print(paint(90, "  showing the log live, ctrl+c stops showing it (BadgeMaxxer keeps running)"))
+        print(paint(90, "  showing the log live, ctrl+c stops showing it (BadgeMaxxer keeps running)"), flush=True)
     try:
         os.execvpe("journalctl", cmd, user_env())
     except OSError as exc:
@@ -1028,13 +1181,24 @@ def clean_message(line: str) -> str:
     return re.sub(r"^\d\d:\d\d:\d\d\s+", "", msg)
 
 
+def error_source(line: str, cfg: dict[str, Any]) -> str:
+    found = re.search(r"\sbadgemaxxer-streamer-(\d+)\[", line) or INSTANCE.search(line)
+    acc = next((a for a in cfg["accounts"] if found and a["id"] == found.group(1)), None)
+    return label(acc) if acc else f"@{found.group(1)}" if found else ""
+
+
 def find_errors(hours: int) -> dict[str, list[Any]]:
-    lines = journal(list(SERVICE.values()) + [TIMER], "-o", "short", f"--since=-{hours}h")
+    cfg = load_config()
+    units = [u for u in all_units(cfg) if u != OLD_STREAMER]
+    lines = journal(units, "-o", "short", f"--since=-{hours}h")
     found: dict[str, list[Any]] = {}
     for line in lines:
         msg = clean_message(line)
         if not (BAD.search(msg) or SYSTEMD_BAD.search(msg)):
             continue
+        source = error_source(line, cfg)
+        if source:
+            msg = f"{source} {INSTANCE.sub('streamer', msg)}"
         key = re.sub(r"\d+(\.\d+)?", "#", msg)
         stamp = " ".join(line.split()[:3])
         entry = found.setdefault(key, [stamp, msg, 0])
@@ -1066,11 +1230,20 @@ def cmd_errors(args: argparse.Namespace) -> int:
 
 def cmd_check(args: argparse.Namespace) -> int:
     title("BadgeMaxxer network check")
-    app = None
+    good = network_check()
     if args.account:
         bm = load_bm()
-        app = open_app(bm)
-    good = network_check(app)
+        for acc in load_config()["accounts"]:
+            app = open_app(bm, acc)
+            if not getattr(app.state, "token", ""):
+                fail("account", f"{label(acc)}: no saved Discord login, run: badgemaxxer setup")
+                good = False
+                continue
+            passed, detail, me = account_check(app)
+            if passed and str(me.get("id")) != acc["id"]:
+                passed, detail = False, f"the saved login is another account now ({detail}), run: badgemaxxer setup"
+            (ok if passed else fail)("account", f"{label(acc)}: {detail}")
+            good = good and passed
     print()
     if good:
         ok("check", "this server can reach Discord. The voice ports are tested at the first stream start (badgemaxxer status shows LIVE)")
@@ -1105,7 +1278,7 @@ def cmd_update(args: argparse.Namespace) -> int:
         ok("update", f"{current} is newer than the newest release {tag}, nothing to do (an older one: badgemaxxer update --tag {tag})")
         return EXIT_OK
     info(f"{current} -> {tag}")
-    running = [u for u in ALL_UNITS if unit_info(u).get("ActiveState") in ("active", "activating")]
+    running = [u for u in all_units(load_config()) if unit_info(u).get("ActiveState") in ("active", "activating")]
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "install.sh"
         status, body, _ = http_get(f"{RELEASES}/download/{tag}/install.sh", timeout=30)
@@ -1129,29 +1302,50 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 def cmd_post_update(args: argparse.Namespace) -> int:
     cfg = load_config()
-    if configured() and cfg["streamer"]:
+    units = list(args.units)
+    if OLD_STREAMER in units:
+        at = units.index(OLD_STREAMER)
+        units[at:at + 1] = [streamer_unit(acc) for acc in streaming(cfg)]
+    if configured():
+        try:
+            old_format = "accounts" not in json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            old_format = False
+        if old_format:
+            save_config(cfg)
+        if write_units(cfg) and streaming(cfg):
+            sc("enable", *(streamer_unit(acc) for acc in streaming(cfg)))
+    if configured() and streaming(cfg):
         bm = load_bm()
-        app = open_app(bm, cfg)
+        app = open_app(bm, streaming(cfg)[0])
         if not app._streamer_preflight():
+            others = [u for u in units if not INSTANCE.fullmatch(u)]
+            if others:
+                sc("start", *others)
             fail("update", "the streamer is not ready, see above. Fix it, then: badgemaxxer start")
             return EXIT_FAILED
-    if configured():
-        write_units(cfg)
-    if args.units:
-        sc("reset-failed", *args.units)
-        sc("start", *args.units)
-    ok("update", f"now on {app_version()}" + (", the services run again" if args.units else ""))
+    if units:
+        sc("reset-failed", *units)
+        sc("start", *units)
+    ok("update", f"now on {app_version()}" + (", the services run again" if units else ""))
     return EXIT_OK
 
 
 def cmd_gametime(args: argparse.Namespace) -> int:
-    argv = [python_path(), str(Path(__file__).resolve()), "run", "gametime-child"]
-    return subprocess.run(argv, cwd=str(WORKSPACE_DIR)).returncode
+    if need_setup():
+        return EXIT_FAILED
+    if not args.account:
+        return run_gametime()
+    acc = find_account(load_config(), args.account)
+    if acc is None:
+        fail("gametime", f"unknown account: {args.account}, see: badgemaxxer accounts")
+        return EXIT_USAGE
+    return run_gametime([acc])
 
 
 def cmd_uninstall(args: argparse.Namespace) -> int:
     title("BadgeMaxxer server mode, uninstall")
-    error = remove_units()
+    error = remove_units(load_config())
     if error:
         fail("services", f"could not stop them, nothing was removed: {error}")
         return EXIT_FAILED
@@ -1219,22 +1413,80 @@ def delete_workspace() -> str:
     return ""
 
 
-def run_streamer() -> int:
-    cfg = load_config()
-    bm = load_bm()
-    path = slot_path(cfg)
+def run_account(account_id: str) -> dict[str, Any] | None:
+    acc = next((a for a in load_config()["accounts"] if a["id"] == account_id), None)
+    if acc is None:
+        print(f"account {account_id} is not set up for the server mode (any more). Run: badgemaxxer setup")
+        return None
+    path = slot_path(acc)
     if path is not None and not path.is_file():
-        print(f"the account picked in setup is no longer saved ({cfg['slot']}). Run: badgemaxxer setup")
+        print(f"the saved login of {label(acc)} is gone ({acc['slot']}). Run: badgemaxxer setup")
+        return None
+    return acc
+
+
+def handoff_token() -> str:
+    try:
+        data = json.loads(STREAMER_HANDOFF.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(data.get("token") or "") if isinstance(data, dict) else ""
+
+
+def wait_for_handoff(token: str) -> Any:
+    import fcntl
+    lock = open(HANDOFF_LOCK, "a")
+    deadline = time.time() + HANDOFF_WAIT_SEC
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            if time.time() > deadline:
+                lock.close()
+                return None
+            time.sleep(0.2)
+    # the lock fd closes on exec, so the next streamer waits until node has taken this handoff
+    while True:
+        try:
+            age = time.time() - STREAMER_HANDOFF.stat().st_mtime
+        except OSError:
+            return lock
+        mine = handoff_token() == token
+        if mine or age > HANDOFF_STALE_SEC:
+            try:
+                STREAMER_HANDOFF.unlink()
+            except OSError:
+                pass
+            if not mine:
+                print("removed a token handoff nobody picked up")
+            return lock
+        if time.time() > deadline:
+            lock.close()
+            return None
+        time.sleep(0.25)
+
+
+def run_streamer(account_id: str) -> int:
+    acc = run_account(account_id)
+    if acc is None:
         return EXIT_USAGE
-    app = open_app(bm, cfg)
+    if not acc["streamer"]:
+        print(f"streaming is off for {label(acc)} in the setup. Run: badgemaxxer setup")
+        return EXIT_USAGE
+    bm = load_bm()
+    app = open_app(bm, acc)
     token = (app.state.token or "").strip()
     if not token:
-        print("no saved Discord login (session.json), or the keyring is locked. Run: badgemaxxer setup")
+        print(f"no saved Discord login for {label(acc)}, or the keyring is locked. Run: badgemaxxer setup")
         return EXIT_USAGE
     passed, detail, me = account_check(app)
     if not passed:
         print(f"account check failed: {detail}")
         return EXIT_USAGE if "rejected" in detail or "verification" in detail else EXIT_FAILED
+    if str(me["id"]) != acc["id"]:
+        print(f"the saved login of {label(acc)} is another account now (@{me.get('username', '?')}). Run: badgemaxxer setup")
+        return EXIT_USAGE
     node = shutil.which("node")
     if not node:
         print("node was not found, run: badgemaxxer setup")
@@ -1242,13 +1494,17 @@ def run_streamer() -> int:
     if not STREAMER_SCRIPT.is_file():
         print(f"missing: {STREAMER_SCRIPT}, run: badgemaxxer update --force")
         return EXIT_USAGE
+    lock = wait_for_handoff(token)
+    if lock is None:
+        print(f"another streamer did not take its login within {HANDOFF_WAIT_SEC}s, trying again later")
+        return EXIT_FAILED
     if not app._hand_token_to_streamer():
         print("could not pass the login to the streamer")
         return EXIT_FAILED
     timer = getattr(app, "_handoff_timer", None)
     if timer:
         timer.cancel()
-    argv = [node, str(STREAMER_SCRIPT), "--expect", str(me["id"]), *stream_args(cfg)]
+    argv = [node, str(STREAMER_SCRIPT), "--expect", str(me["id"]), *stream_args(acc)]
     print(f"starting the streamer for @{me.get('username', '?')}: {' '.join(argv[2:])}", flush=True)
     os.chdir(STREAMER_DIR)
     os.execv(node, argv)
@@ -1267,11 +1523,17 @@ def run_watcher() -> int:
     os.execv(argv[0], argv)
 
 
-def run_gametime_child() -> int:
+def run_gametime_child(account_id: str) -> int:
+    acc = run_account(account_id)
+    if acc is None:
+        return EXIT_USAGE
     bm = load_bm()
-    path = slot_path(load_config())
-    if path is not None:
-        bm.STATE_STORAGE_PATH = path
+    path = slot_path(acc)
+    bm.STATE_STORAGE_PATH = path if path is not None else bm.PRIMARY_STATE_PATH
+    owner = getattr(bm, "extract_account_snowflake", lambda token: "")(bm.read_slot_token(bm.STATE_STORAGE_PATH))
+    if owner.isdigit() and owner != acc["id"]:
+        print(f"the saved login of {label(acc)} belongs to another account now ({owner}). Run: badgemaxxer setup")
+        return EXIT_USAGE
     bm.ApplicationController._star_gate = lambda self, quiet=False: True
     spec = importlib.util.spec_from_file_location("badgemaxxer_gametime", GAMETIME_SCRIPT)
     if spec is None or spec.loader is None:
@@ -1280,27 +1542,57 @@ def run_gametime_child() -> int:
     module = importlib.util.module_from_spec(spec)
     sys.modules["badgemaxxer_gametime"] = module
     spec.loader.exec_module(module)
+    if path is not None:
+        # both classes bind their path as a default argument when GameTime.py is loaded
+        module.AutoProgress.__init__.__defaults__ = (SERVER_DIR / f"gametime-{acc['id']}.json",)
+        module.RunLock.__init__.__defaults__ = (SERVER_DIR / f"gametime-{acc['id']}.lock",)
     module._load_main_module = lambda: bm
     return module.run_standalone()
 
 
-def run_gametime() -> int:
-    argv = [python_path(), str(Path(__file__).resolve()), "run", "gametime-child"]
-    proc = subprocess.Popen(argv, cwd=str(WORKSPACE_DIR),
-                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=dict(os.environ, NO_COLOR="1"))
-    assert proc.stdout is not None
-    for raw in proc.stdout:
-        text = ANSI.sub("", raw.decode("utf-8", "replace")).replace("\r", "\n")
-        for line in text.splitlines():
-            if line.strip():
-                print(line.rstrip(), flush=True)
-    return proc.wait()
+def run_gametime(only: Sequence[dict[str, Any]] | None = None) -> int:
+    accounts = list(only) if only else [acc for acc in load_config()["accounts"] if acc["gametime"]]
+    if not accounts:
+        print("Game Time is off for every account, turn it on with: badgemaxxer setup", flush=True)
+        return EXIT_OK
+    failed = []
+    for acc in accounts:
+        argv = [python_path(), str(Path(__file__).resolve()), "run", "gametime-child", acc["id"]]
+        head = label(acc)
+        try:
+            proc = subprocess.Popen(argv, cwd=str(WORKSPACE_DIR), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, env=dict(os.environ, NO_COLOR="1"))
+        except OSError as exc:
+            print(f"{head} game time · could not start ({exc})", flush=True)
+            failed.append(head)
+            continue
+        assert proc.stdout is not None
+        said = False
+        for raw in proc.stdout:
+            text = ANSI.sub("", raw.decode("utf-8", "replace")).replace("\r", "\n")
+            for line in text.splitlines():
+                if line.strip():
+                    said = said or bool(BAD.search(line))
+                    print(f"{head} {line.rstrip()}", flush=True)
+        code = proc.wait()
+        if code:
+            if not said:
+                print(f"{head} game time · failed (exit {code})", flush=True)
+            failed.append(head)
+    if failed and len(accounts) > 1:
+        print(f"game time · failed for {', '.join(failed)}", flush=True)
+    return EXIT_FAILED if failed else EXIT_OK
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    return {"streamer": run_streamer, "watcher": run_watcher, "gametime": run_gametime,
-            "gametime-child": run_gametime_child}[args.part]()
+    if args.part in ("streamer", "gametime-child") and not args.account:
+        print(f"run {args.part} needs the account ID")
+        return EXIT_USAGE
+    if args.part == "streamer":
+        return run_streamer(args.account)
+    if args.part == "gametime-child":
+        return run_gametime_child(args.account)
+    return run_watcher() if args.part == "watcher" else run_gametime()
 
 
 def remove_own_cron() -> bool:
@@ -1323,6 +1615,71 @@ def ask_time(default: str) -> str:
         if found and int(found.group(1)) < 24 and int(found.group(2)) < 60:
             return f"{int(found.group(1)):02d}:{found.group(2)}"
         fail("input", "use hours and minutes like 04:00")
+
+
+def login_new_account(bm: Any, app: Any) -> Path | None:
+    token = app._ask_token_value(token_first=True)
+    if not token:
+        fail("token", "no token entered, nothing was added")
+        return None
+    sid = bm.extract_account_snowflake(token)
+    name, problem = bm.fetch_account_name(token, app._account_props())
+    if problem == "token rejected":
+        fail("token", "Discord rejected that token, nothing was added")
+        return None
+    if problem:
+        warn("token", f"could not verify the token ({problem}), saving it anyway")
+    existing = next((p for p in bm.account_slots() if bm.extract_account_snowflake(bm.read_slot_token(p)) == sid), None)
+    primary_free = not bm.read_slot_token(bm.PRIMARY_STATE_PATH)
+    target = existing or (bm.PRIMARY_STATE_PATH if primary_free else bm.ACCOUNTS_DIR / f"{sid}.json")
+    try:
+        bm.ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+        app._write_slot(target, token)
+    except OSError as exc:
+        fail("account", f"could not save the account ({exc})")
+        return None
+    ok("account", f"{'updated the token of' if existing else 'saved'} {name or 'ID ' + sid}")
+    return target
+
+
+def saved_accounts(bm: Any, app: Any) -> list[dict[str, Any]]:
+    if not any(bm.read_slot_token(p) for p in bm.account_slots()):
+        return []
+    info("checking your saved accounts ...")
+    return bm.list_accounts(app._account_props())
+
+
+def choose_accounts(bm: Any, app: Any, cfg: dict[str, Any]) -> list[dict[str, Any]] | None:
+    accounts = saved_accounts(bm, app)
+    if not accounts:
+        info("No Discord account is saved in this folder yet, log in with the account that should stream.")
+        if login_new_account(bm, app) is None:
+            return None
+        accounts = saved_accounts(bm, app)
+    used = {acc["id"] for acc in cfg["accounts"]}
+    picked = {acc["id"] for acc in accounts if acc["id"] in used}
+    if not picked and accounts:
+        picked = {next((a for a in accounts if a["path"] == bm.PRIMARY_STATE_PATH), accounts[0])["id"]}
+    info("Each account streams on its own, with its own mode and channel. Enter turns an account on or off.")
+    while True:
+        rows = [f"[{'x' if acc['id'] in picked else ' '}] {bm.account_title(acc)}" + (f"  ·  {acc['problem']}" if acc["problem"] else "")
+                for acc in accounts]
+        rows += ["Add another account", "Done"]
+        pick = bm.arrow_menu("Which accounts should this server use?", rows, len(rows) - 1)
+        if pick is None:
+            return None
+        if pick < len(accounts):
+            picked ^= {accounts[pick]["id"]}
+        elif pick == len(accounts):
+            path = login_new_account(bm, app)
+            if path is not None:
+                accounts = saved_accounts(bm, app)
+                sid = bm.extract_account_snowflake(bm.read_slot_token(path))
+                picked |= {sid} if sid else set()
+        elif not picked:
+            fail("accounts", "pick at least one account")
+        else:
+            return [acc for acc in accounts if acc["id"] in picked]
 
 
 def ask_alt_token(bm: Any, target: str) -> bool:
@@ -1354,26 +1711,6 @@ def ask_alt_token(bm: Any, target: str) -> bool:
     return False
 
 
-def pick_account(bm: Any, app: Any, cfg: dict[str, Any]) -> bool:
-    slots = [path for path in bm.account_slots() if bm.read_slot_token(path)]
-    if len(slots) < 2:
-        if slots and slots[0] != bm.STATE_STORAGE_PATH:
-            app._activate_slot(slots[0])
-        cfg["slot"] = "" if not slots or slots[0] == bm.PRIMARY_STATE_PATH else str(slots[0].relative_to(WORKSPACE_DIR))
-        return True
-    info("checking your saved accounts ...")
-    accounts = bm.list_accounts(app._account_props())
-    start = next((i for i, acc in enumerate(accounts) if acc["id"] == cfg.get("account")), 0)
-    pick = app._account_menu("Which account should this server use?", accounts, start=start, mark_current=False)
-    if pick is None:
-        return False
-    chosen = accounts[pick]["path"]
-    if chosen != bm.STATE_STORAGE_PATH:
-        app._activate_slot(chosen)
-    cfg["slot"] = "" if chosen == bm.PRIMARY_STATE_PATH else str(chosen.relative_to(WORKSPACE_DIR))
-    return True
-
-
 def ask_tray(bm: Any, desktop: str, current: bool) -> bool:
     if desktop == "tray":
         info("This computer has a desktop with a system tray. The icon shows whether it streams, its menu has")
@@ -1387,12 +1724,7 @@ def ask_tray(bm: Any, desktop: str, current: bool) -> bool:
     return bm.arrow_menu("Show BadgeMaxxer in the system tray when you log in to the desktop?", ["Yes", "No"], 0 if current else 1) == 0
 
 
-def setup_login(bm: Any, app: Any, cfg: dict[str, Any]) -> dict[str, Any] | None:
-    server_github_login(bm)
-    if not app._star_gate():
-        return None
-    if not pick_account(bm, app, cfg):
-        return None
+def setup_login(bm: Any, app: Any) -> dict[str, Any] | None:
     for attempt in range(3):
         if not app.state.token:
             app._prompt_account_token(token_first=True)
@@ -1418,67 +1750,170 @@ def setup_login(bm: Any, app: Any, cfg: dict[str, Any]) -> dict[str, Any] | None
     return None
 
 
-def setup_streaming(bm: Any, app: Any, cfg: dict[str, Any]) -> bool:
+def setup_streaming(bm: Any, app: Any, acc: dict[str, Any]) -> bool:
     names = {4: "10 hours on, 30 min break, repeat (recommended)", 3: "2 hours on, 15 min break, repeat",
              2: "1 hour on, 15 min break, repeat", 5: "Own rhythm"}
-    start = SERVER_MODES.index(cfg["mode"]) if cfg["mode"] in SERVER_MODES else 0
+    start = SERVER_MODES.index(acc["mode"]) if acc["mode"] in SERVER_MODES else 0
     pick = bm.arrow_menu("Streaming mode", [names[m] for m in SERVER_MODES], start)
     if pick is None:
         return False
-    cfg["mode"] = SERVER_MODES[pick]
-    if cfg["mode"] == 5:
-        cfg["own_hours"] = app._ask_number("Hours on", float(cfg["own_hours"]), 0.5, 10, whole=False)
-        cfg["own_break"] = int(app._ask_number("Break in minutes", int(cfg["own_break"]), 15, bm.STREAM_BREAK_MAX))
-    app.state.stream_channel_id, app.state.stream_channel_name = cfg["channel"], cfg["channel_name"] or "Auto"
+    acc["mode"] = SERVER_MODES[pick]
+    if acc["mode"] == 5:
+        acc["own_hours"] = app._ask_number("Hours on", float(acc["own_hours"]), 0.5, 10, whole=False)
+        acc["own_break"] = int(app._ask_number("Break in minutes", int(acc["own_break"]), 15, bm.STREAM_BREAK_MAX))
+    app.state.stream_channel_id, app.state.stream_channel_name = acc["channel"], acc["channel_name"] or "Auto"
     app._pick_stream_channel()
-    cfg["channel"], cfg["channel_name"] = app.state.stream_channel_id or "", app.state.stream_channel_name or "Auto"
-    ok("channel", cfg["channel_name"])
+    acc["channel"], acc["channel_name"] = app.state.stream_channel_id or "", app.state.stream_channel_name or "Auto"
+    ok("channel", acc["channel_name"])
+    return True
+
+
+def setup_account(bm: Any, app: Any, cfg: dict[str, Any], path: Path) -> dict[str, Any] | None:
+    app._activate_slot(path)
+    me = setup_login(bm, app)
+    if not me:
+        return None
+    sid = str(me["id"])
+    acc = next((dict(a) for a in cfg["accounts"] if a["id"] == sid), None) or account_entry({"id": sid})
+    acc["name"] = str(me.get("username") or sid)
+    acc["slot"] = "" if path == bm.PRIMARY_STATE_PATH else str(path.relative_to(WORKSPACE_DIR))
+    try:
+        bm.join_support_server(app.state, app.runtime_context.encoded_properties, app.terminal)
+    except Exception:
+        pass
+    acc["streamer"] = bm.arrow_menu(f"Stream around the clock with {label(acc)} (Go Live badge)?",
+                                    ["Yes (recommended)", "No"], 0 if acc["streamer"] else 1) == 0
+    if acc["streamer"]:
+        if not setup_streaming(bm, app, acc):
+            return None
+        others = menu_streamers(sid)
+        if others:
+            fail("streamer", f"a streamer for {label(acc)} already runs on this computer (PID {', '.join(map(str, others))}). "
+                             "Stop it first, the same account cannot stream twice")
+            return None
+    info("Game Time sends up to 24 hours once a day (Endpoint run, no Discord app needed). Discord may not count it.")
+    acc["gametime"] = bm.arrow_menu(f"Game Time once a day for {label(acc)}?", ["Yes", "No"],
+                                    0 if acc["gametime"] or not configured() else 1) == 0
+    return acc
+
+
+def setup_watcher(bm: Any, cfg: dict[str, Any]) -> bool:
+    streams = streaming(cfg)
+    if not streams:
+        cfg["watcher"], cfg["target"] = False, ""
+        return True
     choices = ["Nobody extra, the BadgeMaxxer server's watchers watch (recommended)",
                "My alt account, run the Watcher on this server too",
                "Someone else, or another device, watches"]
-    if cfg["channel"]:
+    if any(acc["channel"] for acc in streams):
         warn("watcher", "the BadgeMaxxer server's watchers only watch its Streaming channels (Auto). "
                         "In another channel somebody has to watch, or nothing counts")
     pick = bm.arrow_menu("Who watches the stream?", choices, 1 if cfg["watcher"] else 0)
     if pick is None:
         return False
     cfg["watcher"] = pick == 1
-    if cfg["watcher"] and not ask_alt_token(bm, cfg["account"]):
+    target = next((acc for acc in streams if acc["id"] == cfg["target"]), streams[0])
+    if cfg["watcher"] and len(streams) > 1:
+        info("The Watcher is one alt account in one voice channel, it watches one of your accounts.")
+        pick = bm.arrow_menu("Which account does the alt account watch?", [label(acc) for acc in streams], streams.index(target))
+        if pick is None:
+            return False
+        target = streams[pick]
+    cfg["target"] = target["id"]
+    if cfg["watcher"] and not ask_alt_token(bm, target["id"]):
         warn("watcher", "no alt token, the Watcher stays off")
         cfg["watcher"] = False
-    cfg["target"] = cfg["account"]
     return True
 
 
-def watch_first_start(since_ts: float) -> bool:
-    info(f"watching the streamer for up to {WATCH_SEC} seconds ...")
+def mem_available_mb() -> int:
+    try:
+        found = re.search(r"^MemAvailable:\s+(\d+) kB", Path("/proc/meminfo").read_text(encoding="utf-8"), re.M)
+    except OSError:
+        found = None
+    return int(found.group(1)) // 1024 if found else 0
+
+
+def memory_hint(cfg: dict[str, Any]) -> None:
+    streams = streaming(cfg)
+    if len(streams) < 2:
+        return
+    new = [acc for acc in streams if unit_info(streamer_unit(acc)).get("ActiveState") != "active"]
+    need, free = len(new) * STREAMER_MB, mem_available_mb()
+    text = f"each streamer needs about {STREAMER_MB} MB of memory, {len(streams)} streamers about {len(streams) * STREAMER_MB} MB"
+    if not free or not new:
+        info(f"memory      {text}")
+    elif need <= free:
+        info(f"memory      {text}, {free} MB are free")
+    else:
+        warn("memory", f"{text}, but only {free} MB are free. Streamers may crash, stream with fewer accounts")
+
+
+def account_summary(acc: dict[str, Any], cfg: dict[str, Any]) -> None:
+    info(f"account     {paint(1, label(acc))} ({acc['id']})")
+    info(f"  streamer  {'on · ' + mode_label(acc) + ' · channel ' + acc['channel_name'] if acc['streamer'] else 'off'}")
+    info(f"  game time {'every day at ' + cfg['gametime_at'] if acc['gametime'] else 'off'}")
+
+
+def start_services(cfg: dict[str, Any]) -> list[str] | None:
+    wanted = wanted_units(cfg)
+    unused = [u for u in all_units(cfg) if u not in wanted and u != SERVICE["gametime"]]
+    unused = known(unused)
+    if unused:
+        sc("disable", "--now", *unused)
+    if not wanted:
+        return []
+    running = [u for u in wanted if u.endswith(".service") and unit_info(u).get("ActiveState") in ("active", "activating")]
+    sc("reset-failed", *wanted)
+    done = sc("enable", "--now", *wanted)
+    if running:
+        sc("restart", *running)
+    if done.returncode:
+        fail("services", (done.stderr or "").strip() or "systemctl failed")
+        return None
+    return wanted
+
+
+def watch_first_start(since_ts: float, accounts: Sequence[dict[str, Any]]) -> bool:
+    info(f"watching {'the streamer' if len(accounts) == 1 else str(len(accounts)) + ' streamers'} for up to {WATCH_SEC} seconds ...")
     stamp = datetime.fromtimestamp(since_ts).strftime("%Y-%m-%d %H:%M:%S")
-    seen, live, deadline = 0, "", time.time() + WATCH_SEC
+    seen = {acc["id"]: 0 for acc in accounts}
+    live = {acc["id"]: "" for acc in accounts}
+    broken: set[str] = set()
+    deadline = time.time() + WATCH_SEC
     while time.time() < deadline:
         time.sleep(3)
-        lines = journal([SERVICE["streamer"]], "-o", "cat", f"--since={stamp}")
-        for line in lines[seen:]:
-            text = ANSI.sub("", line).strip()
-            if text:
-                print(f"    {paint(90, '|')} {text[:200]}")
-        seen = len(lines)
-        found = [ANSI.sub("", l) for l in lines if re.search(r"\bLIVE \(\d+ viewers?\)", l)]
-        if found:
-            live = found[-1]
-            if not re.search(r"\bLIVE \(0 viewers", live):
-                break
-        state = unit_info(SERVICE["streamer"])
-        if state.get("ActiveState") == "failed" or state.get("SubState") == "auto-restart":
+        for acc in accounts:
+            sid, unit = acc["id"], streamer_unit(acc)
+            if sid in broken or (live[sid] and not re.search(r"\bLIVE \(0 viewers", live[sid])):
+                continue
+            lines = journal([unit], "-o", "cat", f"--since={stamp}")
+            for line in lines[seen[sid]:]:
+                text = ANSI.sub("", line).strip()
+                if text:
+                    print(f"    {paint(90, '|')} {(label(acc) + ' ') if len(accounts) > 1 else ''}{text[:200]}")
+            seen[sid] = len(lines)
+            found = [ANSI.sub("", l) for l in lines if re.search(r"\bLIVE \(\d+ viewers?\)", l)]
+            if found:
+                live[sid] = found[-1]
+            state = unit_info(unit)
+            if state.get("ActiveState") == "failed" or state.get("SubState") == "auto-restart":
+                broken.add(sid)
+        if all(sid in broken or (live[sid] and not re.search(r"\bLIVE \(0 viewers", live[sid])) for sid in live):
             break
-    if live and not re.search(r"\bLIVE \(0 viewers", live):
-        ok("stream", "LIVE with a viewer, the hours count")
-        return True
-    if live:
-        warn("stream", "LIVE, but no viewer yet, so nothing counts. The BadgeMaxxer server's watchers join within a few "
-                       "minutes, check with: badgemaxxer status")
-        return True
-    fail("stream", "not live yet. See what went wrong with: badgemaxxer errors (and badgemaxxer check for the network)")
-    return False
+    good = True
+    for acc in accounts:
+        who = f"{label(acc)} " if len(accounts) > 1 else ""
+        text = live[acc["id"]]
+        if text and not re.search(r"\bLIVE \(0 viewers", text):
+            ok("stream", f"{who}LIVE with a viewer, the hours count")
+        elif text:
+            warn("stream", f"{who}LIVE, but no viewer yet, so nothing counts. The BadgeMaxxer server's watchers join within a few "
+                           "minutes, check with: badgemaxxer status")
+        else:
+            fail("stream", f"{who}not live yet. See what went wrong with: badgemaxxer errors (and badgemaxxer check for the network)")
+            good = False
+    return good
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
@@ -1505,45 +1940,44 @@ def cmd_setup(args: argparse.Namespace) -> int:
     if os.geteuid() == 0:
         warn("system", "running as root works, a normal user is safer for the Discord tokens")
 
-    step = iter(range(1, 20))
+    step = iter(range(1, 40))
     title(f"{next(step)}. Network")
     if not network_check():
         if bm.arrow_menu("The network check failed", ["Stop here (recommended)", "Go on anyway"]) != 1:
             return EXIT_FAILED
 
-    title(f"{next(step)}. Login")
+    title(f"{next(step)}. GitHub")
     app = bm.ApplicationController()
     cfg = load_config()
-    me = setup_login(bm, app, cfg)
-    if not me:
+    server_github_login(bm)
+    if not app._star_gate():
         return EXIT_FAILED
-    cfg["account"], cfg["account_name"] = str(me["id"]), str(me.get("username") or me["id"])
-    try:
-        bm.join_support_server(app.state, app.runtime_context.encoded_properties, app.terminal)
-    except Exception:
-        pass
 
-    title(f"{next(step)}. Streaming")
-    cfg["streamer"] = bm.arrow_menu("Stream around the clock (Go Live badge)?",
-                                    ["Yes (recommended)", "No"], 0 if cfg["streamer"] else 1) == 0
-    if cfg["streamer"]:
-        if not setup_streaming(bm, app, cfg):
+    title(f"{next(step)}. Accounts")
+    chosen = choose_accounts(bm, app, cfg)
+    if not chosen:
+        return EXIT_FAILED
+    accounts = []
+    for saved in chosen:
+        title(f"{next(step)}. Account {bm.account_title(saved)}")
+        acc = setup_account(bm, app, cfg, saved["path"])
+        if acc is None:
             return EXIT_FAILED
-        others = menu_streamers(cfg["account"])
-        if others:
-            fail("streamer", f"a streamer for this account already runs on this computer (PID {', '.join(map(str, others))}). "
-                             "Stop it first, the same account cannot stream twice")
-            return EXIT_FAILED
+        accounts.append(acc)
+    dropped = [acc for acc in cfg["accounts"] if acc["id"] not in {a["id"] for a in accounts}]
+    cfg["accounts"] = accounts
+    if streaming(cfg):
         info("Checking Node.js, ffmpeg and the streamer's packages ...")
         if not app._streamer_preflight():
             fail("streamer", "the streamer cannot run on this system yet, see above")
             return EXIT_FAILED
         ok("streamer", "ready")
 
-    title(f"{next(step)}. Game Time")
-    info("Sends up to 24 hours of Game Time once a day (Endpoint run, no Discord app needed). Discord may not count it.")
-    cfg["gametime"] = bm.arrow_menu("Game Time once a day?", ["Yes", "No"], 0 if cfg["gametime"] or not configured() else 1) == 0
-    if cfg["gametime"]:
+    title(f"{next(step)}. Watcher")
+    if not setup_watcher(bm, cfg):
+        return EXIT_FAILED
+    if gametime_on(cfg):
+        title(f"{next(step)}. Game Time")
         cfg["gametime_at"] = ask_time(cfg["gametime_at"])
 
     desktop = desktop_state()
@@ -1554,12 +1988,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         cfg["tray"] = False
 
     title(f"{next(step)}. Summary")
-    info(f"account     @{cfg['account_name']} ({cfg['account']})")
-    info(f"streamer    {'on · ' + mode_label(cfg) + ' · channel ' + cfg['channel_name'] if cfg['streamer'] else 'off'}")
-    info(f"watcher     {'alt account on this server' if cfg['watcher'] else 'not on this server'}")
-    info(f"game time   {'every day at ' + cfg['gametime_at'] if cfg['gametime'] else 'off'}")
+    for acc in cfg["accounts"]:
+        account_summary(acc, cfg)
+    for acc in dropped:
+        info(f"no longer   {label(acc)} (its login stays saved in the folder)")
+    target = find_account(cfg, cfg["target"])
+    info(f"watcher     {'alt account on this server, watches ' + label(target) if cfg['watcher'] and target else 'not on this server'}")
     if desktop:
         info(f"tray icon   {'on, starts with the desktop' if cfg['tray'] else 'off'}")
+    memory_hint(cfg)
     info("runs as systemd user services, starts again after a reboot")
     if bm.arrow_menu("Set it up like this?", ["Yes, set it up", "Cancel"]) != 0:
         warn("setup", "cancelled, nothing was changed")
@@ -1571,26 +2008,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
                           f"(fix: sudo loginctl enable-linger {user_name()}, then badgemaxxer setup)")
     else:
         ok("autostart", "linger on, runs without a login and after a reboot")
-    if cfg["gametime"] and remove_own_cron():
+    if gametime_on(cfg) and remove_own_cron():
         ok("game time", "removed the old cron task of this folder, the service timer replaces it")
     save_config(cfg)
     write_units(cfg)
-    unused = [u for p, u in (("streamer", SERVICE["streamer"]), ("watcher", SERVICE["watcher"]), ("gametime", TIMER))
-              if not cfg[p]]
-    unused = known(unused)
-    if unused:
-        sc("disable", "--now", *unused)
     started = time.time()
-    units = wanted_units(cfg)
+    units = start_services(cfg)
+    if units is None:
+        return EXIT_FAILED
     if units:
-        running = [u for u in units if u.endswith(".service") and unit_info(u).get("ActiveState") in ("active", "activating")]
-        sc("reset-failed", *units)
-        done = sc("enable", "--now", *units)
-        if running:
-            sc("restart", *running)
-        if done.returncode:
-            fail("services", (done.stderr or "").strip() or "systemctl failed")
-            return EXIT_FAILED
         ok("services", ", ".join(units))
     launcher = write_launcher()
     ok("command", f"{launcher}" + ("" if on_path(launcher) else " (see the note at the end)"))
@@ -1607,13 +2033,139 @@ def cmd_setup(args: argparse.Namespace) -> int:
         if stop_tray() or removed:
             ok("tray", "the tray icon is off")
 
-    if cfg["streamer"]:
+    if streaming(cfg):
         title(f"{next(step)}. First stream")
-        watch_first_start(started)
+        watch_first_start(started, streaming(cfg))
 
     title("Done. Commands:")
     print_commands(cfg, full=False)
     print()
+    return EXIT_OK
+
+
+def cmd_accounts(args: argparse.Namespace) -> int:
+    if need_setup():
+        return EXIT_FAILED
+    cfg = load_config()
+    title(f"BadgeMaxxer {app_version()} · server mode, accounts")
+    for acc in cfg["accounts"]:
+        print()
+        print(f"  {paint(1, label(acc))} ({acc['id']})" + (f" · {paint(90, acc['slot'])}" if acc["slot"] else ""))
+        if acc["streamer"]:
+            print(f"    streamer   {describe(streamer_unit(acc))}")
+            info(f"           {mode_label(acc)} · channel {acc['channel_name'] or 'Auto'}")
+        else:
+            print(f"    streamer   {paint(90, 'off')}")
+        print(f"    game time  {'every day at ' + cfg['gametime_at'] if acc['gametime'] else paint(90, 'off')}")
+        if cfg["watcher"] and cfg["target"] == acc["id"]:
+            print("    watcher    the alt account on this server watches this one")
+    print()
+    info("change them with: badgemaxxer setup · badgemaxxer add-account · badgemaxxer remove-account <account>")
+    print()
+    return EXIT_OK
+
+
+def cmd_add_account(args: argparse.Namespace) -> int:
+    if need_setup():
+        return EXIT_FAILED
+    if not sys.stdin.isatty():
+        fail("account", "this asks a few questions, run it in a terminal (over SSH is fine)")
+        return EXIT_USAGE
+    title(f"BadgeMaxxer {app_version()} · add an account")
+    bm = load_bm()
+    cfg = load_config()
+    app = bm.ApplicationController()
+    used = {acc["id"] for acc in cfg["accounts"]}
+    free = [acc for acc in saved_accounts(bm, app) if acc["id"] not in used]
+    rows = [bm.account_title(acc) + (f"  ·  {acc['problem']}" if acc["problem"] else "") for acc in free]
+    pick = bm.arrow_menu("Which account should stream too?", [*rows, "Log in with another account"], 0) if free else len(free)
+    if pick is None:
+        return EXIT_FAILED
+    if pick < len(free):
+        path = free[pick]["path"]
+    else:
+        path = login_new_account(bm, app)
+        if path is None:
+            return EXIT_FAILED
+        sid = bm.extract_account_snowflake(bm.read_slot_token(path))
+        if sid in used:
+            warn("account", "that account already runs on this server, change it with: badgemaxxer setup")
+            return EXIT_FAILED
+    acc = setup_account(bm, app, cfg, path)
+    if acc is None:
+        return EXIT_FAILED
+    if acc["id"] in used:
+        warn("account", f"{label(acc)} already runs on this server, change it with: badgemaxxer setup")
+        return EXIT_FAILED
+    cfg["accounts"].append(acc)
+    if acc["streamer"] and not app._streamer_preflight():
+        fail("streamer", "the streamer cannot run on this system yet, see above")
+        return EXIT_FAILED
+    if acc["gametime"] and not any(a["gametime"] for a in cfg["accounts"][:-1]):
+        cfg["gametime_at"] = ask_time(cfg["gametime_at"])
+    memory_hint(cfg)
+    save_config(cfg)
+    write_units(cfg)
+    units = [streamer_unit(acc)] if acc["streamer"] else []
+    if acc["gametime"]:
+        units.append(TIMER)
+    started = time.time()
+    if units:
+        sc("reset-failed", *units)
+        done = sc("enable", "--now", *units)
+        if done.returncode:
+            fail("services", (done.stderr or "").strip() or "systemctl failed")
+            return EXIT_FAILED
+    ok("account", f"{label(acc)} added" + (f", its streamer runs ({streamer_unit(acc)})" if acc["streamer"] else ""))
+    if acc["streamer"]:
+        watch_first_start(started, [acc])
+    return EXIT_OK
+
+
+def cmd_remove_account(args: argparse.Namespace) -> int:
+    if need_setup():
+        return EXIT_FAILED
+    cfg = load_config()
+    acc = find_account(cfg, args.account)
+    if acc is None:
+        fail("account", f"unknown account: {args.account}, see: badgemaxxer accounts")
+        return EXIT_USAGE
+    if len(cfg["accounts"]) == 1:
+        fail("account", f"{label(acc)} is the only account of this server, remove the server mode with: badgemaxxer uninstall")
+        return EXIT_FAILED
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        bm = load_bm()
+        if bm.arrow_menu(f"Stop using {label(acc)} on this server?", ["No, keep it", f"Yes, remove {label(acc)}"], 0) != 1:
+            warn("account", "nothing was changed")
+            return EXIT_FAILED
+    units = known([streamer_unit(acc)])
+    if units:
+        done = sc("disable", "--now", *units)
+        if done.returncode:
+            fail("account", f"could not stop its streamer, nothing was changed: {(done.stderr or '').strip()}")
+            return EXIT_FAILED
+        sc("reset-failed", *units)
+    cfg["accounts"] = [a for a in cfg["accounts"] if a["id"] != acc["id"]]
+    retarget = cfg["target"] == acc["id"]
+    if retarget:
+        streams = streaming(cfg)
+        cfg["target"] = streams[0]["id"] if streams else ""
+        if cfg["watcher"] and streams:
+            warn("watcher", f"the alt account watches {label(streams[0])} now")
+        elif cfg["watcher"]:
+            cfg["watcher"] = False
+            if known([SERVICE["watcher"]]):
+                sc("disable", "--now", SERVICE["watcher"])
+            warn("watcher", "no account streams any more, the Watcher is off")
+    save_config(cfg)
+    write_units(cfg)
+    if retarget and cfg["watcher"] and unit_info(SERVICE["watcher"]).get("ActiveState") == "active":
+        sc("restart", SERVICE["watcher"])
+    if not gametime_on(cfg):
+        timers = known([TIMER])
+        if timers:
+            sc("disable", "--now", *timers)
+    ok("account", f"{label(acc)} removed from the server mode. Its login stays saved in the BadgeMaxxer folder")
     return EXIT_OK
 
 
@@ -1773,8 +2325,8 @@ def stamp_epoch(stamp: str) -> float:
     return when.timestamp() if when else 0.0
 
 
-def streamer_status(started: float) -> tuple[str, list[str]]:
-    lines = journal([SERVICE["streamer"]], "-o", "short-unix", "-n", "300", f"--since=@{int(started)}")
+def streamer_status(started: float, unit: str) -> tuple[str, list[str]]:
+    lines = journal([unit], "-o", "short-unix", "-n", "300", f"--since=@{int(started)}")
     for line in reversed(lines):
         try:
             when = float(line.split(None, 1)[0])
@@ -1784,7 +2336,7 @@ def streamer_status(started: float) -> tuple[str, list[str]]:
         found = STREAM_STATUS.search(msg)
         if not found:
             continue
-        counted = re.search(r"(\d+:\d\d:\d\d) counted", msg)
+        counted = re.search(r"(\d+h?:\d\dm?:\d\ds?) counted", msg)
         rnd = re.search(r"round ([\d.]+)/(\d+)h", msg)
         extra = []
         if counted or rnd:
@@ -1810,9 +2362,9 @@ class ServerTray:
         self.stop, self.wake, self.busy = stop, threading.Event(), threading.Lock()
         self.note, self.note_at = "", 0.0
         self.errors, self.errors_at = 0, 0.0
-        self.badges: list[tuple[str, str]] = []
+        self.badges: dict[str, list[tuple[str, str]]] = {}
         self.badges_due, self.badges_busy = 0.0, False
-        self.badges_seen: dict[int, tuple[float, str]] = {}
+        self.badges_seen: dict[str, dict[int, tuple[float, str]]] = {}
         self.bm: Any = None
         self.bm_lock = threading.Lock()
         self.icon = tray.Tray(TRAY_ID, "BadgeMaxxer", on_activate=lambda: self.terminal("status", hold=True))
@@ -1826,55 +2378,73 @@ class ServerTray:
 
     def fetch_badges(self) -> None:
         try:
-            bm = self.main_module()
-            self.badges = bm.tray_badges(open_app(bm, load_config()), self.badges_seen)
-        except (Exception, SystemExit) as exc:
-            self.badges = [("badge:error", f"Badges: not available ({exc})")]
+            for acc in load_config()["accounts"]:
+                try:
+                    bm = self.main_module()
+                    rows = bm.tray_badges(open_app(bm, acc), self.badges_seen.setdefault(acc["id"], {}))
+                except (Exception, SystemExit) as exc:
+                    rows = [("badge:error", f"Badges: not available ({exc})")]
+                self.badges[acc["id"]] = [(f"{acc['id']}:{key}", text) for key, text in rows]
         finally:
             self.badges_busy = False
             self.wake.set()
 
     def check_badges(self) -> None:
-        if self.badges_busy or time.monotonic() < self.badges_due or not load_config()["account"]:
+        if self.badges_busy or time.monotonic() < self.badges_due or not load_config()["accounts"]:
             return
         self.badges_busy, self.badges_due = True, time.monotonic() + TRAY_BADGES_SEC
         threading.Thread(target=self.fetch_badges, name="badges", daemon=True).start()
 
+    def streamer_view(self, acc: dict[str, Any], st: dict[str, str]) -> tuple[str, list[tuple[str, str]]]:
+        sid = acc["id"]
+        active, sub = st.get("ActiveState", ""), st.get("SubState", "")
+        if not acc["streamer"]:
+            return "off", [(f"streamer:{sid}", "Streamer: off in the setup")]
+        if st.get("LoadState") in ("", "not-found"):
+            return "off", [(f"streamer:{sid}", "Streamer: not set up, run: badgemaxxer setup")]
+        if active == "failed":
+            return "error", [(f"streamer:{sid}", f"Streamer: stopped after errors ({st.get('Result', '?')}), see Errors")]
+        if active == "activating" and sub == "auto-restart":
+            return "error", [(f"streamer:{sid}", f"Streamer: error, starts again in {RESTART_SEC}s")]
+        if active in ("active", "activating", "reloading"):
+            state, more = streamer_status(stamp_epoch(st.get("ActiveEnterTimestamp", "")), streamer_unit(acc))
+            return state, [(f"{'streamer' if n == 0 else 'counted'}:{sid}", text) for n, text in enumerate(more)]
+        return "off", [(f"streamer:{sid}", "Streamer: stopped")]
+
     def view(self) -> tuple[str, str, list[tuple[str, str]], dict[str, str]]:
         cfg = load_config()
         states = {u: unit_info(u) for u in wanted_units(cfg)}
-        lines = [("account", f"Account: {cfg['account_name'] or 'unknown'} · ID {cfg['account']}" if cfg["account"] else "Account: not set up")]
-        state, head = "off", "off"
-        st = states.get(SERVICE["streamer"], {})
-        active, sub = st.get("ActiveState", ""), st.get("SubState", "")
-        if not cfg["streamer"]:
-            lines.append(("streamer", "Streamer: off in the setup"))
-        elif st.get("LoadState") in ("", "not-found"):
-            lines.append(("streamer", "Streamer: not set up, run: badgemaxxer setup"))
-        elif active == "failed":
+        lines: list[tuple[str, str]] = []
+        streams: list[str] = []
+        if not cfg["accounts"]:
+            lines.append(("account", "Account: not set up"))
+        for acc in cfg["accounts"]:
+            lines.append((f"account:{acc['id']}", f"Account: {acc['name'] or 'unknown'} · ID {acc['id']}"))
+            state, more = self.streamer_view(acc, states.get(streamer_unit(acc), {}))
+            lines += more
+            if acc["streamer"]:
+                streams.append(state)
+            lines += self.badges.get(acc["id"], [])
+        lives = streams.count("live")
+        if "error" in streams:
             state, head = "error", "error"
-            lines.append(("streamer", f"Streamer: stopped after errors ({st.get('Result', '?')}), see Errors"))
-        elif active == "activating" and sub == "auto-restart":
-            state, head = "error", "error"
-            lines.append(("streamer", f"Streamer: error, starts again in {RESTART_SEC}s"))
-        elif active in ("active", "activating", "reloading"):
-            state, more = streamer_status(stamp_epoch(st.get("ActiveEnterTimestamp", "")))
-            head = "LIVE" if state == "live" else "waiting"
-            lines += [("streamer" if n == 0 else "counted", text) for n, text in enumerate(more)]
+        elif streams and lives == len(streams):
+            state, head = "live", "LIVE"
+        elif lives or "wait" in streams:
+            state, head = "wait", f"{lives} of {len(streams)} LIVE" if len(streams) > 1 else "waiting"
         else:
-            lines.append(("streamer", "Streamer: stopped"))
+            state, head = "off", "off"
         if cfg["watcher"]:
             wt = states.get(SERVICE["watcher"], {})
             lines.append(("watcher", f"Watcher: {wt.get('ActiveState') or 'not set up'}"))
             if wt.get("ActiveState") == "failed" and state != "error":
                 state, head = "error", "Watcher error"
-        lines += self.badges
         try:
             stats = json.loads(STREAMER_STATS.read_text(encoding="utf-8"))
             lines.append(("total", f"Total streamed: {float(stats.get('totalHours') or 0):.2f}h over {int(stats.get('sessions') or 0)} sessions"))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
-        if cfg["gametime"]:
+        if gametime_on(cfg):
             timer = states.get(TIMER, {})
             nxt = fmt_time(timer.get("NextElapseUSecRealtime", "")) if timer.get("ActiveState") == "active" else ""
             lines.append(("gametime", f"Daily Game Time run: {nxt}" if nxt else "Daily Game Time run: off"))
@@ -2007,17 +2577,22 @@ def cmd_tray(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="badgemaxxer", description="BadgeMaxxer server mode: runs the streamer and "
+    parser = argparse.ArgumentParser(prog="badgemaxxer", description="BadgeMaxxer server mode: runs a streamer per account and "
                                      "Game Time as systemd user services on a Linux server.")
     sub = parser.add_subparsers(dest="command", metavar="command")
+    what = "streamer, watcher, gametime or an account (ID, name or @name), several are fine"
     sub.add_parser("setup", help="set up or change the server mode (asks a few questions)")
     for name, text in (("start", "start and turn on autostart"), ("stop", "stop and turn off autostart"),
-                       ("restart", "restart the streamer (and Watcher)")):
+                       ("restart", "restart the streamers (and Watcher)")):
         cmd = sub.add_parser(name, help=text)
-        cmd.add_argument("parts", nargs="*", metavar="part", help="streamer, watcher or gametime (default: all set up)")
+        cmd.add_argument("targets", nargs="*", metavar="what", help=f"{what} (default: everything set up)")
     sub.add_parser("status", help="what runs, LIVE, hours, next Game Time, updates")
+    sub.add_parser("accounts", help="the accounts of this server and their settings")
+    sub.add_parser("add-account", help="stream with one more account (a saved one or a new login)")
+    remove = sub.add_parser("remove-account", help="stop using an account on this server, its login stays saved")
+    remove.add_argument("account", help="ID, name or @name")
     logs = sub.add_parser("logs", help="show the log live")
-    logs.add_argument("parts", nargs="*", metavar="part", help="streamer, watcher or gametime (default: all)")
+    logs.add_argument("targets", nargs="*", metavar="what", help=f"{what} (default: everything)")
     logs.add_argument("-n", "--lines", type=int, default=50, help="lines of history first (default 50)")
     logs.add_argument("--no-follow", action="store_true", help="print and quit")
     errors = sub.add_parser("errors", help="only errors and warnings, with hints")
@@ -2028,14 +2603,16 @@ def build_parser() -> argparse.ArgumentParser:
     update.add_argument("--tag", default="", help="install this release tag instead of the newest")
     update.add_argument("--force", action="store_true", help="install even if it is the same version")
     check = sub.add_parser("check", help="network check: IP, DNS, HTTPS, gateway, UDP")
-    check.add_argument("--no-account", dest="account", action="store_false", help="skip the check with the saved login")
-    sub.add_parser("gametime", help="send today's Game Time now")
+    check.add_argument("--no-account", dest="account", action="store_false", help="skip the login check of the accounts")
+    gametime = sub.add_parser("gametime", help="send today's Game Time now (every account that has it on)")
+    gametime.add_argument("account", nargs="?", default="", help="only this account (ID, name or @name)")
     sub.add_parser("tray", help="show the server mode in the system tray of this desktop")
     sub.add_parser("uninstall", help="remove the services, then asks whether to delete the BadgeMaxxer folder")
     sub.add_parser("version", help="show the version")
     sub.add_parser("help", help="all commands in short")
     run = sub.add_parser("run")
     run.add_argument("part", choices=(*PARTS, "gametime-child"))
+    run.add_argument("account", nargs="?", default="")
     post = sub.add_parser("post-update")
     post.add_argument("units", nargs="*")
     return parser
@@ -2051,7 +2628,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_OK
     handlers = {"setup": cmd_setup, "start": cmd_start, "stop": cmd_stop, "restart": cmd_restart, "status": cmd_status,
                 "logs": cmd_logs, "errors": cmd_errors, "kill": cmd_kill, "update": cmd_update, "check": cmd_check,
-                "gametime": cmd_gametime, "tray": cmd_tray, "uninstall": cmd_uninstall, "run": cmd_run, "post-update": cmd_post_update}
+                "gametime": cmd_gametime, "tray": cmd_tray, "uninstall": cmd_uninstall, "run": cmd_run, "post-update": cmd_post_update,
+                "accounts": cmd_accounts, "add-account": cmd_add_account, "remove-account": cmd_remove_account}
     try:
         return handlers[args.command](args)
     except KeyboardInterrupt:
