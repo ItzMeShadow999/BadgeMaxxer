@@ -2021,9 +2021,10 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
 
 
 class LoginFailed(RuntimeError):
-    def __init__(self, message: str, retryable: bool = False) -> None:
+    def __init__(self, message: str, retryable: bool = False, captcha: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.captcha = captcha
 
 
 def _login_messages(node: Any, out: list[str]) -> None:
@@ -2100,9 +2101,9 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str, termin
 
     if "captcha_key" in body and body.get("captcha_sitekey"):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
-            raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.")
+            raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.", captcha=True)
         if not can_open_browser():
-            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.")
+            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.", captcha=True)
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
         if not solved:
@@ -3880,6 +3881,8 @@ class ApplicationController:
                 T.failure("login", str(exc))
                 if exc.retryable:
                     continue
+                if exc.captcha:
+                    raise
                 return ""
             finally:
                 password = ""
@@ -3887,17 +3890,21 @@ class ApplicationController:
             return token
         return ""
 
-    def _ask_token_value(self) -> str:
+    def _ask_token_value(self, token_first: bool = False) -> str:
         T = self.terminal
-        method = arrow_menu("Login", ["Email and password", "Paste a token"])
+        methods = ["Paste a token (recommended)", "Email and password"] if token_first else ["Email and password", "Paste a token"]
+        method = arrow_menu("Login", methods)
         if method is None:
             return ""
-        if method == 0:
-            val = self._ask_email_login()
-            if val:
-                return val
-            if arrow_menu("Email login did not work", ["Paste a token instead", "Cancel"]) != 0:
-                return ""
+        if methods[method] == "Email and password":
+            try:
+                val = self._ask_email_login()
+                if val:
+                    return val
+                if arrow_menu("Email login did not work", ["Paste a token instead", "Cancel"]) != 0:
+                    return ""
+            except LoginFailed:
+                T.log("Paste a token instead.")
         T.log("Fetch the token with the Discord console snippet?")
         T.log(TOKEN_SNIPPET)
         print_cookie_help(T, TOKEN_HELP)
@@ -3919,8 +3926,8 @@ class ApplicationController:
             T.failure("token", problem)
         return val
 
-    def _prompt_account_token(self) -> None:
-        val = self._ask_token_value()
+    def _prompt_account_token(self, token_first: bool = False) -> None:
+        val = self._ask_token_value(token_first)
         if val:
             if val != self.state.token:
                 self.state.fetched_at = 0

@@ -1387,7 +1387,7 @@ def setup_login(bm: Any, app: Any, cfg: dict[str, Any]) -> dict[str, Any] | None
         return None
     for attempt in range(3):
         if not app.state.token:
-            app._prompt_account_token()
+            app._prompt_account_token(token_first=True)
             if not app.state.token:
                 fail("token", "a Discord account token is needed")
                 return None
