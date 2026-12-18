@@ -301,7 +301,7 @@ The daily task is set up for Windows Task Scheduler and Linux cron. On other sys
 Stand-ins start small programs named like real games, one after another, so that the Discord desktop app on this Mac sees them as running games.
 
 - You need the official Discord desktop app (Stable, PTB or Canary) on this Mac. Discord counts the games for the account that is **logged in to the Discord app**, so log the app in to the account you want to level.
-- If the app is closed, BadgeMaxxer starts it (`discord · app is not open, starting it`) and waits up to 120 seconds for it. If it cannot find the app, it says `could not find the app to start, open Discord yourself, waiting for it`. If another Discord client such as Vesktop is open, it also says `the official Discord app (Stable, PTB or Canary) was not found, get it from discord.com/download`.
+- If the app is closed, BadgeMaxxer starts it (`discord · app is not open, starting it`) and waits up to 120 seconds for it. If it cannot find the app, it says `could not find the app to start, open Discord yourself, waiting for it`. If another Discord client (Vesktop, Equibop, Legcord, ArmCord or WebCord) is open instead, it uses that one when its **Rich Presence (arRPC)** is on: `discord · Vesktop is open, it detects the games through its Rich Presence`. With it off, it stops and tells you to turn on arRPC in that client's settings.
 
 1. **Game Time** > **Recommended · Stand-ins (real games on the Discord desktop app)**.
 2. Pick one:
