@@ -240,6 +240,7 @@ install_badgemaxxer() {
     for file in $FILES; do
         mv -f "$DIR/$file.download" "$DIR/$file"
     done
+    printf '%s\n' "$ref" > "$DIR/Server/installed_release" || true
     rm -f "$sums"
     ok "Files saved to $DIR (your session.json is never touched)"
 

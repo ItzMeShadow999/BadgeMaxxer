@@ -26,6 +26,7 @@ from typing import Any, Sequence
 SERVER_DIR = Path(__file__).resolve().parent
 WORKSPACE_DIR = SERVER_DIR.parent
 CONFIG_PATH = SERVER_DIR / "server.json"
+RELEASE_PATH = SERVER_DIR / "installed_release"
 MAIN_SCRIPT = WORKSPACE_DIR / "BadgeMaxxer.py"
 STREAMER_DIR = WORKSPACE_DIR / "Streamer"
 STREAMER_SCRIPT = STREAMER_DIR / "Streamer.js"
@@ -318,6 +319,13 @@ def load_bm() -> Any:
     if store is not None and not store._keyring_tool_present():
         store._warned.setdefault("nostore", "no desktop keyring here, the login is stored in plaintext with mode 0600")
     return module
+
+
+def installed_release() -> str:
+    try:
+        return RELEASE_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 def app_version() -> str:
@@ -895,7 +903,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"  game time  {paint(90, 'off in setup')}")
     print(f"  autostart  {'on, also without a login (linger)' if linger_on() else paint(93, 'only while you are logged in (linger is off, run: badgemaxxer setup)')}")
     latest = latest_tag(quiet=True)
-    if latest and newer(latest, app_version()):
+    if latest and latest != installed_release() and newer(latest, app_version()):
         print(f"  update     {paint(93, latest)} is out, run: badgemaxxer update")
     print()
     return EXIT_OK
@@ -1090,7 +1098,7 @@ def cmd_update(args: argparse.Namespace) -> int:
     if not tag:
         return EXIT_FAILED
     current = app_version()
-    if tag.lstrip("v") == current and not args.force:
+    if (tag.lstrip("v") == current or tag == installed_release()) and not args.force:
         ok("update", f"already on {current}")
         return EXIT_OK
     if not args.tag and newer(current, tag):

@@ -20,6 +20,7 @@ GameTime/gametime_auto.json*
 GameTime/gametime_auto.lock
 GameTime/gametime_run.cmd
 Server/server.json
+Server/installed_release
 lib/stubs/
 lib/badgemaxxer_stub*
 
