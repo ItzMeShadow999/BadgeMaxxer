@@ -148,6 +148,7 @@ DISCORD_EXPERIMENTS_URL = "https://discord.com/api/v9/experiments"
 BACK_TO_MENU = -1.0
 CREDENTIALS_MENU = "Refresh Credentials & Cookie"
 LEVEL_BADGE_IDS = (20, 21, 19, 18)
+TRAY_BADGE_SEC = 1800
 STREAMING_BADGE_ID = 19
 ESC_SEQ_TIMEOUT = 0.5
 
@@ -871,6 +872,178 @@ class PosixWatcherProcess:
         if self.terminal.poll() is None or self._watcher_pids() or time.time() - self.started < 15:
             return None
         return self.terminal.poll()
+
+
+def _streams_for(args: list[str], account: str) -> bool:
+    return any(os.path.basename(a) == "Streamer.js" for a in args) and any(
+        a == "--expect" and i + 1 < len(args) and args[i + 1] == account for i, a in enumerate(args))
+
+
+def streamers_elsewhere(account: str) -> list[tuple[int, bool]]:
+    if not account or os.name == "nt":
+        return []
+    found: list[tuple[int, bool]] = []
+    try:
+        entries = [entry for entry in os.listdir("/proc") if entry.isdigit()]
+    except OSError:
+        entries = []
+    if entries:
+        for entry in entries:
+            try:
+                with open(f"/proc/{entry}/cmdline", "rb") as fh:
+                    args = fh.read().decode("utf-8", "ignore").split("\0")
+            except OSError:
+                continue
+            if not _streams_for(args, account):
+                continue
+            try:
+                with open(f"/proc/{entry}/cgroup", encoding="utf-8") as fh:
+                    service = re.search(r"badgemaxxer-streamer(@[^/\s]*)?\.service", fh.read()) is not None
+            except OSError:
+                service = False
+            found.append((int(entry), service))
+        return found
+    try:
+        out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,command="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if pid.isdigit() and _streams_for(command.split(), account):
+            found.append((int(pid), False))
+    return found
+
+
+def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
+    by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
+    rows = []
+    for badge_id in (i for i in LEVEL_BADGE_IDS if i in by_id):
+        badge = by_id[badge_id]
+        tiers = {t.get("key"): t for t in badge.get("tiers") or [] if isinstance(t, dict)}
+        current = (tiers.get(badge.get("current_tier")) or {}).get("name") or "none"
+        line = f"{badge.get('name')}: {badge.get('info_label') or '-'} · tier {current}"
+        upcoming = tiers.get(badge.get("next_tier"))
+        if upcoming:
+            need = (upcoming.get("requirements") or [{}])[0]
+            line += f" · next {upcoming.get('name')} at {need.get('threshold')} {need.get('unit', '')}".rstrip()
+        elif badge.get("current_tier"):
+            line += " · highest tier"
+        if badge.get("hidden"):
+            line += " · hidden on profile"
+        progress = badge.get("progress") if isinstance(badge.get("progress"), list) else []
+        try:
+            value = float(progress[0].get("current"))
+        except (IndexError, AttributeError, TypeError, ValueError):
+            value = None
+        rows.append((badge_id, line, value if value is not None and math.isfinite(value) else None))
+    return rows
+
+
+def tray_badges(app: Any, seen: dict) -> list[tuple[str, str]]:
+    try:
+        if not app.state.token:
+            raise RuntimeError("no saved Discord login")
+        rows = badge_progress(app._fetch_badges(app._account_props()))
+    except urllib.error.HTTPError as exc:
+        return [("badge:error", f"Badges: not available (HTTP {exc.code})")]
+    except (Exception, SystemExit) as exc:
+        return [("badge:error", f"Badges: not available ({getattr(exc, 'reason', exc)})")]
+    lines = []
+    for badge_id, line, value in rows:
+        line = re.sub(r"\s*\bfor others\b", "", line)
+        before = seen.get(badge_id)
+        if before and value is not None and value > before[0]:
+            line += f" (+{value - before[0]:g} since {before[1]})"
+        if value is not None:
+            seen[badge_id] = (value, time.strftime("%H:%M"))
+        lines.append((f"badge:{badge_id}", line))
+    return lines or [("badge:error", "Badges: no level badges on this account yet")]
+
+
+class MenuTray:
+    def __init__(self, app: Any) -> None:
+        self.app, self.wake = app, threading.Event()
+        self.account, self.badges, self.seen = "", [], {}
+        self.due, self.busy = 0.0, False
+        self.note, self.note_at = "", 0.0
+        self.tray: Any = None
+        self.icon: Any = None
+
+    def start(self) -> None:
+        if sys.platform.startswith("linux"):
+            threading.Thread(target=self.run, name="tray", daemon=True).start()
+
+    def run(self) -> None:
+        try:
+            import tray
+        except ImportError:
+            return
+        if not tray.available():
+            return
+        self.tray, self.icon = tray, tray.Tray("badgemaxxer", "BadgeMaxxer")
+        while True:
+            try:
+                self.refresh()
+            except Exception:
+                pass
+            self.icon.start()
+            self.wake.wait(5)
+            self.wake.clear()
+
+    def fetch(self, account: str) -> None:
+        try:
+            lines = tray_badges(self.app, self.seen)
+        finally:
+            self.busy = False
+        if account == self.account:
+            self.badges = lines
+            self.wake.set()
+
+    def stop_stream(self) -> None:
+        sent = 0
+        for pid, service in streamers_elsewhere(self.account):
+            if not service:
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                    sent += 1
+                except OSError:
+                    pass
+        self.note = "Stop stream: the stream ends in a few seconds" if sent else "Stop stream: no streamer found"
+        self.note_at = time.monotonic()
+        self.wake.set()
+
+    def refresh(self) -> None:
+        app, item = self.app, self.tray.MenuItem
+        account = extract_account_snowflake(app.state.token)
+        if account != self.account:
+            self.account, self.badges, self.seen, self.due = account, [], {}, 0.0
+        if account and not self.busy and time.monotonic() >= self.due:
+            self.busy, self.due = True, time.monotonic() + TRAY_BADGE_SEC
+            threading.Thread(target=self.fetch, args=(account,), name="badges", daemon=True).start()
+        found = streamers_elsewhere(account)
+        windows = any(not service for _, service in found)
+        own = app.streamers.get(account)
+        mine = own is not None and own.poll() is None
+        if windows or mine:
+            stream = "Streamer: running"
+        elif found:
+            stream = "Streamer: running in the server mode"
+        else:
+            stream = "Streamer: not running"
+        name = app.account_name or "unknown"
+        who = f"Account: {name}" + (f" · ID {account}" if account and name != f"ID {account}" else "")
+        hours, sessions = app._streamer_totals()
+        lines = [("account", who if account else "Account: not logged in"), ("streamer", stream), *self.badges,
+                 ("total", f"Total streamed: {hours:.2f}h over {sessions} sessions")]
+        if self.note and time.monotonic() - self.note_at < 60:
+            lines.append(("note", self.note))
+        self.icon.set_state("live" if found or mine else "off")
+        self.icon.set_tooltip(f"BadgeMaxxer · {name}", [text for _, text in lines])
+        self.icon.set_menu([*(item(text, enabled=False, key=f"info:{key}") for key, text in lines),
+                            item(separator=True),
+                            item("Stop stream", self.stop_stream, enabled=windows),
+                            item(separator=True),
+                            item("Quit BadgeMaxxer", lambda: os.kill(os.getpid(), signal.SIGTERM))])
 
 
 def open_tab_posix(argv: list[str], cwd: str, title: str) -> tuple[subprocess.Popen, str] | None:
@@ -1676,8 +1849,9 @@ class AccountSessionState:
         kept = {key: existing[key] for key in unreadable if existing.get(key)}
         self._unreadable = unreadable
         existing.update(asdict(self))
+        slot = "" if STATE_STORAGE_PATH == PRIMARY_STATE_PATH else STATE_STORAGE_PATH.stem
         for key in SECRET_FIELDS:
-            existing[key] = secret_store.protect(key, str(existing.get(key) or ""))
+            existing[key] = secret_store.protect(key, str(existing.get(key) or ""), slot)
         existing.update(kept)
         tmp = STATE_STORAGE_PATH.with_name(STATE_STORAGE_PATH.name + ".tmp")
         try:
@@ -1847,9 +2021,10 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
 
 
 class LoginFailed(RuntimeError):
-    def __init__(self, message: str, retryable: bool = False) -> None:
+    def __init__(self, message: str, retryable: bool = False, captcha: bool = False) -> None:
         super().__init__(message)
         self.retryable = retryable
+        self.captcha = captcha
 
 
 def _login_messages(node: Any, out: list[str]) -> None:
@@ -1926,9 +2101,9 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str, termin
 
     if "captcha_key" in body and body.get("captcha_sitekey"):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
-            raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.")
+            raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.", captcha=True)
         if not can_open_browser():
-            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.")
+            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.", captcha=True)
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
         if not solved:
@@ -3706,6 +3881,8 @@ class ApplicationController:
                 T.failure("login", str(exc))
                 if exc.retryable:
                     continue
+                if exc.captcha:
+                    raise
                 return ""
             finally:
                 password = ""
@@ -3713,17 +3890,21 @@ class ApplicationController:
             return token
         return ""
 
-    def _ask_token_value(self) -> str:
+    def _ask_token_value(self, token_first: bool = False) -> str:
         T = self.terminal
-        method = arrow_menu("Login", ["Email and password", "Paste a token"])
+        methods = ["Paste a token (recommended)", "Email and password"] if token_first else ["Email and password", "Paste a token"]
+        method = arrow_menu("Login", methods)
         if method is None:
             return ""
-        if method == 0:
-            val = self._ask_email_login()
-            if val:
-                return val
-            if arrow_menu("Email login did not work", ["Paste a token instead", "Cancel"]) != 0:
-                return ""
+        if methods[method] == "Email and password":
+            try:
+                val = self._ask_email_login()
+                if val:
+                    return val
+                if arrow_menu("Email login did not work", ["Paste a token instead", "Cancel"]) != 0:
+                    return ""
+            except LoginFailed:
+                T.log("Paste a token instead.")
         T.log("Fetch the token with the Discord console snippet?")
         T.log(TOKEN_SNIPPET)
         print_cookie_help(T, TOKEN_HELP)
@@ -3745,8 +3926,8 @@ class ApplicationController:
             T.failure("token", problem)
         return val
 
-    def _prompt_account_token(self) -> None:
-        val = self._ask_token_value()
+    def _prompt_account_token(self, token_first: bool = False) -> None:
+        val = self._ask_token_value(token_first)
         if val:
             if val != self.state.token:
                 self.state.fetched_at = 0
@@ -4420,23 +4601,11 @@ class ApplicationController:
         except Exception as exc:
             T.log(f"{T.COLOR_MUTED}Badge progress is not available ({exc}).{T.COLOR_RESET}")
             return
-        by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
-        rows = [by_id[i] for i in LEVEL_BADGE_IDS if i in by_id]
+        rows = badge_progress(badges)
         if not rows:
             return
         T.log("Badge progress:")
-        for badge in rows:
-            tiers = {t.get("key"): t for t in badge.get("tiers") or [] if isinstance(t, dict)}
-            current = (tiers.get(badge.get("current_tier")) or {}).get("name") or "none"
-            line = f"{badge.get('name')}: {badge.get('info_label') or '-'} · tier {current}"
-            upcoming = tiers.get(badge.get("next_tier"))
-            if upcoming:
-                need = (upcoming.get("requirements") or [{}])[0]
-                line += f" · next {upcoming.get('name')} at {need.get('threshold')} {need.get('unit', '')}".rstrip()
-            elif badge.get("current_tier"):
-                line += " · highest tier"
-            if badge.get("hidden"):
-                line += " · hidden on profile"
+        for _, line, _ in rows:
             T.log(f"  {T.COLOR_PRIMARY}•{T.COLOR_RESET} {line}")
 
     def run_gateway_live_streamer(self, args: list[str], plan: str) -> None:
@@ -4447,6 +4616,17 @@ class ApplicationController:
             C.warn("streamer", "already running for this account in its window, stop it there first (type end, then press enter to close it)")
             self._pause()
             return
+        elsewhere = streamers_elsewhere(account)
+        if elsewhere:
+            if any(service for _, service in elsewhere):
+                C.warn("streamer", "this account already streams in the BadgeMaxxer server mode on this machine.")
+                C.info("Stop that stream first with: badgemaxxer stop")
+            else:
+                C.warn("streamer", f"this account already streams in another window (process {elsewhere[0][0]}). Stop it there first.")
+            C.info("Two streams on one account get in each other's way and neither counts reliably.")
+            print()
+            if arrow_menu("Stream anyway?", ["No, back to the Main menu", "Yes, start a second stream"]) != 1:
+                return
         proc = self._open_streamer(args)
         if proc is not None:
             self.streamers[account] = proc
@@ -4800,7 +4980,10 @@ class ApplicationController:
             EXIT_MENU,
         ]
         self.presence = presence = DiscordPresence(DISCORD_RPC_APP_ID, lambda: extract_account_snowflake(self.state.token))
+        self.menu_tray = MenuTray(self)
+        self.menu_tray.start()
         while True:
+            self.menu_tray.wake.set()
             T.display_header()
             streamer = self.streamers.get(extract_account_snowflake(self.state.token))
             if streamer is not None and streamer.poll() is None:
@@ -4809,7 +4992,9 @@ class ApplicationController:
                 presence.set("Idling in the main menu")
             saved = sum(1 for slot in account_slots() if read_slot_token(slot))
             more = f"{T.COLOR_MUTED} · {saved} saved" if saved > 1 else ""
-            T.log(f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{more}")
+            sid = extract_account_snowflake(self.state.token)
+            uid = f" · ID {sid}" if sid and self.account_name != f"ID {sid}" else ""
+            T.log(f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{uid}{more}")
             T.log(f"Detectable Titles: {T.COLOR_PRIMARY}{len(self.catalog)}{T.COLOR_TEXT}")
             T.log(f"Cumulative Logged: {T.COLOR_PRIMARY}{self.state.total_games_claimed}{T.COLOR_TEXT} titles · {T.COLOR_PRIMARY}{self.state.total_hours_claimed:,.1f}h{T.COLOR_TEXT} playtime")
             stream_hours, stream_sessions = self._streamer_totals()

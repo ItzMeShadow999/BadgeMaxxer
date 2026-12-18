@@ -92,6 +92,16 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
 
 A phone often breaks a long line when you copy it. The [Android guide](docs/android.md#install) has the same command in short lines, and the extra steps for Streaming, which needs proot-distro Debian.
 
+### Server mode (Linux)
+
+On a Linux server or VPS, BadgeMaxxer can run the streamer around the clock as a systemd user service and send Game Time once a day, also for several Discord accounts at the same time. One command installs it and asks the setup questions:
+
+```sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | sh -s -- --server
+```
+
+After the first setup, log out and back in once (over SSH: `exit`, then ssh in again), so the `badgemaxxer` command is found. Then `badgemaxxer status` shows what runs. Guide: [docs/server.md](docs/server.md#what-it-does)
+
 ### First start
 
 The install command starts BadgeMaxxer right away. On the first start it asks you to log in with GitHub (it shows a code to enter on github.com/login/device) and checks that you starred this repo and follow ItzMeShadow999. Where a browser opens, it asks `Auto-type the code` first: with **Yes** it enters the code on the GitHub page for you, and you only click **Authorize**. Then it asks for your Discord account token (a snippet for the browser console copies it for you, or you paste it yourself) and a cookie (fetched automatically, or pasted), and saves them to `session.json` next to the script. Use **Refresh Credentials & Cookie** in the menu to change them later or to switch accounts.
@@ -127,6 +137,7 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 - [macOS](docs/macos.md): [Install](docs/macos.md#install) · [First start](docs/macos.md#first-start) · [Start again](docs/macos.md#start-badgemaxxer-again) · [Update](docs/macos.md#update) · [Game Time](docs/macos.md#game-time) · [Streaming](docs/macos.md#streaming) · [Uninstall](docs/macos.md#uninstall) · [Problems](docs/macos.md#problems)
 - [Android (Termux)](docs/android.md): [Install](docs/android.md#install) · [First start](docs/android.md#first-start) · [Start again](docs/android.md#start-badgemaxxer-again) · [Update](docs/android.md#update) · [Game Time](docs/android.md#game-time) · [Streaming](docs/android.md#streaming) · [Uninstall](docs/android.md#uninstall) · [Problems](docs/android.md#problems)
 - [Streaming and the Watcher](docs/streaming.md), for every system: [Watcher](docs/streaming.md#watcher)
+- [Server mode (Linux)](docs/server.md): [Install](docs/server.md#install) · [Commands](docs/server.md#commands) · [Several accounts](docs/server.md#several-accounts) · [Update](docs/server.md#update) · [Uninstall](docs/server.md#uninstall) · [Problems](docs/server.md#problems)
 - [Troubleshooting](docs/troubleshooting.md): error messages, what they mean and how to fix them
 
 ## Features
@@ -137,6 +148,8 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
 - **Start Watcher**: opens the Watcher on a second account (an alt). It joins your stream's voice channel and watches the stream, so the hours count. While it watches, the alt shows the BadgeMaxxer bio and status, its own come back when the Watcher stops ([details](docs/streaming.md#the-alts-bio-and-status)).
 - **Inspect Discord Profile & Badges**: lists the badges on your profile and your progress on the level badges.
+- **Tray icon (Linux desktops)**: while the main menu runs, an icon shows the account, whether its streamer runs and your badge progress, with **Stop stream** and **Quit BadgeMaxxer** in its menu. Set `BADGEMAXXER_NO_TRAY=1` to turn it off ([details](docs/linux.md#tray-icon)).
+- **Server mode (Linux)**: the streamer runs 24/7 on a server or VPS, see [Server mode](#server-mode-linux).
 
 ## Menu
 
@@ -225,6 +238,8 @@ Where the streamer and the Watcher open:
 
 Streaming needs a 64-bit system (x86_64 or arm64), Node.js 22.18 or newer and ffmpeg with libx264, BadgeMaxxer offers to install Node.js and ffmpeg. On Linux it needs glibc 2.38 or newer (Debian 13, Ubuntu 24.04, Fedora 39 or newer), so musl systems such as Alpine cannot stream. On macOS the stream has no sound. On Android it runs inside proot-distro Debian, not in plain Termux.
 
+If this account already streams in another window or in the server mode, the main menu warns before it starts a second stream. To run the streamer around the clock on a server, see [docs/server.md](docs/server.md#what-it-does).
+
 Everything about streaming and the Watcher: [docs/streaming.md](docs/streaming.md). Running the streamer by hand, with all its options: [Run the streamer by hand](docs/streaming.md#run-the-streamer-by-hand). How Auto picks and switches channels: [Auto join](docs/streaming.md#auto-join).
 
 ## Requirements
@@ -267,7 +282,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 `BADGEMAXXER_TAG` stays set in that PowerShell window, so later install commands there install the same version. Open a new window to get the latest one.
 
-Three more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` and `BADGEMAXXER_AUTOFILL_DELAY` ([GitHub code autofill](docs/troubleshooting.md#github-code-autofill)), and `BADGEMAXXER_NO_CRT` ([Closing animation](docs/troubleshooting.md#closing-animation)).
+Four more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` and `BADGEMAXXER_AUTOFILL_DELAY` ([GitHub code autofill](docs/troubleshooting.md#github-code-autofill)), `BADGEMAXXER_NO_CRT` ([Closing animation](docs/troubleshooting.md#closing-animation)) and, on Linux, `BADGEMAXXER_NO_TRAY` ([No tray icon on Linux](docs/troubleshooting.md#no-tray-icon-on-linux)).
 
 On Linux, macOS and Android:
 
@@ -277,6 +292,8 @@ less install.sh
 BADGEMAXXER_TAG=v1.4.2 sh install.sh
 ```
 
+`install.sh` takes two options: `--server` sets up the [server mode](docs/server.md#install) instead of starting the main menu, `--no-start` only installs.
+
 ## Files
 
 Installed:
@@ -285,6 +302,7 @@ Installed:
 |---|---|
 | `BadgeMaxxer.py` | The main tool and menu |
 | `lib/secret_store.py` | Keeps tokens out of plaintext: Windows DPAPI, Linux desktop keyring, and the masked token prompt. The `lib/` folder must sit next to `BadgeMaxxer.py` |
+| `lib/tray.py`, `lib/icon.png` | Linux only: the tray icon of the main menu and of the server mode |
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
@@ -293,9 +311,10 @@ Installed:
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
 | `Streamer/Streamer.js` | The Go Live streamer that Streaming opens in a new window |
 | `Streamer/package.json` | Node packages for the streamer, with exact versions |
+| `Server/server.py` | Linux only: the server mode, installed by `install.sh --server` ([guide](docs/server.md)) |
 | `requirements.txt` | Python packages: `websockets`, `davey`, `truststore`. Only in the repo, the installers install these themselves |
 
-Each folder has a short README: [GameTime](GameTime/README.md), [Streamer](Streamer/README.md), [Watcher](Watcher/README.md).
+Each folder has a short README: [GameTime](GameTime/README.md), [Server](Server/README.md), [Streamer](Streamer/README.md), [Watcher](Watcher/README.md).
 
 Created while it runs:
 

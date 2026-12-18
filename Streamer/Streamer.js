@@ -1200,7 +1200,8 @@ async function main() {
   }
   const quickMode = !!fixedMode;
   if (fixedMode) { CONFIG.maxSessionHours = fixedMode.capHours; CONFIG.capBreakMin = fixedMode.breakMin; }
-  log("mode", quickMode ? `${rhythm(fixedMode)} · commands: end` : "stream for a set time, or until you stop it · commands: end, duration, release");
+  const typing = !!process.stdin.isTTY;
+  log("mode", quickMode ? rhythm(fixedMode) + (typing ? " · commands: end" : "") : "stream for a set time, or until you stop it" + (typing ? " · commands: end, duration, release" : ""));
 
   const ident = await makeIdentity();
   const science = CONFIG.science ? makeScience(token, ident) : null;
@@ -1656,7 +1657,7 @@ async function main() {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return sayDebug("[warn] track not open yet, ignoring frame");
     if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
-    if (/ERR_STREAM|write after end|Cannot read propert/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
+    if (/ERR_STREAM|write after end|Cannot read propert|valid MessageComponentType/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
     console.error(e);
     toFile(format(e));
     shutdown(1);
@@ -1681,7 +1682,7 @@ async function main() {
     }
     else if (w === "release") { commitCounted(); releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
   });
-  log("stream", quickMode
+  if (typing) log("stream", quickMode
     ? `${rhythm(fixedMode)} · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works`
     : "type end to stop · duration 90 / +30 / 0 · release zeroes the counter · ctrl+c also works");
 

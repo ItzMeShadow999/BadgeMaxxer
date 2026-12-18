@@ -192,6 +192,17 @@ You can use the other menus or exit BadgeMaxxer now. The streamer keeps running 
 
 If you pick **Start streaming** again while the streamer of this account still runs, BadgeMaxxer says `already running for this account in its window, stop it there first (type end, then press enter to close it)`. Another account (after **Refresh Credentials & Cookie**) may start its own streamer.
 
+If the same account already streams in another window, or in the [server mode](server.md#what-it-does) on this machine, BadgeMaxxer warns before it starts a second stream:
+
+```
+! streamer · this account already streams in another window (process 4242). Stop it there first.
+· Two streams on one account get in each other's way and neither counts reliably.
+```
+
+For the server mode the first line is `this account already streams in the BadgeMaxxer server mode on this machine.`, followed by `Stop that stream first with: badgemaxxer stop`. It then asks `Stream anyway?`: **No, back to the Main menu** (the default) or **Yes, start a second stream**. Pick No, two streams of one account do not count reliably ([Troubleshooting](troubleshooting.md#already-streams-warning)).
+
+To run the streamer around the clock on a Linux server or VPS, use the [server mode](server.md#what-it-does).
+
 **Level up all** in the main menu can stream too. It uses "Stream for a set time" up to the next tier, with the break and the voice channel from the Streaming menu.
 
 ### Where the streamer window opens
@@ -382,7 +393,7 @@ Other end lines:
 
 Good to know:
 
-- BadgeMaxxer has no button to stop the streamer. Exiting BadgeMaxxer does not stop it either.
+- The main menu has no button to stop the streamer, and exiting BadgeMaxxer does not stop it either. On a Linux desktop with a [tray icon](linux.md#tray-icon), **Stop stream** in the tray menu ends this account's streamer window cleanly.
 - In tmux, switch to the streamer window first (Ctrl+B then N), then type `end`.
 - Linux and macOS: closing the streamer window stops it cleanly, like `end`. If the streamer is a tab in the same window as BadgeMaxxer, closing that whole window stops it too.
 - Windows: use `end` or Ctrl+C. Closing the window can end it before it has finished. The streamer saves the counted time every 20 seconds, so the next start adds what was saved and says `recovered … from a run that did not shut down cleanly`.
