@@ -69,7 +69,7 @@ The network check failed
 
 ### 2. Login
 
-- **GitHub login.** On a server there is no browser, so it tells you to log in on your phone or PC: open `https://github.com/login/device` (or scan the QR code in the terminal), log in and type the code shown under it. The code works for 15 minutes. Then BadgeMaxxer checks the star and the follow.
+- **GitHub login.** On a server there is no browser, so it tells you to log in on your phone or PC: open `https://github.com/login/device` (or scan the QR code in the terminal), log in and type the code shown under it. The code works for 15 minutes. Then BadgeMaxxer checks the star and the follow. This is the only time the server mode checks GitHub, the daily Game Time run does not.
 - **Which account.** Only if several accounts are saved in this BadgeMaxxer folder: `Which account should this server use?`
 - **Discord token.** If none is saved, it asks for it and shows how to copy it, same as in the [First start](linux.md#discord-token). In a terminal you paste with Ctrl+Shift+V or Ctrl+V. The cookie is fetched automatically.
 - **Account check.** It asks Discord who the token belongs to and prints `logged in as @name (123456789012345678)`. If Discord rejects the token it asks again, up to three times.
