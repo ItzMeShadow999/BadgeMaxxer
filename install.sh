@@ -8,16 +8,122 @@ RELEASES="https://github.com/$OWNER/$REPO/releases"
 DIR="${BADGEMAXXER_DIR:-$HOME/BadgeMaxxer}"
 FILES="BadgeMaxxer.py lib/secret_store.py lib/auto_install.py lib/tray.py lib/icon.png Watcher/stream_watcher.py Watcher/watcher_voice.py Watcher/watcher_common.py Streamer/Streamer.js Streamer/package.json GameTime/GameTime.py GameTime/StandIns.py GameTime/StandInsTermux.js Server/server.py"
 PACKAGES="websockets davey"
+TOTAL_STEPS=4
+PENDING=0
+BAR_W=20
+DONE_BYTES=0
+TOTAL_BYTES=0
+BG_PID=""
+
+UTF=1
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in C|POSIX) UTF=0 ;; esac
 
 if [ -t 1 ]; then
-    YELLOW="$(printf '\033[33m')"; GREEN="$(printf '\033[32m')"; RED="$(printf '\033[31m')"; RESET="$(printf '\033[0m')"
+    GOLD="$(printf '\033[38;2;237;203;64m')"; GRAY="$(printf '\033[90m')"; WHITE="$(printf '\033[37m')"; YELLOW="$(printf '\033[33m')"; GREEN="$(printf '\033[32m')"
+    RED="$(printf '\033[31m')"; DIM="$(printf '\033[2m')"; BOLD="$(printf '\033[1m')"; RESET="$(printf '\033[0m')"
 else
-    YELLOW=""; GREEN=""; RED=""; RESET=""
+    GOLD=""; GRAY=""; WHITE=""; YELLOW=""; GREEN=""; RED=""; DIM=""; BOLD=""; RESET=""
 fi
 
-step() { printf '  %s%s%s\n' "$YELLOW" "$1" "$RESET"; }
-ok()   { printf '  %s%s%s\n' "$GREEN" "$1" "$RESET"; }
-bad()  { printf '  %s%s%s\n' "$RED" "$1" "$RESET" >&2; }
+clear_step() { clear_progress; printf '  %s..%s  %s%s%s\n' "$DIM" "$RESET" "$YELLOW" "$1" "$RESET"; }
+ok()   { clear_progress; printf '  %sok%s  %s%s%s\n' "$GREEN" "$RESET" "$GREEN" "$1" "$RESET"; }
+bad()  { clear_progress; printf '  %s!!%s  %s%s%s\n' "$RED" "$RESET" "$RED" "$1" "$RESET" >&2; }
+info() { clear_progress; printf '      %s%s%s\n' "$DIM" "$1" "$RESET"; }
+
+rule() { printf '  %s--------------------------------------------%s\n' "$GOLD" "$RESET"; }
+
+header() {
+    echo
+    rule
+    printf '  %s%sBadgeMaxxer installer%s\n' "$BOLD" "$GOLD" "$RESET"
+    rule
+}
+
+section() {
+    clear_progress
+    printf '\n  %s%s[%s/%s]%s %s%s%s\n' "$BOLD" "$GOLD" "$1" "$TOTAL_STEPS" "$RESET" "$BOLD" "$2" "$RESET"
+}
+
+file_ok() {
+    clear_progress
+    printf '  %sok%s  %s%2d/%d%s  %-28s %ssha256 %s...%s\n' "$GREEN" "$RESET" "$DIM" "$1" "$2" "$RESET" "$3" "$DIM" "$4" "$RESET"
+}
+
+set_spin() {
+    if [ "$UTF" = 1 ]; then
+        case $(($1 % 10)) in
+            0) SPIN="⠋" ;; 1) SPIN="⠙" ;; 2) SPIN="⠹" ;; 3) SPIN="⠸" ;; 4) SPIN="⠼" ;;
+            5) SPIN="⠴" ;; 6) SPIN="⠦" ;; 7) SPIN="⠧" ;; 8) SPIN="⠇" ;; *) SPIN="⠏" ;;
+        esac
+    else
+        case $(($1 % 4)) in
+            0) SPIN="|" ;; 1) SPIN="/" ;; 2) SPIN="-" ;; *) SPIN="\\" ;;
+        esac
+    fi
+}
+
+mb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1048576 }'; }
+
+size_str() {
+    awk -v b="$1" 'BEGIN { if (b < 1048576) printf "%.0f KB", b / 1024; else printf "%.1f MB", b / 1048576 }'
+}
+
+rep_str() {
+    REP=""; n="$2"
+    while [ "$n" -gt 0 ]; do REP="$REP$1"; n=$((n - 1)); done
+}
+
+draw_bar() {
+    set_spin "$4"
+    cols="$(tput cols 2>/dev/null)" || cols=80
+    case "$cols" in ''|*[!0-9]*) cols=80 ;; esac
+    if [ "$UTF" = 1 ]; then fill="█"; empty="░"; else fill="#"; empty="-"; fi
+    idx="$5"
+    if [ "$idx" -gt "$6" ]; then idx="$6"; fi
+    count_txt="$idx/$6"
+    name="$3"
+    if [ -z "$name" ]; then name="files"; fi
+    room=$((cols - 4 - 9 - 5 - ${#count_txt} - 1))
+    if [ "$room" -ge 1 ]; then name="$(printf '%s' "$name" | cut -c "1-$room")"; else name=""; fi
+
+    if [ "$2" -gt 0 ]; then
+        done_b="$1"
+        if [ "$done_b" -gt "$2" ]; then done_b="$2"; fi
+        pct=$((done_b * 100 / $2))
+        right="  $(printf '%3d' "$pct")%  $(size_str "$done_b") / $(size_str "$2")"
+    else
+        pct=$((($5 - 1) * 100 / $6))
+        if [ "$pct" -gt 100 ]; then pct=100; fi
+        right="  $(printf '%3d' "$pct")%  $(size_str "$1")"
+    fi
+    barw=$((cols - 4 - ${#right} - 2))
+    if [ "$barw" -lt 10 ]; then barw=10; fi
+    filled=$((pct * barw / 100))
+    rep_str "$fill" "$filled"; bar_a="$REP"
+    rep_str "$empty" $((barw - filled)); bar_b="$REP"
+    bar="${GOLD}${bar_a}${GRAY}${bar_b}${RESET}"
+    if [ "$PENDING" = 1 ]; then printf '\033[1A'; fi
+    printf '\r\033[2K  %s%s%s %sFetching %s.... %s%s\n\033[2K    %s%s%s%s%s' \
+        "$GOLD" "$SPIN" "$RESET" "$WHITE" "$name" "$count_txt" "$RESET" "$bar" "$RESET" "$GRAY" "$right" "$RESET"
+    PENDING=1
+}
+
+hide_cursor() { if [ -t 1 ]; then printf '\033[?25l'; fi; }
+show_cursor() { if [ -t 1 ]; then printf '\033[?25h'; fi; }
+
+cleanup() {
+    if [ -n "$BG_PID" ]; then kill "$BG_PID" 2>/dev/null || true; fi
+    show_cursor
+    rm -f "${sums:-}"
+}
+
+get_size() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSIL -H "User-Agent: BadgeMaxxer-installer" "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { v = $2 } END { print v + 0 }'
+    else
+        wget -S --spider --header="User-Agent: BadgeMaxxer-installer" "$1" 2>&1 | tr -d '\r' | awk 'tolower($1) == "content-length:" { v = $2 } END { print v + 0 }'
+    fi
+}
 
 fetch() {
     if command -v curl >/dev/null 2>&1; then
@@ -116,7 +222,6 @@ check_macos_tools() {
         need="$need ffmpeg"
     fi
     if [ -n "$need" ]; then
-        # Homebrew's installer stops on Intel Macs, an existing brew still works there
         if [ "$(uname -m)" = "x86_64" ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ] && ! command -v brew >/dev/null 2>&1; then
             step "Streaming needs Node.js 22.18 or newer (https://nodejs.org) and ffmpeg with libx264 (https://ffmpeg.org/download.html). Homebrew does not install on Intel Macs any more."
         else
@@ -169,14 +274,17 @@ ensure_system_packages() {
 }
 
 install_badgemaxxer() {
-    echo
-    printf '  %sBadgeMaxxer installer%s\n' "$YELLOW" "$RESET"
-    echo
+    header
 
+    section 1 "Checking system"
     ensure_system_packages
+    ok "System check done"
 
     sums="$(mktemp)"
-    trap 'rm -f "$sums"' EXIT
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM
+
+    section 2 "Resolving release"
     ref="$(resolve_tag)" || ref=""
     case "$ref" in
         "")
@@ -194,27 +302,71 @@ install_badgemaxxer() {
         bad "Could not load release checksums, nothing was installed: SHA256SUMS of release $ref is missing or unreadable. Check that the tag exists on $RELEASES and that github.com is reachable."
         return 1
     fi
+    ok "Release $ref, checksums loaded"
 
     if ! py="$(find_python)"; then
         bad "Python 3.9 or newer is required. Install it with your package manager (for example: sudo apt install python3 python3-venv, sudo dnf install python3 or sudo pacman -S python), on macOS from https://www.python.org/downloads/, then run this again."
         return 1
     fi
+    ok "Python found: $py"
 
+    section 3 "Downloading and verifying files"
     if ! mkdir -p "$DIR/Watcher" "$DIR/lib" "$DIR/Streamer" "$DIR/GameTime"; then
         bad "Could not create $DIR"
         return 1
     fi
 
+    if [ -t 1 ]; then
+        step "Measuring download size ..."
+        unknown=0
+        for file in $FILES; do
+            size="$(get_size "$base/$file")" || size=0
+            case "$size" in ''|*[!0-9]*) size=0 ;; esac
+            if [ "$size" -le 0 ]; then unknown=1; fi
+            TOTAL_BYTES=$((TOTAL_BYTES + size))
+        done
+        if [ "$unknown" = 1 ]; then TOTAL_BYTES=0; fi
+        if [ "$TOTAL_BYTES" -gt 0 ]; then
+            ok "Download size: $(mb "$TOTAL_BYTES") MB"
+        else
+            info "Download size unknown, showing downloaded MB only"
+        fi
+        hide_cursor
+    fi
+
+    total=0
+    for file in $FILES; do total=$((total + 1)); done
+    index=0
+    frame=0
     for file in $FILES; do
+        index=$((index + 1))
         target="$DIR/$file"
         temp="$target.download"
-        step "Fetching $file ...."
         mkdir -p "$(dirname "$target")"
-        if ! fetch "$base/$file" "$temp"; then
+        if [ -t 1 ]; then
+            fetch "$base/$file" "$temp" &
+            BG_PID=$!
+            draw_bar "$DONE_BYTES" "$TOTAL_BYTES" "$file" "$frame" "$index" "$total"
+            while kill -0 "$BG_PID" 2>/dev/null; do
+                cur="$({ wc -c < "$temp"; } 2>/dev/null)" || cur=0
+                cur=$((cur + 0))
+                draw_bar $((DONE_BYTES + cur)) "$TOTAL_BYTES" "$file" "$frame" "$index" "$total"
+                frame=$((frame + 1))
+                sleep 0.1
+            done
+            if wait "$BG_PID"; then fetched=1; else fetched=0; fi
+            BG_PID=""
+        else
+            if fetch "$base/$file" "$temp"; then fetched=1; else fetched=0; fi
+        fi
+        if [ "$fetched" = 0 ]; then
+            show_cursor
             drop_downloads
             bad "Could not install $file : download failed"
             return 1
         fi
+        got="$({ wc -c < "$temp"; } 2>/dev/null)" || got=0
+        DONE_BYTES=$((DONE_BYTES + got))
         expected=""
         cr="$(printf '\r')"
         while read -r hash name || [ -n "$hash" ]; do
@@ -235,24 +387,30 @@ install_badgemaxxer() {
             bad "Could not install $file : checksum mismatch (expected $expected, got $actual)"
             return 1
         fi
-        ok "Verified $file (sha256 $(printf '%.16s' "$actual")...)"
+        file_ok "$index" "$total" "$file" "$(printf '%.16s' "$actual")"
+        if [ -t 1 ]; then
+            frame=$((frame + 1))
+            draw_bar "$DONE_BYTES" "$TOTAL_BYTES" "" "$frame" "$((index + 1))" "$total"
+            sleep 0.1
+        fi
     done
     for file in $FILES; do
         mv -f "$DIR/$file.download" "$DIR/$file"
     done
+    show_cursor
     printf '%s\n' "$ref" > "$DIR/Server/installed_release" || true
     rm -f "$sums"
-    ok "Files saved to $DIR (your session.json is never touched)"
+    ok "$total files saved to $DIR"
+    info "Your session.json is never touched"
 
+    section 4 "Preparing Python environment"
     if ! "$DIR/.venv/bin/python" -m pip --version >/dev/null 2>&1 && ! "$py" -m venv --clear "$DIR/.venv"; then
         bad "Could not create a virtual environment in $DIR/.venv. On Debian or Ubuntu install python3-venv, on Termux python-ensurepip-wheels, then run this again."
         return 1
     fi
-    # davey has no Android build, the Watcher runs in proot-distro Debian there
     if is_termux; then
         PACKAGES="websockets"
     fi
-    # truststore needs Python 3.10, BadgeMaxxer runs without it
     if "$DIR/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
         PACKAGES="$PACKAGES truststore"
     fi
@@ -262,7 +420,6 @@ install_badgemaxxer() {
             missing="$missing $pkg"
         fi
     done
-    # watcher_voice.py needs davey 0.2.0 (prepare_transition), older installs keep 0.1.x otherwise
     case "$missing" in
         *davey*) ;;
         *) if ! is_termux && ! "$DIR/.venv/bin/python" -c 'import davey, sys; sys.exit(not hasattr(davey.DaveSession, "prepare_transition"))' >/dev/null 2>&1; then
@@ -275,12 +432,17 @@ install_badgemaxxer() {
         step "Installing missing Python packages:$missing ..."
         if ! "$DIR/.venv/bin/python" -m pip install --quiet --disable-pip-version-check $missing; then
             bad "pip could not install every package, BadgeMaxxer will try again when it needs them."
+        else
+            ok "Python packages installed:$missing"
         fi
     fi
 
+    echo
+    rule
     case "$START" in
         none)
             ok "Installed in $DIR"
+            info "Start it later with: cd $DIR && .venv/bin/python BadgeMaxxer.py"
             return 0
             ;;
         server)
