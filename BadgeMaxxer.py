@@ -24,6 +24,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import textwrap
 import threading
 import time
 import unicodedata
@@ -1642,6 +1643,35 @@ def run_with_loader(label: str, cmd: list[str], *, cwd: str | None = None, timeo
     return subprocess.CompletedProcess(cmd, proc.returncode, stdout=output, stderr="")
 
 
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_HANG_FALLBACK = 13
+
+
+def _visible_len(text: str) -> int:
+    return len(_ANSI_RE.sub("", text))
+
+
+def hang_wrap(head: str, text: str, color: str, reset: str, extra: int = 0) -> str:
+    cols = shutil.get_terminal_size((120, 30)).columns
+    hang = _visible_len(head)
+    out: list[str] = []
+    if hang > cols // 2:
+        out.append(head.rstrip())
+        head = ""
+        hang = _HANG_FALLBACK
+    hang += extra
+    room = max(20, cols - 1 - hang)
+    pieces: list[str] = []
+    for chunk in str(text).split("\n"):
+        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=True,
+                                    break_on_hyphens=False) or [""])
+    pad = " " * hang
+    for i, piece in enumerate(pieces):
+        lead = head if (i == 0 and head) else pad
+        out.append(f"{lead}{color}{piece}{reset}")
+    return "\n".join(out)
+
+
 class TerminalInterface:
     COLOR_ALERT = "\x1b[91m"
     COLOR_PRIMARY = "\x1b[38;2;237;203;64m"
@@ -1674,10 +1704,11 @@ class TerminalInterface:
         return f"{self.COLOR_MUTED}{time.strftime('%H:%M:%S')}{self.COLOR_RESET}"
 
     def write_status(self, symbol: str, target: str, message: str, color: str, delay: float = 0.0) -> None:
-        line = (f"  {self._render_timestamp()} {symbol} {self.COLOR_TEXT}{target}{self.COLOR_RESET} "
-                f"{self.COLOR_MUTED}·{self.COLOR_RESET} {color}{message}{self.COLOR_RESET}")
+        head = (f"  {self._render_timestamp()} {symbol} {self.COLOR_TEXT}{target}{self.COLOR_RESET} "
+                f"{self.COLOR_MUTED}·{self.COLOR_RESET} ")
+        line = hang_wrap(head, message, color, self.COLOR_RESET)
         if delay and sys.stdout.isatty():
-            for token in re.findall(r"\x1b\[[0-9;]*m|.", line):
+            for token in re.findall(r"\x1b\[[0-9;]*m|.", line, re.S):
                 sys.stdout.write(token)
                 if token[0] != "\x1b" and delay:
                     sys.stdout.flush()
@@ -1702,7 +1733,8 @@ class TerminalInterface:
         self.write_status(f"{self.COLOR_ALERT}✗{self.COLOR_RESET}", target, message, self.COLOR_ALERT)
 
     def log(self, message: str) -> None:
-        print(f"  {self._render_timestamp()} {self.COLOR_MUTED}·{self.COLOR_RESET} {self.COLOR_TEXT}{message}{self.COLOR_RESET}")
+        head = f"  {self._render_timestamp()} {self.COLOR_MUTED}·{self.COLOR_RESET} "
+        print(hang_wrap(head, message, self.COLOR_TEXT, self.COLOR_RESET))
 
     def separator(self) -> None:
         print(f"  {self.COLOR_MUTED}{self.DIVIDER}{self.COLOR_RESET}")
@@ -1724,17 +1756,25 @@ def print_cookie_help(T: "TerminalInterface", lines: "tuple[str, ...] | None" = 
     def paint(m: "re.Match[str]") -> str:
         return f"{CYAN if m.lastgroup == 'url' else GREEN}{m.group(0)}{TXT}"
 
+    cols = shutil.get_terminal_size((120, 30)).columns
     for i, line in enumerate(lines or COOKIE_HELP):
-        ts = T._render_timestamp()
+        head = f"  {T._render_timestamp()} "
         if i == 0:
-            print(f"  {ts} {GOLD_C}\x1b[1m{line}{R}")
+            print(hang_wrap(head, line, f"{GOLD_C}\x1b[1m", R))
         elif line.startswith(("Not in the list", "It is tied", "Never share")):
-            print(f"  {ts} {YEL}{line}{R}")
+            print(hang_wrap(head, line, YEL, R))
         else:
-            body = _HELP_TOKENS.sub(paint, line)
-            if line[:2] in ("1.", "2.", "3.", "4.", "5."):
-                body = f"{GOLD_C}{line[:2]}{TXT}{body[2:]}"
-            print(f"  {ts} {TXT}{body}{R}")
+            numbered = line[:2] in ("1.", "2.", "3.", "4.", "5.")
+            extra = 3 if numbered else 0
+            room = max(20, cols - 1 - _visible_len(head) - extra)
+            pieces = textwrap.wrap(line, width=room, break_long_words=False,
+                                   break_on_hyphens=False) or [""]
+            for n, piece in enumerate(pieces):
+                body = _HELP_TOKENS.sub(paint, piece)
+                if n == 0 and numbered:
+                    body = f"{GOLD_C}{piece[:2]}{TXT}{body[2:]}"
+                lead = head if n == 0 else " " * (_visible_len(head) + extra)
+                print(f"{lead}{TXT}{body}{R}")
 
 
 _COOKIE_IN_PASTE = re.compile(
@@ -2634,7 +2674,8 @@ class Console:
         return f"{self.GREY}{time.strftime('%H:%M:%S')}{self.RESET}"
 
     def _line(self, glyph: str, target: str, detail: str, color: str) -> None:
-        print(f"  {self._stamp()} {glyph} {self.WHITE}{target}{self.RESET} {self.GREY}·{self.RESET} {color}{detail}{self.RESET}")
+        head = f"  {self._stamp()} {glyph} {self.WHITE}{target}{self.RESET} {self.GREY}·{self.RESET} "
+        print(hang_wrap(head, detail, color, self.RESET))
 
     def ok(self, target: str, detail: str) -> None:
         self._line(f"{self.GREEN}✓{self.RESET}", target, detail, self.GREEN)
@@ -2646,7 +2687,8 @@ class Console:
         self._line(f"{self.RED}✗{self.RESET}", target, detail, self.RED)
 
     def info(self, detail: str) -> None:
-        print(f"  {self._stamp()} {self.GREY}·{self.RESET} {self.WHITE}{detail}{self.RESET}")
+        head = f"  {self._stamp()} {self.GREY}·{self.RESET} "
+        print(hang_wrap(head, detail, self.WHITE, self.RESET))
 
 
 STAR_REPO = "ItzMeShadow999/BadgeMaxxer"
