@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import hashlib
 import importlib.util
 import json
 import os
@@ -22,6 +24,7 @@ WORKSPACE_DIR = Path(__file__).resolve().parent.parent
 PROGRESS_PATH = Path(__file__).resolve().parent / "gametime_auto.json"
 LOCK_PATH = Path(__file__).resolve().parent / "gametime_auto.lock"
 STANDINS_SCRIPT = Path(__file__).resolve().parent / "StandIns.py"
+MOBILE_STANDINS_SCRIPT = Path(__file__).resolve().parent / "gametime2.js"
 LAUNCHER_PATH = Path(__file__).resolve().parent / "gametime_run.cmd"
 TASK_XML_PATH = Path(__file__).resolve().parent / "gametime_task.xml"
 
@@ -216,12 +219,16 @@ class GameTime:
             print()
             idx = arrow_menu("Game Time", [
                 "Recommended · Stand-ins (real games on the Discord desktop app)",
+                "Mobile Stand-ins (Termux & Android)",
                 f"Endpoint run ({AUTO_GAME_HOURS:g}h per title, {AUTO_DAILY_HOURS:g}h a day, no Discord app needed) · might not work",
                 "Back to Main menu",
             ])
-            if idx is None or idx == 2:
+            if idx is None or idx == 3:
                 return
             if idx == 1:
+                self._run_mobile_standins()
+                continue
+            if idx == 2:
                 T.warning("endpoint", "this method might not work, Discord may not count it. Stand-ins are the recommended way.")
                 if self._endpoint_menu():
                     return
@@ -295,6 +302,83 @@ class GameTime:
             T.failure("stand-ins", f"could not load {STANDINS_SCRIPT}: {exc}")
             return None
         return self._standins
+
+    def _mobile_account_key(self, token: str) -> str:
+        first = token.split(".", 1)[0]
+        try:
+            padded = first + "=" * (-len(first) % 4)
+            uid = base64.urlsafe_b64decode(padded.encode("ascii")).decode("ascii")
+            if uid.isdigit():
+                return uid
+        except Exception:
+            pass
+        return hashlib.sha256(token.encode("utf-8")).hexdigest()[:12]
+
+    def _run_mobile_standins(self) -> None:
+        T = self.terminal
+        T.display_header()
+        T.log(f"{T.COLOR_PRIMARY}Mobile Stand-ins{T.COLOR_RESET} · 1x real-time Game Time (Termux & Android)")
+        T.log(f"{T.COLOR_MUTED}Uses your active BadgeMaxxer account token in memory — no separate login needed.{T.COLOR_RESET}")
+        T.separator()
+
+        if not MOBILE_STANDINS_SCRIPT.is_file():
+            T.failure("mobile", f"missing: {MOBILE_STANDINS_SCRIPT}")
+            self.app._pause("go back")
+            return
+
+        node = shutil.which("node")
+        if not node:
+            T.failure("node", "Node.js is not installed.")
+            if os.environ.get("TERMUX_VERSION") or os.environ.get("ANDROID_ROOT"):
+                T.log(f"  Install it with: {T.COLOR_PRIMARY}pkg install nodejs{T.COLOR_RESET}")
+            elif os.name == "nt":
+                T.log(f"  Install Node.js 22+ LTS from: {T.COLOR_PRIMARY}https://nodejs.org{T.COLOR_RESET}")
+            else:
+                T.log(f"  Install Node.js 22+ using your package manager (e.g. {T.COLOR_PRIMARY}sudo apt install nodejs{T.COLOR_RESET})")
+            self.app._pause("go back")
+            return
+
+        try:
+            ver_out = subprocess.run([node, "-p", "process.versions.node"], capture_output=True, text=True, timeout=5)
+            major = int((ver_out.stdout.strip().split(".")[0]) or "0")
+        except Exception:
+            major = 0
+        if major and major < 22:
+            T.failure("node", f"Node.js {major} detected — Node 22+ is required for built-in WebSocket support.")
+            self.app._pause("go back")
+            return
+
+        if not self.state.token:
+            try:
+                self.app._prompt_account_token()
+            except EOFError:
+                T.failure("token", "no terminal to read the token from")
+                self.app._pause("go back")
+                return
+        if not self.state.token:
+            T.failure("token", "a valid account token is required")
+            self.app._pause("go back")
+            return
+
+        acct_key = self._mobile_account_key(self.state.token)
+        state_file = Path(__file__).resolve().parent / f"gametime_mobile_{acct_key}.json"
+        env = os.environ.copy()
+        env["DISCORD_TOKEN"] = self.state.token
+        env["BADGEMAXXER_MODE"] = "1"
+        env["GAMETIME_STATE_FILE"] = str(state_file)
+        env["GAMETIME_ACCOUNT_KEY"] = acct_key
+
+        T.success("mobile", f"starting gametime2.js (per-account state: {state_file.name})")
+        print()
+        try:
+            subprocess.run([node, str(MOBILE_STANDINS_SCRIPT)], cwd=str(Path(__file__).resolve().parent), env=env)
+        except KeyboardInterrupt:
+            print()
+            T.warning("mobile", "stopped.")
+        except OSError as exc:
+            T.failure("mobile", f"could not launch Node.js: {exc}")
+        print()
+        self.app._pause("go back")
 
     def run_auto(self) -> int:
         T = self.terminal
