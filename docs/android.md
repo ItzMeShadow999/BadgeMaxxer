@@ -157,6 +157,9 @@ Your token, cookie and GitHub login are saved as plain text in `~/BadgeMaxxer/se
 - Streaming
 - Start Watcher
 - Inspect Discord Profile & Badges
+- Switch Account
+- Add Another Account
+- Forget Account (removes a saved account, its stored token and its Mobile Stand-ins progress)
 - Refresh Credentials & Cookie (change token or cookie, or switch accounts)
 - Configure Executable Fingerprint (Windows only)
 - Exit
@@ -227,16 +230,34 @@ Your logins, settings and streamed hours stay.
 
 ## Game Time
 
-On a phone only the **Endpoint run** works. It needs no Discord app. BadgeMaxxer marks it `might not work` and warns you when you pick it: `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` On a phone there is no other way, so it is still worth a try.
+On a phone two ways work, neither needs the Discord app: the **Endpoint run** and **Mobile Stand-ins**. Do not pick the first entry of the Game Time menu, `Recommended · Stand-ins`, it does not work on a phone.
+
+### Endpoint run
+
+BadgeMaxxer marks it `might not work` and warns you when you pick it: `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.`
 
 1. Main menu > **Game Time**.
-2. Pick `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`. Do not pick the first entry, `Recommended · Stand-ins`, it does not work on a phone.
+2. Pick `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`.
 3. Pick `Manual · run today's batch now`.
 
 It sends up to 24 hours a day (Discord counts no more than that), 0.472 hours per title, and goes on with the next titles the next day. Run it once a day. The progress is kept in `GameTime/gametime_auto.json`, for this install and not for a single Discord account. Discord updates the badge progress within 24 to 48 hours.
 
 - **Auto · send every day** (the daily task) is not available on Android. Setting it up ends with a message and nothing is scheduled, for example `crontab was not found, install cron first`, `No graphical terminal was found. ...` or `The daily task is set up for Windows Task Scheduler and Linux cron. On other systems start --run from your own scheduler in a terminal.` Run Manual once a day instead.
 - **Stand-ins** do not work on a phone. They say `✗ discord · Stand-ins need the Discord desktop app on this device, on a phone use the Endpoint run` and go back.
+
+### Mobile Stand-ins
+
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with. One hour of Game Time takes one hour, so the phone has to stay on with Termux open (it keeps the phone awake while it runs).
+
+1. Node.js 22 or newer: type `pkg install nodejs` in Termux. Without it BadgeMaxxer says `Node.js is not installed.`, with an older one `Node.js <version> found, Node.js 22 or newer is required ...`.
+2. Main menu > **Game Time** > `Mobile Stand-ins (Termux & Android)`.
+3. It asks `How many games? [3] (0 = unlimited)`, `Hours per game? [10] (0 = unlimited)` and `Search a game name or press Enter for random unplayed games`. Enter takes the value in brackets.
+4. It shows `playing <game>` and every 5 minutes a line with `(+5m credited)`.
+
+- Type `change` and Enter to pick other games or hours.
+- CTRL, then c stops it. It sends the last minutes to Discord before it ends, and the next start asks `Resume saved run? ... (Y/n)`.
+- The progress is kept for each account in `GameTime/gametime_mobile_<account ID>.json`. **Forget Account** deletes it with the account.
+- If Discord does not accept the account any more, it stops with `Discord did not accept this account's token, log in again (Switch Account or Add Another Account).`
 
 ## Game Variety
 

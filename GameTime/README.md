@@ -1,16 +1,18 @@
 # GameTime
 
-Levels the Game Time badge. BadgeMaxxer opens it from the **Game Time** menu entry. It has two modes: **Stand-ins** (recommended) and the **Endpoint run**, which BadgeMaxxer marks `might not work` because Discord may not count it. Discord counts at most 24 hours of Game Time a day on its own servers, and nothing in this tool can lift that.
+Levels the Game Time badge. BadgeMaxxer opens it from the **Game Time** menu entry. It has three modes: **Stand-ins** (recommended), **Mobile Stand-ins** and the **Endpoint run**, which BadgeMaxxer marks `might not work` because Discord may not count it. Discord counts at most 24 hours of Game Time a day on its own servers, and nothing in this tool can lift that.
 
 Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 
 - `GameTime.py` the Game Time menu, the Endpoint run and the daily task. It also runs on its own
 - `StandIns.py` the Stand-ins mode
+- `gametime2.js` the Mobile Stand-ins mode, needs Node.js 22 or newer
 
 Created while it runs:
 
 - `gametime_auto.json` progress of the Endpoint run, for this install and not for a Discord account
 - `gametime_auto.lock` keeps two Endpoint runs from overlapping
+- `gametime_mobile_<account ID>.json` progress of Mobile Stand-ins for each account, with the caches `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json`
 - `gametime_run.cmd` Windows only: a small starter that the daily task calls. Made when you set the task up, deleted by `--remove`
 
 ## Endpoint run
@@ -29,9 +31,13 @@ On Windows: `py -3 GameTime\GameTime.py --run` (or `python` instead of `py -3`).
 
 Runs real stand-in games on the Discord desktop app of the same computer, so Discord sees you playing them. It does not work on a phone (Termux), use the Endpoint run there.
 
+## Mobile Stand-ins
+
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `gametime2.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
+
 ## Guides
 
-- Both modes, the daily task and where the progress is kept: [Game Time](../README.md#game-time)
+- The modes, the daily task and where the progress is kept: [Game Time](../README.md#game-time)
 - Step by step: [Windows](../docs/windows.md#game-time), [Linux](../docs/linux.md#game-time), [macOS](../docs/macos.md#game-time), [Android](../docs/android.md#game-time)
 - Problems: [Game Time says missing](../docs/troubleshooting.md#game-time-says-missing), [Stand-ins on a phone](../docs/troubleshooting.md#stand-ins-on-a-phone)
 

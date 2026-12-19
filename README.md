@@ -158,22 +158,26 @@ Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the
 | Menu option | What it does |
 |---|---|
 | Level up all | Game Variety and Streaming in one run, Game Time has its own menu |
-| Game Time | Stand-in games on the Discord desktop app, or the Endpoint run (no Discord app needed, by hand or every day) |
+| Game Time | Stand-in games on the Discord desktop app, Mobile Stand-ins in real time (no Discord app needed, Node.js 22 or newer), or the Endpoint run (no Discord app needed, by hand or every day) |
 | Game Variety | Short sessions across many games |
 | Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window or tab |
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
+| Switch Account | Use another saved account |
+| Add Another Account | Log in with another Discord account and save it |
+| Forget Account | Removes a saved account with its stored token and its Mobile Stand-ins progress |
 | Refresh Credentials & Cookie | Replaces the token or the cookie and refreshes the analytics token |
 | Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit, after a short closing animation ([skip it](docs/troubleshooting.md#closing-animation)) |
 
 ## Game Time
 
-Pick one of two modes in the **Game Time** menu. Discord counts at most 24h of Game Time a day, and nothing in this tool can lift that.
+Pick one of three modes in the **Game Time** menu. Discord counts at most 24h of Game Time a day, and nothing in this tool can lift that.
 
 | Mode | What it does |
 |---|---|
 | Stand-ins (recommended) | Runs real stand-in games on the Discord desktop app of the same computer for hours. Not on a phone |
+| Mobile Stand-ins | Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer uses. No Discord app needed, made for phones. Needs Node.js 22 or newer ([details](docs/android.md#mobile-stand-ins)) |
 | Endpoint run | Sends 0.472h for each title of the detectable catalog, up to 24h a day (50 titles). No Discord app needed, it also works on a phone. BadgeMaxxer marks it `might not work`, Discord may not count it |
 
 Step by step for your system: [Windows](docs/windows.md#game-time), [Linux](docs/linux.md#game-time), [macOS](docs/macos.md#game-time), [Android](docs/android.md#game-time)
@@ -306,6 +310,7 @@ Installed:
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
+| `GameTime/gametime2.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
@@ -326,6 +331,7 @@ Created while it runs:
 | `.venv/` | Linux, macOS and Android: the virtual environment with the Python packages (made by `install.sh`) |
 | `GameTime/gametime_auto.json` | Progress of the Endpoint run for this install, created on its first run |
 | `GameTime/gametime_auto.lock` | Keeps two Endpoint runs from overlapping while one is active |
+| `GameTime/gametime_mobile_<account ID>.json` | Progress of Mobile Stand-ins for each account. `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json` next to it are caches of the games catalog and of Discord's client version |
 | `GameTime/gametime_run.cmd` | Windows only: the small starter that the daily task calls. Made when you set the task up, deleted by `--remove` |
 | `lib/stubs/` | Temporary folders for Game Time stand-ins (in `~/Downloads` if `lib/` cannot be written) |
 | `lib/badgemaxxer_stub_<hash>.exe` | Windows only: the small stand-in program that Stand-ins builds on first use with .NET's `csc.exe` |
@@ -357,7 +363,7 @@ Everything in this table is in `.gitignore`. Some of these files hold tokens: ne
 
 ## Maintainer notes
 
-- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py` and `GameTime/StandIns.py` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
+- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py`, `GameTime/StandIns.py` and `GameTime/gametime2.js` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 - The release workflow checks that `FILES` in install.sh, `$Files` in install.ps1, SHA256SUMS and the repo's `.py`/`.js` files agree, and stops before uploading anything if not. A new `.py`/`.js` file must go into both lists (or be excluded in the `git ls-files` line of that check). A release whose check failed has no installers and no `SHA256SUMS`, and running the job again does not help: fix the lists, then move the tag to the fixed commit or publish a new release.
 
 ## Contributors
