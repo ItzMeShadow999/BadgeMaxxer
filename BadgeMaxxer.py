@@ -95,7 +95,7 @@ STREAMER_NODE_MIN = (22, 18)
 STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
 try:
     GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))
@@ -1663,7 +1663,7 @@ def hang_wrap(head: str, text: str, color: str, reset: str, extra: int = 0) -> s
     room = max(20, cols - 1 - hang)
     pieces: list[str] = []
     for chunk in str(text).split("\n"):
-        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=True,
+        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=False,
                                     break_on_hyphens=False) or [""])
     pad = " " * hang
     for i, piece in enumerate(pieces):

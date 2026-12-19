@@ -278,8 +278,8 @@ The installer pins to a release tag, downloads that release's `SHA256SUMS`, and 
 To pin an exact version, or to read the installer before running it:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.2"
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.ps1 -OutFile install.ps1
+$env:BADGEMAXXER_TAG = "v1.4.3"
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.ps1 -OutFile install.ps1
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -291,9 +291,9 @@ Four more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` an
 On Linux, macOS and Android:
 
 ```sh
-curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.2/install.sh
+curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.sh
 less install.sh
-BADGEMAXXER_TAG=v1.4.2 sh install.sh
+BADGEMAXXER_TAG=v1.4.3 sh install.sh
 ```
 
 `install.sh` takes two options: `--server` sets up the [server mode](docs/server.md#install) instead of starting the main menu, `--no-start` only installs.
