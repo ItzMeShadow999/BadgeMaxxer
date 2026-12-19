@@ -3578,6 +3578,17 @@ def account_title(acc: dict) -> str:
     return acc["name"] or (f"ID {acc['id']}" if acc["id"] else "unknown account")
 
 
+def server_mode_accounts() -> set[str]:
+    try:
+        data = json.loads((WORKSPACE_DIR / "Server" / "server.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(accounts, list):
+        return set()
+    return {str(a["id"]) for a in accounts if isinstance(a, dict) and a.get("id")}
+
+
 class ApplicationController:
     def __init__(self) -> None:
         self.terminal = TerminalInterface()
@@ -3882,6 +3893,10 @@ class ApplicationController:
             return
         acc = accounts[pick]
         title = account_title(acc)
+        if acc["id"] and acc["id"] in server_mode_accounts():
+            T.warning("account", f"the server mode streams with {title}, remove it there first: badgemaxxer remove-account {acc['id']}")
+            self._pause()
+            return
         if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
             return
         print()
@@ -3938,7 +3953,7 @@ class ApplicationController:
         self.account_name = ""
         if gh_token:
             self.state.persist()
-        T.warning("account", "No saved accounts left — log in to add one.")
+        T.warning("account", "No saved accounts left, log in to add one.")
         if self._prepare_account(startup=False):
             self._connect_account()
             self._remember_account()
