@@ -310,7 +310,7 @@ Installed:
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
-| `GameTime/gametime2.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu |
+| `GameTime/StandInsTermux.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
@@ -363,7 +363,7 @@ Everything in this table is in `.gitignore`. Some of these files hold tokens: ne
 
 ## Maintainer notes
 
-- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py`, `GameTime/StandIns.py` and `GameTime/gametime2.js` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
+- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py`, `GameTime/StandIns.py` and `GameTime/StandInsTermux.js` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 - The release workflow checks that `FILES` in install.sh, `$Files` in install.ps1, SHA256SUMS and the repo's `.py`/`.js` files agree, and stops before uploading anything if not. A new `.py`/`.js` file must go into both lists (or be excluded in the `git ls-files` line of that check). A release whose check failed has no installers and no `SHA256SUMS`, and running the job again does not help: fix the lists, then move the tag to the fixed commit or publish a new release.
 
 ## Contributors
