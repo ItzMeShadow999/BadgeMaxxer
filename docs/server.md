@@ -335,6 +335,8 @@ badgemaxxer remove-account @name
 
 asks `Stop using @name on this server?`, then stops and disables its streamer and removes it from `Server/server.json`. Its login stays saved in the BadgeMaxxer folder, so you can add it again later. If the Watcher watched that account, it watches the next streaming account. The last account cannot be removed this way, use [Uninstall](#uninstall).
 
+**Forget Account** in the main menu does not remove an account the server mode streams with. It says `the server mode streams with <name>, remove it there first: badgemaxxer remove-account <ID>`.
+
 ### Memory
 
 Each streamer is its own Node.js process with ffmpeg and needs about 300 MB of memory. With more than one streaming account the setup and `add-account` compare that with the free memory (`MemAvailable`) and warn when it does not fit. A small VPS with 1 GB fits two streamers at most.

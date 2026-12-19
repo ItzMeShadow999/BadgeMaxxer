@@ -689,7 +689,7 @@ Older versions asked `What are you using Discord on?` and said for Mobile: `Disc
 
 **Why:** Stand-ins start small programs that the Discord desktop app on the same computer sees as games. The Discord app on a phone cannot see other programs. The first entry of the Game Time menu, `Recommended · Stand-ins`, is the recommended way on a computer, not on a phone.
 
-**Fix:** Use the Endpoint run, it needs no Discord app. BadgeMaxxer marks it `might not work` and warns that Discord may not count it, on a phone it is the only way:
+**Fix:** Use the Endpoint run or [Mobile Stand-ins](android.md#mobile-stand-ins), neither needs the Discord app. For the Endpoint run (BadgeMaxxer marks it `might not work` and warns that Discord may not count it):
 
 1. Main menu > **Game Time** > `Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work`.
 2. Pick `Manual · run today's batch now`.

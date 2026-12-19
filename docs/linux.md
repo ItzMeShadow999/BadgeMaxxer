@@ -289,6 +289,9 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
+| Switch Account | Use another saved account |
+| Add Another Account | Log in with another Discord account and save it |
+| Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
 | Refresh Credentials & Cookie | Enter a new token or cookie |
 | Configure Executable Fingerprint | Windows only, on Linux it says `Fingerprint generation requires Windows OS.` |
 | Exit | Quit (Esc or q in the main menu does the same) |
@@ -387,9 +390,10 @@ Kept: your logins (`session.json` and the keyring entries), the Watcher's alt to
 
 ## Game Time
 
-Main menu > **Game Time**. BadgeMaxxer shows `Stand-ins: Discord still caps Game Time at 24h a day on its own servers, and nothing in this tool can lift that.` and two ways:
+Main menu > **Game Time**. BadgeMaxxer shows `Stand-ins: Discord still caps Game Time at 24h a day on its own servers, and nothing in this tool can lift that.` and three ways:
 
 - **Recommended · Stand-ins (real games on the Discord desktop app)**: needs a desktop with the official Discord app (see [Stand-ins](#stand-ins)).
+- **Mobile Stand-ins (Termux & Android)**: plays one game at a time in real time through Discord's servers, no Discord app needed, needs Node.js 22 or newer. It is made for phones, see [Mobile Stand-ins](android.md#mobile-stand-ins).
 - **Endpoint run (0.472h per title, 24h a day, no Discord app needed) · might not work**: works on any Linux, also on a server over SSH. When you pick it, BadgeMaxxer warns you with `! endpoint · this method might not work, Discord may not count it. Stand-ins are the recommended way.` Discord may not count it.
 
 ### Endpoint run
