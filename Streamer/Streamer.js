@@ -84,6 +84,107 @@ const CONFIG = {
 };
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const RPC_APP_ID = process.env.BADGEMAXXER_RPC_APP_ID || "1577634841107767296";
+const RPC_FORCE_TOP_MS = process.env.BADGEMAXXER_NO_FORCETOP === "1" ? 0 : 180000;
+const RPC_LOCK = path.join(__dirname, "..", ".badgemaxxer.pid");
+const bmRunning = () => {
+  try { const pid = parseInt(fs.readFileSync(RPC_LOCK, "utf8"), 10); return pid > 0 && pid !== process.pid && !!process.kill(pid, 0); }
+  catch (e) { return e.code === "EPERM"; }
+};
+
+function startMobileRpc(send) {
+  const start = Date.now();
+  const set = on => send({ op: 3, d: { status: "online", since: 0, afk: false, activities: on ? [{ name: "Leveling Streaming Badge", type: 0, application_id: RPC_APP_ID, details: "Leveling Streaming Badge", state: "BadgeMaxxer", timestamps: { start } }] : [] } });
+  let shown = false, shownAt = 0, stopped = false, busy = false;
+  const tick = async () => {
+    if (stopped || busy) return;
+    if (bmRunning()) { if (shown) { set(false); shown = false; } return; }
+    if (!shown || Date.now() - shownAt >= 60000) { set(true); shown = true; shownAt = Date.now(); }
+    if (RPC_FORCE_TOP_MS && Date.now() - (tick.top || (tick.top = Date.now())) >= RPC_FORCE_TOP_MS) {
+      busy = true; tick.top = Date.now(); set(false); await sleep(1500);
+      busy = false; if (!stopped && !bmRunning()) { set(true); shownAt = Date.now(); }
+    }
+  };
+  const timer = setInterval(tick, 5000); timer.unref(); tick();
+  return { stop() { stopped = true; clearInterval(timer); set(false); } };
+}
+function startRpc(userId) {
+  const net = require("net");
+  const startedAt = Math.floor(Date.now() / 1000);
+  let sock = null, shown = false, shownAt = 0, busy = false, retryAt = 0, stopped = false;
+  const frame = (op, d) => {
+    const body = Buffer.from(JSON.stringify(d)), head = Buffer.alloc(8);
+    head.writeUInt32LE(op, 0); head.writeUInt32LE(body.length, 4);
+    return Buffer.concat([head, body]);
+  };
+  const activity = a => frame(1, { cmd: "SET_ACTIVITY", nonce: uuid(), args: { pid: process.pid, activity: a } });
+  const ACTIVITY = {
+    details: "Leveling Streaming Badge", state: "BadgeMaxxer", timestamps: { start: startedAt },
+    assets: { small_image: "https://i.postimg.cc/wRJstg1b/monitor.png", small_text: "Streaming" },
+    buttons: [{ label: "Download", url: "https://github.com/ItzMeShadow999/BadgeMaxxer" }, { label: "Join Server", url: "https://discord.gg/6mvHyxbPvk" }],
+  };
+  const paths = () => {
+    if (process.platform === "win32") return Array.from({ length: 10 }, (_, i) => `\\\\.\\pipe\\discord-ipc-${i}`);
+    const roots = [...new Set([process.env.XDG_RUNTIME_DIR, process.env.TMPDIR, "/tmp"].filter(Boolean))], out = [];
+    for (const r of roots) for (const sub of ["", "snap.discord", "app/com.discordapp.Discord", "app/com.discordapp.DiscordCanary"])
+      for (let i = 0; i < 10; i++) out.push(path.join(r, sub, `discord-ipc-${i}`));
+    return out.filter(p => fs.existsSync(p));
+  };
+  // connects, does the handshake and keeps the socket only when it belongs to this account
+  const open = p => new Promise(res => {
+    const s = net.createConnection(p);
+    let got = Buffer.alloc(0), done = false;
+    const fin = ok => { if (done) return; done = true; clearTimeout(t); if (!ok) s.destroy(); res(ok ? s : null); };
+    const t = setTimeout(() => fin(false), 3000);
+    s.on("error", () => fin(false));
+    s.on("connect", () => s.write(frame(0, { v: 1, client_id: RPC_APP_ID })));
+    s.on("data", d => {
+      if (done) return;
+      got = Buffer.concat([got, d]);
+      if (got.length < 8 || got.length < 8 + got.readUInt32LE(4)) return;
+      let m = {};
+      try { m = JSON.parse(got.subarray(8, 8 + got.readUInt32LE(4))); } catch {}
+      fin(m.evt === "READY" && String(m.data && m.data.user && m.data.user.id) === userId);
+    });
+  });
+  const drop = clear => {
+    const s = sock; sock = null; shown = false;
+    if (!s) return;
+    try { clear ? s.end(activity(null)) : s.destroy(); } catch {}
+  };
+  const tick = async () => {
+    if (stopped || busy) return;
+    busy = true;
+    try {
+      if (bmRunning()) return drop(true);
+      if (!sock) {
+        if (Date.now() < retryAt) return;
+        for (const p of paths()) {
+          const s = await open(p);
+          if (!s) continue;
+          s.on("data", () => {});
+          s.on("error", () => {});
+          s.on("close", () => { if (sock === s) { sock = null; shown = false; } });
+          sock = s;
+          break;
+        }
+        if (!sock) { retryAt = Date.now() + 60000; return; }
+      }
+      if (!shown) { sock.write(activity(ACTIVITY)); shown = true; shownAt = Date.now(); logDebug("rpc", "rich presence set"); }
+      else if (RPC_FORCE_TOP_MS && Date.now() - shownAt >= RPC_FORCE_TOP_MS) {
+        // ForceTopShow: clear and set again so this is the newest activity, discord lists the newest first
+        const s = sock;
+        s.write(activity(null));
+        await sleep(1500);
+        if (sock === s && !stopped && !bmRunning()) { s.write(activity(ACTIVITY)); shownAt = Date.now(); logDebug("rpc", "presence re-asserted on top"); }
+      }
+    } catch { drop(); } finally { busy = false; }
+  };
+  const timer = setInterval(tick, 5000);
+  timer.unref();
+  tick();
+  return { stop: () => { stopped = true; clearInterval(timer); drop(true); } };
+}
 const uuid = () => crypto.randomUUID();
 const causeOf = e => String((e && e.cause && (e.cause.code || e.cause.message)) || (e && e.message) || e);
 const pretty = !!process.stdout.isTTY && !process.env.NO_COLOR;
@@ -120,7 +221,8 @@ const logLine = (tag, msg) => {
   const time = new Date().toTimeString().slice(0, 8);
   if (!pretty) return `  ${time} ${tag} · ${msg}`;
   const c = tag === "hint" ? 33 : tag === "error" || (tag === "watchdog" && !/^(cap|stopping)\b/.test(msg)) || BAD.test(msg) ? 31 : GOOD.test(msg) ? 32 : 0;
-  return `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} · ${paint(c, msg)}`;
+  const body = String(msg).split(" · ").map((p, i) => paint(i === 0 && c === 32 ? "1;32" : c, p)).join(paint(90, " · "));
+  return `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} ${paint(90, "│")} ${body}`;
 };
 const log = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`);
 const logDebug = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`, true);
@@ -133,6 +235,12 @@ const libLog = { write: s => {
   return true;
 } };
 
+const header = () => {
+  const w = Math.max(24, Math.min(60, (process.stdout.columns || 61) - 1));
+  console.log();
+  console.log("  " + paint("1;38;5;220", "BadgeMaxxer") + paint(90, "  streamer"));
+  console.log("  " + paint(90, "─".repeat(w - 2)));
+};
 const fmtTimer = s => {
   s = Math.max(0, Math.floor(s));
   const p = n => String(n).padStart(2, "0");
@@ -969,7 +1077,45 @@ const waitForEnter = () => closing || (closing = new Promise(res => {
   if (process.stdout.isTTY) pinLast("  press enter to close this window");
   else console.log("  press enter to close this window");
 }));
-const early = e => { console.error(e); toFile(format(e)); waitForEnter().then(() => process.exit(1)); };
+const NET_ERR = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|EPIPE|EADDRNOTAVAIL|socket hang up|WebSocket was closed|network socket disconnected/i;
+// a Discord change usually surfaces as a TypeError inside the selfbot or video library while it reads a gateway message
+const explain = e => {
+  const msg = hide(String((e && e.message) || e).trim().split("\n")[0]);
+  const name = String((e && e.name) || "Error"), code = String((e && e.code) || "");
+  const frame = String((e && e.stack) || "").split("\n").slice(1).find(l => /node_modules|Streamer\.js/.test(l)) || "";
+  const lib = ((/node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)/.exec(frame) || [])[1] || "").replace(/\\/g, "/");
+  const where = lib || (/Streamer\.js:\d+/.exec(frame) || [])[0] || "";
+  let what;
+  if (NET_ERR.test(`${code} ${msg}`)) what = "the connection to Discord dropped";
+  else if (/ffmpeg/i.test(`${msg} ${frame}`)) what = "ffmpeg failed";
+  else if (lib && (e instanceof TypeError || /INVALID_TYPE/.test(code))) what = `the streamer library (${lib}) could not read something Discord sent, Discord probably changed something on their side`;
+  else if (lib) what = `the streamer library (${lib}) ran into an error`;
+  else if (e instanceof TypeError) what = "the streamer could not read something it got from Discord";
+  else what = "the streamer ran into an unexpected error";
+  const tag = code && !name.includes(code) && !msg.includes(code) ? ` [${code}]` : "";
+  return { what, lib: !!lib, detail: `${name}${tag}: ${msg}${where ? ` (in ${where})` : ""}` };
+};
+const errorSeen = new Map();
+// the same error can come with every gateway message, so the window shows it once a minute, the debug log every time
+const tellError = (e, after) => {
+  const x = explain(e);
+  toFile(format(e));
+  if (Date.now() - (errorSeen.get(x.detail) || 0) < 60000) return x;
+  errorSeen.set(x.detail, Date.now());
+  log("error", `${x.what}, ${after}`);
+  log("error", `the error: ${x.detail}`);
+  return x;
+};
+const fatal = async e => {
+  const x = explain(e);
+  toFile(format(e));
+  say(31, `${x.what}, the streamer stopped`);
+  say(0, `the error: ${x.detail}`);
+  say(90, `the full error is in ${path.basename(CONFIG.debugLog)}, add that file when you report this`);
+  await waitForEnter();
+  process.exit(1);
+};
+const early = e => { if (explain(e).lib) tellError(e, "going on"); else fatal(e); };
 const quit = async msg => { say(31, msg); await waitForEnter(); process.exit(1); };
 
 const asHours = a => { const n = Number(a.replace(/\s*h(ours?)?$/i, "")); return a !== "" && n >= 0.25 && n <= 10 ? n : null; };
@@ -1006,6 +1152,7 @@ if (ARGS.debug) CONFIG.debug = true;
 async function main() {
   toFile(`start · node ${process.version} on ${process.platform} · ${process.argv.slice(2).join(" ")}`);
   process.on("uncaughtException", early).on("unhandledRejection", early);
+  header();
   if (ARGS.error) { say(31, ARGS.error); console.log(USAGE); await waitForEnter(); process.exit(2); }
   if (ARGS.reset) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
   const ffProblem = checkFfmpeg();
@@ -1055,7 +1202,7 @@ async function main() {
       while (h > room && off < sel) h -= all[off++].length;
       while (end < n && h + all[end].length <= room) h += all[end++].length;
       const hint = `↑/↓ move · enter select${off || end < n ? ` · ${sel + 1}/${n}` : ""}`;
-      const lines = [title + (title.length + hint.length + 2 < out.columns ? "  " + paint(90, hint) : "")];
+      const lines = [paint(1, title) + (title.length + hint.length + 2 < out.columns ? "  " + paint(90, hint) : "")];
       for (let i = off; i < end; i++) lines.push(...(i === sel ? all[i].map((l, j) => paint("1;38;5;80", j ? l : "› " + l.slice(2))) : all[i]));
       ow.call(out, (drawn ? `\x1b[${drawn}A` : "") + lines.map(l => `\r\x1b[2K${l}\n`).join("") + "\x1b[J");
       drawn = lines.length;
@@ -1078,7 +1225,7 @@ async function main() {
       if (key.name === "up" || s === "k") sel = (sel + n - 1) % n;
       else if (key.name === "down" || s === "j") sel = (sel + 1) % n;
       else if (/^[1-9]$/.test(s) && s <= n) sel = s - 1;
-      else if (key.name === "return" || key.name === "enter") { finish(true); console.log(`${label.replace(/ #$/, "")}: ${fmt(items[sel])}`); return res(items[sel]); }
+      else if (key.name === "return" || key.name === "enter") { finish(true); console.log(`  ${paint(90, label.replace(/ #$/, "") + ":")} ${fmt(items[sel])}`); return res(items[sel]); }
       else return;
       render();
     };
@@ -1144,7 +1291,7 @@ async function main() {
     const opened = m => { if (/\[CONNECTED\]/.test(String(m))) reached = true; };
     client.on("debug", opened);
     try {
-      slow = setTimeout(() => console.log("still connecting to discord... (ctrl+c quits)"), 15000);
+      slow = setTimeout(() => say(90, "  still connecting to discord... (ctrl+c quits)"), 15000);
       const t0 = Date.now();
       await Promise.race([client.login(token), new Promise((_, rej) => {
         stuck = setInterval(() => {
@@ -1184,7 +1331,8 @@ async function main() {
       }
     } finally { clearTimeout(slow); clearInterval(stuck); client.off("debug", opened); }
   }
-  console.log(`logged in as ${client.user.username}`);
+  say("38;5;43", `  logged in as ${client.user.username}`);
+  const rpc = ON_PHONE ? startMobileRpc(sendGw) : startRpc(client.user.id);
   const streamer = new Streamer(client);
   patchGateway(client);
   let fixedMode = ARGS.mode ? [null, ...CONFIG.modes, "custom"][ARGS.mode - 1] : (await pick("modes:", "mode #", [
@@ -1633,6 +1781,7 @@ async function main() {
     }
     await Promise.race([Promise.all(pending), sleep(CONFIG.endWaitMs)]);
     saveStats(stats);
+    rpc.stop();
     try { client.destroy(); } catch {}
     await waitForEnter();
     process.exit(code);
@@ -1641,7 +1790,7 @@ async function main() {
   let hits = 0;
   process.on("SIGINT", () => {
     if (++hits > 1) process.kill(process.pid, "SIGKILL");
-    console.log("stopping... (Ctrl+C again to force)");
+    say(33, "  stopping... (Ctrl+C again to force)");
     forceKill = setTimeout(() => process.kill(process.pid, "SIGKILL"), CONFIG.endWaitMs + 3000).unref();
     shutdown();
   });
@@ -1651,18 +1800,23 @@ async function main() {
     for (const s of [process.stdout, process.stderr]) s.on("error", () => {});
     shutdown();
   });
-  const NET_ERR = /ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH|ECONNREFUSED|EPIPE|EADDRNOTAVAIL|socket hang up|WebSocket was closed|network socket disconnected/i;
   process.off("uncaughtException", early).off("unhandledRejection", early);
   process.on("uncaughtException", e => {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return sayDebug("[warn] track not open yet, ignoring frame");
     if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
-    if (/ERR_STREAM|write after end|Cannot read propert|valid MessageComponentType/i.test(msg)) { log("error", `non-fatal uncaught exception (continuing): ${msg.trim()}`); return; }
-    console.error(e);
+    if (explain(e).lib || /ERR_STREAM|write after end|Cannot read propert|valid MessageComponentType/i.test(msg)) {
+      tellError(e, CONFIG.watchdog ? "the stream goes on and restarts by itself if this broke it" : "going on");
+      return;
+    }
+    const x = explain(e);
     toFile(format(e));
+    log("error", `${x.what}, stopping`);
+    log("error", `the error: ${x.detail}`);
+    log("hint", `the full error is in ${path.basename(CONFIG.debugLog)}, add that file when you report this`);
     shutdown(1);
   });
-  process.on("unhandledRejection", e => log("error", String((e && e.message) || e)));
+  process.on("unhandledRejection", e => tellError(e, "going on"));
   const cmd = readline.createInterface({ input: process.stdin });
   cmd.on("line", l => {
     const w = l.trim().toLowerCase();
@@ -1687,7 +1841,7 @@ async function main() {
     : "type end to stop · duration 90 / +30 / 0 · release zeroes the counter · ctrl+c also works");
 
   const mine = k => String(k || "").endsWith(":" + client.user.id);
-  client.on("raw", p => {
+  const onRaw = p => {
     if (!p || !p.t) return;
     const d = p.d || {};
     const own = p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id && (!d.guild_id || d.guild_id === channel.guild.id);
@@ -1728,7 +1882,9 @@ async function main() {
     if (p.t === "VOICE_SERVER_UPDATE") sayDebug("[raw]", p.t, hostOf(d.endpoint));
     else if (p.t === "VOICE_STATE_UPDATE" && d.user_id === client.user.id) sayDebug("[raw]", p.t, "channel", d.channel_id);
     if (/^STREAM_/.test(p.t)) sayDebug("[stream]", p.t, d.stream_key || "", d.endpoint ? hostOf(d.endpoint) : "");
-  });
+  };
+  // a throw here would also stop the library from handling the same message
+  client.on("raw", p => { try { onRaw(p); } catch (e) { tellError(e, "the streamer skipped that gateway message"); } });
   const t0 = Date.now();
   client.on("debug", m => { m = String(m); if (/VOICE|acknowledged|zombie|\[CLOSE\]/.test(m)) sayDebug("[+" + (Date.now() - t0) + "ms]", m.slice(0, 140)); });
 
@@ -2007,6 +2163,7 @@ async function main() {
       continue;
     }
     const head = `  ── stream ${++rounds} · ${new Date().toTimeString().slice(0, 8)} `;
+    console.log();
     say(90, head + "─".repeat(Math.max(3, Math.min(60, (process.stdout.columns || 61) - 1) - head.length)));
     if (!state.inVoice || !streamer.voiceConnection || streamer.voiceConnection._closed) {
       if (streamer.voiceConnection) leaveNow();
@@ -2047,7 +2204,7 @@ async function main() {
     if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
     // a stream connection that dropped often works again on the next try, waiting longer does not help it
     const wait = reason === "stream-lost" || reason === "stream-silent" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
-    console.log(`stream ended, restarting in ${wait / 1000}s`);
+    log("stream", `restarting in ${wait / 1000}s`);
     await nap(wait);
     // when another device took the voice, its voice state arrives during the wait and the leave stays local
     if (leave) leaveNow();
@@ -2057,4 +2214,4 @@ async function main() {
   await shutdown();
 }
 
-main().catch(async e => { console.error(e); toFile(format(e)); await waitForEnter(); process.exit(1); });
+main().catch(fatal);
