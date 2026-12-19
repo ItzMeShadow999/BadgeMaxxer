@@ -318,7 +318,7 @@ class GameTime:
         T = self.terminal
         T.display_header()
         T.log(f"{T.COLOR_PRIMARY}Mobile Stand-ins{T.COLOR_RESET} · 1x real-time Game Time (Termux & Android)")
-        T.log(f"{T.COLOR_MUTED}Uses your active BadgeMaxxer account token in memory — no separate login needed.{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Uses your active BadgeMaxxer account token in memory, no separate login needed.{T.COLOR_RESET}")
         T.separator()
 
         if not MOBILE_STANDINS_SCRIPT.is_file():
@@ -341,10 +341,14 @@ class GameTime:
         try:
             ver_out = subprocess.run([node, "-p", "process.versions.node"], capture_output=True, text=True, timeout=5)
             major = int((ver_out.stdout.strip().split(".")[0]) or "0")
-        except Exception:
+        except (OSError, ValueError, subprocess.SubprocessError):
             major = 0
-        if major and major < 22:
-            T.failure("node", f"Node.js {major} detected — Node 22+ is required for built-in WebSocket support.")
+        if not major:
+            T.failure("node", f"could not read the Node.js version of {node}, Node.js 22 or newer is required.")
+            self.app._pause("go back")
+            return
+        if major < 22:
+            T.failure("node", f"Node.js {major} found, Node.js 22 or newer is required for built-in WebSocket support.")
             self.app._pause("go back")
             return
 
@@ -366,17 +370,33 @@ class GameTime:
         env["DISCORD_TOKEN"] = self.state.token
         env["BADGEMAXXER_MODE"] = "1"
         env["GAMETIME_STATE_FILE"] = str(state_file)
-        env["GAMETIME_ACCOUNT_KEY"] = acct_key
 
         T.success("mobile", f"starting gametime2.js (per-account state: {state_file.name})")
         print()
         try:
-            subprocess.run([node, str(MOBILE_STANDINS_SCRIPT)], cwd=str(Path(__file__).resolve().parent), env=env)
-        except KeyboardInterrupt:
-            print()
-            T.warning("mobile", "stopped.")
+            proc = subprocess.Popen([node, str(MOBILE_STANDINS_SCRIPT)], cwd=str(Path(__file__).resolve().parent), env=env)
         except OSError as exc:
             T.failure("mobile", f"could not launch Node.js: {exc}")
+            print()
+            self.app._pause("go back")
+            return
+        stopped = False
+        try:
+            code = proc.wait()
+        except KeyboardInterrupt:
+            stopped = True
+            try:
+                code = proc.wait(timeout=90)
+            except (KeyboardInterrupt, subprocess.TimeoutExpired):
+                proc.kill()
+                code = proc.wait()
+        print()
+        if stopped or code == 130:
+            T.warning("mobile", "stopped.")
+        elif code == 2:
+            T.failure("mobile", "Discord did not accept this account's token, log in again (Switch Account or Add Another Account).")
+        elif code:
+            T.failure("mobile", f"gametime2.js stopped with an error (exit code {code}).")
         print()
         self.app._pause("go back")
 

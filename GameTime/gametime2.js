@@ -8,12 +8,14 @@ const crypto = require("crypto");
 const readline = require("readline");
 const { spawn, execSync } = require("child_process");
 
+const STATE_DIR = process.env.GAMETIME_STATE_FILE ? path.dirname(process.env.GAMETIME_STATE_FILE) : "";
+
 // ───────────── CONFIG ─────────────
 const CONFIG = {
   TOKEN: process.env.DISCORD_TOKEN || "",
   BADGEMAXXER_MODE: process.env.BADGEMAXXER_MODE === "1",
   TOKEN_FILE: path.join(os.homedir(), ".toker-token-2"),
-  CATALOG_CACHE_FILE: path.join(os.homedir(), ".toker-catalog.json"),
+  CATALOG_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_catalog.json") : path.join(os.homedir(), ".toker-catalog.json"),
   STATE_FILE: process.env.GAMETIME_STATE_FILE || path.join(os.homedir(), ".toker-gametime2-state.json"),
   SAVE_TOKEN: process.env.BADGEMAXXER_MODE !== "1",
   DEFAULT_GAMES: 3,                     // BadgeMaxxer Stand-ins default: 3 games
@@ -25,7 +27,7 @@ const CONFIG = {
   WAKE_LOCK: true,
   LOCALE: "en-US",
   DESKTOP_PROFILE_URL: "https://cordapi.dolfi.es/api/v2/properties/windows",
-  DESKTOP_CACHE_FILE: path.join(os.homedir(), ".toker-desktop.json"),
+  DESKTOP_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_desktop.json") : path.join(os.homedir(), ".toker-desktop.json"),
   DESKTOP_CACHE_H: 24,
 };
 // ──────────────────────────────────
@@ -130,7 +132,7 @@ function startWakeLock() {
   if (!CONFIG.WAKE_LOCK) return;
   if (process.platform === "win32") {
     try {
-      const ps = "$sig='[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; $k=Add-Type -MemberDefinition $sig -Name Win32Wake -Namespace Toker -PassThru; $k::SetThreadExecutionState(0x80000001)|Out-Null; [Console]::In.ReadLine()|Out-Null";
+      const ps = "$sig='[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; $k=Add-Type -MemberDefinition $sig -Name Win32Wake -Namespace GameTimeWake -PassThru; $k::SetThreadExecutionState(0x80000001)|Out-Null; [Console]::In.ReadLine()|Out-Null";
       wakeProc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], { stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
       wakeProc.on("error", () => { wakeProc = null; });
     } catch {}
@@ -148,9 +150,19 @@ function stopWakeLock() {
 }
 
 function ask(question) {
+  if (process.stdin.readableEnded) { console.log(question); return Promise.resolve(""); }
   if (process.stdin.isTTY) process.stdin.setRawMode(false);
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((res) => rl.question(question, (ans) => { rl.close(); res(ans.trim()); }));
+  return new Promise((res) => {
+    let answered = false;
+    rl.on("SIGINT", () => {
+      rl.close();
+      if (process.listenerCount("SIGINT")) process.emit("SIGINT", "SIGINT");
+      else { stopWakeLock(); process.exit(130); }
+    });
+    rl.on("close", () => { if (!answered) { answered = true; res(""); } });
+    rl.question(question, (ans) => { answered = true; rl.close(); res(ans.trim()); });
+  });
 }
 
 function loadState() {
@@ -167,7 +179,7 @@ function saveState(st) {
 
 function createGateway(token) {
   let ws = null, hbTimer = null, hbFirst = null, retry = null;
-  let seq = null, sid = null, resumeUrl = null, acked = true, want = true, tries = 0;
+  let seq = null, sid = null, resumeUrl = null, acked = true, want = true, tries = 0, fatalCode = 0;
   let isReady = false, waiters = [];
   const activities = new Map();
   const send = (op, d) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op, d })); };
@@ -214,7 +226,7 @@ function createGateway(token) {
       if (sock !== ws) return;
       ws = null; stopBeat(); isReady = false;
       if (!want) return;
-      if ([4004, 4010, 4011, 4012, 4013, 4014].includes(ev.code)) { want = false; settle(false); log("gateway", `closed ${ev.code}, not retrying`, C.red); return; }
+      if ([4004, 4010, 4011, 4012, 4013, 4014].includes(ev.code)) { want = false; fatalCode = ev.code; settle(false); log("gateway", `closed ${ev.code}, not retrying`, C.red); return; }
       sid = null; seq = null; resumeUrl = null; activities.size && log('gateway', `disconnected (code ${ev.code}), will do full reconnect`, C.yel);
       tries++;
       const waitMs = Math.min(30000, 2000 * tries) + Math.random() * 2000;
@@ -225,6 +237,7 @@ function createGateway(token) {
   connect();
   return {
     isUp: () => isReady,
+    fatal: () => fatalCode,
     sid: () => sid,
     ready: (ms = 15000) => isReady ? Promise.resolve(true) : new Promise((res) => {
       const fin = (v) => { clearTimeout(t); res(v); };
@@ -412,14 +425,35 @@ async function main() {
   let token = CONFIG.TOKEN.trim() || (!CONFIG.BADGEMAXXER_MODE && fs.existsSync(CONFIG.TOKEN_FILE) ? fs.readFileSync(CONFIG.TOKEN_FILE, "utf8").trim() : "");
   let me = null;
   while (!me) {
+    if (!token && CONFIG.BADGEMAXXER_MODE) {
+      log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
+      stopWakeLock();
+      process.exit(2);
+    }
     if (!token) token = await promptLogin();
     if (!token) continue;
-    const r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
+    let r;
+    try {
+      r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
+    } catch (e) {
+      log("auth", `could not reach Discord (${e.message}), retrying in 15s`, C.yel);
+      await sleep(15000);
+      continue;
+    }
+    if (!r.ok && r.status !== 401 && r.status !== 403) {
+      log("auth", `Discord answered HTTP ${r.status}, retrying in 15s`, C.yel);
+      await sleep(15000);
+      continue;
+    }
     if (r.ok) {
       me = await r.json();
       if (CONFIG.SAVE_TOKEN && !CONFIG.BADGEMAXXER_MODE) {
         try { fs.writeFileSync(CONFIG.TOKEN_FILE, token, { mode: 0o600 }); } catch {}
       }
+    } else if (CONFIG.BADGEMAXXER_MODE) {
+      log("auth", `token rejected (HTTP ${r.status}), log in again in BadgeMaxxer`, C.red);
+      stopWakeLock();
+      process.exit(2);
     } else {
       log("auth", `token rejected (HTTP ${r.status})`, C.red);
       token = "";
@@ -627,7 +661,7 @@ async function main() {
   const gw = createGateway(token);
   await gw.ready();
 
-  let stopping = false, actToken = null;
+  let stopping = false, actToken = null, inflight = null;
   let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false;
   const postActivity = async (game, durationSec, closed) => {
     try {
@@ -678,6 +712,7 @@ async function main() {
     } else {
       log("science", `final heartbeat skipped (${Math.round(elapsed / 1000)}s since last beat < 60s)`, C.dim);
     }
+    initialSent = false;
   };
 
   const shutdown = async () => {
@@ -685,6 +720,7 @@ async function main() {
     stopping = true;
     console.log();
     log("stand-in", `stopping after ${fmtDur(Date.now() - totalRunStart)}...`, C.yel);
+    if (inflight) await inflight.catch(() => {});
     await flushFinal();
     gw.stop();
     stopWakeLock();
@@ -693,6 +729,7 @@ async function main() {
 
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
+  process.on("SIGHUP", shutdown);
   let changeRequested = false;
   let cmdRl = null;
   const startCmdListener = () => {
@@ -742,7 +779,8 @@ async function main() {
       }
       const need2 = newCount === 0 ? 1 : newCount;
       const doneSet2 = new Set(state.completedIds || []);
-      const avail2 = winGames.filter((g) => !doneSet2.has(g.id) && !newPicked.some((p) => p.id === g.id));
+      let avail2 = winGames.filter((g) => !doneSet2.has(g.id) && !newPicked.some((p) => p.id === g.id));
+      if (!avail2.length) avail2 = winGames.filter((g) => !newPicked.some((p) => p.id === g.id));
       for (let i = avail2.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [avail2[i], avail2[j]] = [avail2[j], avail2[i]];
@@ -763,6 +801,13 @@ async function main() {
     const now = Date.now();
     const game = state.queue[state.idx];
     if (!gw.isUp()) {
+      if (gw.fatal()) {
+        log("gateway", gw.fatal() === 4004 ? "Discord rejected the token, log in again" : `Discord closed the connection for good (code ${gw.fatal()})`, C.red);
+        stopping = true;
+        gw.stop();
+        stopWakeLock();
+        process.exit(2);
+      }
       if (!wasDown) { wasDown = true; log("net", "gateway/network down, pausing until reconnected...", C.yel); }
       continue;
     }
@@ -774,10 +819,12 @@ async function main() {
     }
 
     if (!initialSent && now - startedAt >= CONFIG.INITIAL_DELAY_MS) {
-      const [ok, actOk] = await Promise.all([
+      inflight = Promise.all([
         postScience([buildLaunch(game), buildBeat(game, sessionId, 0, true, false)]).catch(() => false),
         postActivity(game, 0, false),
       ]);
+      const [ok, actOk] = await inflight;
+      inflight = null;
       initialSent = true;
       lastBeatAt = now;
       log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}`, ok && actOk ? C.grn : C.yel);
@@ -785,10 +832,12 @@ async function main() {
 
     const elapsed = now - lastBeatAt;
     if (initialSent && elapsed >= CONFIG.HEARTBEAT_MS) {
-      const [ok, actOk] = await Promise.all([
+      inflight = Promise.all([
         postScience([buildBeat(game, sessionId, elapsed, false, false)]).catch(() => false),
         postActivity(game, elapsed / 1000, false),
       ]);
+      const [ok] = await inflight;
+      inflight = null;
       if (ok) {
         lastBeatAt = now;
         state.elapsedMs += elapsed;
@@ -800,6 +849,8 @@ async function main() {
         lastBeatAt = now - CONFIG.HEARTBEAT_MS + 30000;
       }
     }
+
+    if (stopping) break;
 
     // Check if current game reached its target hours
     if (state.targetMs > 0 && state.elapsedMs >= state.targetMs) {
@@ -831,4 +882,4 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error(e); stopWakeLock(); process.exit(1); });
+main().catch((e) => { log("error", e && e.message ? e.message : String(e), C.red); stopWakeLock(); process.exit(1); });
