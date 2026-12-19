@@ -6,7 +6,7 @@ Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 
 - `GameTime.py` the Game Time menu, the Endpoint run and the daily task. It also runs on its own
 - `StandIns.py` the Stand-ins mode
-- `gametime2.js` the Mobile Stand-ins mode, needs Node.js 22 or newer
+- `StandInsTermux.js` the Mobile Stand-ins mode, needs Node.js 22 or newer
 
 Created while it runs:
 
@@ -33,7 +33,7 @@ Runs real stand-in games on the Discord desktop app of the same computer, so Dis
 
 ## Mobile Stand-ins
 
-Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `gametime2.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
 
 ## Guides
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// gametime.js | Stand-in-style 1x real-time Discord Game Time idler (Termux & Windows) | Node 22+ | no dependencies
+// StandInsTermux.js | Stand-in-style 1x real-time Discord Game Time idler (Termux & Windows) | Node 22+ | no dependencies
 
 const fs = require("fs");
 const os = require("os");

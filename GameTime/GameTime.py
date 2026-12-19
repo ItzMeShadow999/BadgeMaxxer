@@ -24,7 +24,7 @@ WORKSPACE_DIR = Path(__file__).resolve().parent.parent
 PROGRESS_PATH = Path(__file__).resolve().parent / "gametime_auto.json"
 LOCK_PATH = Path(__file__).resolve().parent / "gametime_auto.lock"
 STANDINS_SCRIPT = Path(__file__).resolve().parent / "StandIns.py"
-MOBILE_STANDINS_SCRIPT = Path(__file__).resolve().parent / "gametime2.js"
+MOBILE_STANDINS_SCRIPT = Path(__file__).resolve().parent / "StandInsTermux.js"
 LAUNCHER_PATH = Path(__file__).resolve().parent / "gametime_run.cmd"
 TASK_XML_PATH = Path(__file__).resolve().parent / "gametime_task.xml"
 
@@ -371,7 +371,7 @@ class GameTime:
         env["BADGEMAXXER_MODE"] = "1"
         env["GAMETIME_STATE_FILE"] = str(state_file)
 
-        T.success("mobile", f"starting gametime2.js (per-account state: {state_file.name})")
+        T.success("mobile", f"starting StandInsTermux.js (per-account state: {state_file.name})")
         print()
         try:
             proc = subprocess.Popen([node, str(MOBILE_STANDINS_SCRIPT)], cwd=str(Path(__file__).resolve().parent), env=env)
@@ -396,7 +396,7 @@ class GameTime:
         elif code == 2:
             T.failure("mobile", "Discord did not accept this account's token, log in again (Switch Account or Add Another Account).")
         elif code:
-            T.failure("mobile", f"gametime2.js stopped with an error (exit code {code}).")
+            T.failure("mobile", f"StandInsTermux.js stopped with an error (exit code {code}).")
         print()
         self.app._pause("go back")
 
