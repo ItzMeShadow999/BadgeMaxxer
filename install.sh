@@ -62,10 +62,18 @@ set_spin() {
     fi
 }
 
-mb() { awk -v b="$1" 'BEGIN { printf "%.2f", b / 1048576 }'; }
+mb() {
+    hundredths=$((($1 * 100 + 524288) / 1048576))
+    printf '%d.%02d' $((hundredths / 100)) $((hundredths % 100))
+}
 
 size_str() {
-    awk -v b="$1" 'BEGIN { if (b < 1048576) printf "%.0f KB", b / 1024; else printf "%.1f MB", b / 1048576 }'
+    if [ "$1" -lt 1048576 ]; then
+        printf '%d KB' $((($1 + 512) / 1024))
+    else
+        tenths=$((($1 * 10 + 524288) / 1048576))
+        printf '%d.%d MB' $((tenths / 10)) $((tenths % 10))
+    fi
 }
 
 rep_str() {
@@ -126,10 +134,11 @@ cleanup() {
 
 get_size() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSIL -H "User-Agent: BadgeMaxxer-installer" "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "content-length:" { v = $2 } END { print v + 0 }'
+        len="$(curl -fsSIL -H "User-Agent: BadgeMaxxer-installer" "$1" 2>/dev/null | tr -d '\r' | sed -n 's/^[[:space:]]*[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tail -n 1)"
     else
-        wget -S --spider --header="User-Agent: BadgeMaxxer-installer" "$1" 2>&1 | tr -d '\r' | awk 'tolower($1) == "content-length:" { v = $2 } END { print v + 0 }'
+        len="$(wget -S --spider --header="User-Agent: BadgeMaxxer-installer" "$1" 2>&1 | tr -d '\r' | sed -n 's/^[[:space:]]*[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tail -n 1)"
     fi
+    echo "${len:-0}"
 }
 
 fetch() {
