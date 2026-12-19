@@ -25,7 +25,7 @@ else
     GOLD=""; GRAY=""; WHITE=""; YELLOW=""; GREEN=""; RED=""; DIM=""; BOLD=""; RESET=""
 fi
 
-clear_step() { clear_progress; printf '  %s..%s  %s%s%s\n' "$DIM" "$RESET" "$YELLOW" "$1" "$RESET"; }
+step() { clear_progress; printf '  %s..%s  %s%s%s\n' "$DIM" "$RESET" "$YELLOW" "$1" "$RESET"; }
 ok()   { clear_progress; printf '  %sok%s  %s%s%s\n' "$GREEN" "$RESET" "$GREEN" "$1" "$RESET"; }
 bad()  { clear_progress; printf '  %s!!%s  %s%s%s\n' "$RED" "$RESET" "$RED" "$1" "$RESET" >&2; }
 info() { clear_progress; printf '      %s%s%s\n' "$DIM" "$1" "$RESET"; }
@@ -106,6 +106,13 @@ draw_bar() {
     printf '\r\033[2K  %s%s%s %sFetching %s.... %s%s\n\033[2K    %s%s%s%s%s' \
         "$GOLD" "$SPIN" "$RESET" "$WHITE" "$name" "$count_txt" "$RESET" "$bar" "$RESET" "$GRAY" "$right" "$RESET"
     PENDING=1
+}
+
+clear_progress() {
+    if [ "$PENDING" = 1 ]; then
+        printf '\r\033[2K\033[1A\r\033[2K'
+        PENDING=0
+    fi
 }
 
 hide_cursor() { if [ -t 1 ]; then printf '\033[?25l'; fi; }
