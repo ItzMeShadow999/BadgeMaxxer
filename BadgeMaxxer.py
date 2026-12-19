@@ -3326,6 +3326,12 @@ def github_device_login(T: "TerminalInterface") -> str:
     if can_open_browser():
         if not GITHUB_AUTOFILL_OFF:
             auto = arrow_menu("Auto-type the code", ["Yes (I am logged in to GitHub in my browser)", "No (I will paste it)"]) == 0
+        if auto and importlib.util.find_spec("pyautogui") is None:
+            if _install_package("pyautogui"):
+                importlib.invalidate_caches()
+            else:
+                T.warning("github", "could not install pyautogui, paste the code yourself")
+                auto = False
         try:
             opened = webbrowser.open(url)
         except Exception:
