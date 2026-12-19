@@ -157,11 +157,12 @@ Your token, cookie and GitHub login are saved as plain text in `~/BadgeMaxxer/se
 - Streaming
 - Start Watcher
 - Inspect Discord Profile & Badges
-- Switch Account
-- Add Another Account
-- Forget Account (removes a saved account, its stored token and its Mobile Stand-ins progress)
-- Refresh Credentials & Cookie (change token or cookie, or switch accounts)
-- Configure Executable Fingerprint (Windows only)
+- Manage Accounts
+  - Switch Account
+  - Add Another Account
+  - Forget Account (removes a saved account, its stored token and its Mobile Stand-ins progress)
+  - Refresh Credentials & Cookie (one menu: keep the token and cookie, enter a new token, fetch the cookies again or paste a cookie)
+  - Configure Executable Fingerprint (Windows only)
 - Exit
 
 ## Start BadgeMaxxer again
@@ -256,8 +257,8 @@ Plays one game at a time in real time through Discord's servers, with the accoun
 
 - Type `change` and Enter to pick other games or hours.
 - CTRL, then c stops it. It sends the last minutes to Discord before it ends, and the next start asks `Resume saved run? ... (Y/n)`.
-- The progress is kept for each account in `GameTime/gametime_mobile_<account ID>.json`. **Forget Account** deletes it with the account.
-- If Discord does not accept the account any more, it stops with `Discord did not accept this account's token, log in again (Switch Account or Add Another Account).`
+- The progress is kept for each account in `GameTime/gametime_mobile_<account ID>.json`. **Manage Accounts** > **Forget Account** deletes it with the account.
+- If Discord does not accept the account any more, it stops with `Discord did not accept this account's token, log in again (Manage Accounts > Switch Account or Add Another Account).`
 
 ## Game Variety
 

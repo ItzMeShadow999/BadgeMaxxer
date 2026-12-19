@@ -183,14 +183,18 @@ A channel you pick yourself is never switched, only a move by someone else chang
    · Stream for a set time · 3,000 min to Tier 4 · voice channel Auto
    · The stream and its hour totals are handled in the streamer window.
    · Once it is live, use 'Start Watcher' in the main menu so the alt watches it.
+   ✓ streamer · You can close this BadgeMaxxer window now, the stream keeps running in its own window.
+   · Or press enter to go back to the main menu.
    ```
 
-6. Press Enter to go back to the menu.
+   Before the last two lines it waits a few seconds (`Waiting for the streamer to take the token`). If it says `Keep this window open until the streamer window shows 'logged in as', it still needs the token from here.`, wait for that line in the streamer window before you close BadgeMaxxer.
+
+6. Press Enter to go back to the menu, or close the BadgeMaxxer window.
 7. Wait until the streamer window shows `joined <server> / <channel>, going live`. Then start the [Watcher](#watcher), or ask your friend to join that channel.
 
 You can use the other menus or exit BadgeMaxxer now. The streamer keeps running in its own window.
 
-If you pick **Start streaming** again while the streamer of this account still runs, BadgeMaxxer says `already running for this account in its window, stop it there first (type end, then press enter to close it)`. Another account (after **Refresh Credentials & Cookie**) may start its own streamer.
+If you pick **Start streaming** again while the streamer of this account still runs, BadgeMaxxer says `already running for this account in its window, stop it there first (type end, then press enter to close it)`. Another account (after **Manage Accounts** > **Refresh Credentials & Cookie**) may start its own streamer.
 
 If the same account already streams in another window, or in the [server mode](server.md#what-it-does) on this machine, BadgeMaxxer warns before it starts a second stream:
 
@@ -265,18 +269,20 @@ apt install tmux
 After the start the streamer window looks like this (your names, times and numbers differ):
 
 ```
-logged in as yourname
-  14:02:11  mode     · 10 hours on, 30 min break, repeat · commands: end
-  14:02:12  badge    · streaming hours: 25
-  14:02:12  ledger   · counted this round 0.00h of 10h · badge 25
-  14:02:12  voice    · auto join: <server> / <channel>
-  14:02:12  stream   · 10 hours on, 30 min break, repeat · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works
-  14:02:12  stream   · settling 30s...
+  BadgeMaxxer  streamer
+  ──────────────────────────────────────────────────────────
+  logged in as yourname
+  14:02:11  mode     │ 10 hours on, 30 min break, repeat · commands: end
+  14:02:12  badge    │ streaming hours: 25
+  14:02:12  ledger   │ counted this round 0.00h of 10h · badge 25
+  14:02:12  voice    │ auto join: <server> / <channel>
+  14:02:12  stream   │ 10 hours on, 30 min break, repeat · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works
+  14:02:12  stream   │ settling 30s...
   ── stream 1 · 14:02:42 ─────────────────────────────
-  14:02:42  voice    · joining...
+  14:02:42  voice    │ joining...
 joined <server> / <channel>, going live
-  14:02:50  stream   · live: <server> / <channel> · key …
-  14:03:00  stream   · LIVE (1 viewer) · 00h:00m:10s counted · round 0.00/10h · science on · watching 1
+  14:02:50  stream   │ live: <server> / <channel> · key …
+  14:03:00  stream   │ LIVE (1 viewer) · 00h:00m:10s counted · round 0.00/10h · science on · watching 1
 ```
 
 The `auto join:` line names the server and channel. Your alt or your friend must be in that server.
@@ -346,14 +352,16 @@ If you stop during a break and start again, the rest of the old break is kept, b
 | `consent · OFF: …` | Turn on the setting it names, see [How streaming counts](#how-streaming-counts) |
 | `voice · your account is in a voice channel of <server> on another device, the stream starts when it leaves (one voice channel per server)` | Your account is in voice on your phone or in the Discord app in that server. Leave that voice channel there, the stream then goes on |
 | `net · connection lost (…), leaving voice now` | Nothing. It rejoins when the internet is back |
-| `stream ended, restarting in 4s` | Nothing. It restarts the stream |
+| `stream · restarting in 4s` | Nothing. It restarts the stream |
 | `the stream failed within a minute 5 times in a row (…), stopping` | Read the `[ffmpeg]` lines above it and run `ffmpeg -version`. A development build (`N-…`) is the usual cause. See [Problems](troubleshooting.md) |
 | `ffmpeg · this ffmpeg is built without libzmq (no azmq filter) or libopus, streaming without sound` | Nothing needed. For sound use a full ffmpeg build |
 | `ffmpeg · streaming without sound on macOS` | Normal on macOS |
 | `feed · promo stamp skipped: no bold font found (Debian/Ubuntu: apt install fonts-dejavu-core)` | The stream shows a test pattern instead of the BadgeMaxxer card. Install the font for the card |
 | `feed · promo stamp skipped: this ffmpeg has no drawtext filter` | Same result, the card is missing. Install an ffmpeg build that includes the `drawtext` filter (a full build, not a minimal one) |
 | `ledger · another streamer window is streaming this account, its hours are not counted here` | Two streamer windows run for one account. Type `end` in one of them |
-| `gateway · discord does not accept the token any more (code 4004), stopping. …` | Discord reset the token. Get a new token, use **Refresh Credentials & Cookie** in BadgeMaxxer, start streaming again |
+| `error · the streamer library (…) could not read something Discord sent, Discord probably changed something on their side, the stream goes on …` and `error · the error: …` below it | Nothing at first. The stream goes on and restarts by itself if this broke it. If the line keeps coming back, update BadgeMaxxer, and report it with `Streamer/streamer_debug.log` if that does not help |
+| `error · the streamer ran into an unexpected error, stopping` | Report it with the `the error: …` line below it and `Streamer/streamer_debug.log` |
+| `gateway · discord does not accept the token any more (code 4004), stopping. …` | Discord reset the token. Get a new token, use **Manage Accounts** > **Refresh Credentials & Cookie** in BadgeMaxxer, start streaming again |
 
 The streamer stops right at the start with one of these:
 

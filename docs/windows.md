@@ -141,12 +141,12 @@ A menu **Cookie** follows:
 - **Auto fetch cookies** (try this first): `fetching base cookies from discord.com...`, then `✓ cookie · Base cookies fetched and saved (no cf_clearance)`.
 - **Paste your cookie**: BadgeMaxxer shows how to copy the cookie from the `@me` request in the browser's Network tab, then asks `Paste the whole cookie value, or the Copy as cURL text:` and `cookie:`. You should see `✓ cookie · Saved to local state`.
 
-If Discord blocks requests later (HTTP 403), use **Refresh Credentials & Cookie** > **Paste your cookie** in the main menu.
+If Discord blocks requests later (HTTP 403), use **Manage Accounts** > **Refresh Credentials & Cookie** > **Paste your cookie** in the main menu.
 
 ### Then it runs by itself
 
 1. `loading detectable games catalog...` (a download the first time), then `✓ catalog · <number> verified titles loaded`.
-2. `! fingerprint · Executable fingerprint not set (optional for hours, recommended for variety).` This shows on Windows at every start until you set one. It is optional. The menu entry **Configure Executable Fingerprint** asks for the path of a game's `.exe` or the process ID (PID) of a running game.
+2. `! fingerprint · Executable fingerprint not set (optional for hours, recommended for variety).` This shows on Windows at every start until you set one. It is optional. The menu entry **Manage Accounts** > **Configure Executable Fingerprint** asks for the path of a game's `.exe` or the process ID (PID) of a running game.
 3. `synchronizing analytics credentials...`, then `✓ auth · Ingestion pipeline initialized`.
 4. BadgeMaxxer checks whether the account is in the BadgeMaxxer help server and joins it if not. This happens at every start. If Discord wants a captcha, a small captcha page opens in your browser and BadgeMaxxer waits up to 240 seconds.
 5. The main menu **Select what badge to level** opens.
@@ -163,11 +163,11 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
-| Switch Account | Use another saved account |
-| Add Another Account | Log in with another Discord account and save it |
-| Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
-| Refresh Credentials & Cookie | Enter a new token or cookie |
-| Configure Executable Fingerprint | Optional, Windows only |
+| Manage Accounts > Switch Account | Use another saved account |
+| Manage Accounts > Add Another Account | Log in with another Discord account and save it |
+| Manage Accounts > Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
+| Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie |
+| Manage Accounts > Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit (Esc or q in the main menu does the same) |
 
 Esc or q goes back one menu. Ctrl+C in a menu quits BadgeMaxxer (`Execution halted by user.`).
@@ -263,7 +263,7 @@ Needs no Discord app. Open **Game Time** > **Endpoint run (0.472h per title, 24h
 - **Manual · run today's batch now**: sends up to 50 titles at 0.472 h each (24 h a day at most), from where the last run stopped. You should see `Game Time auto · titles 1-50 of <number> ...`, then `✓ completed · 50 title(s) submitted, 23.6h added`. If today's 24 h are already sent, it says `today's 24h are already submitted ..., the next run continues tomorrow`. Run it once a day.
 - **Auto · send every day** sets this up as a daily task, see [Daily task](#daily-task).
 
-The progress is saved in `GameTime\gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Refresh Credentials & Cookie), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
+The progress is saved in `GameTime\gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Manage Accounts), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
 
 ### Daily task
 

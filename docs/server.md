@@ -319,7 +319,7 @@ lists them:
     game time  off
 ```
 
-The logins are the saved accounts of this BadgeMaxxer folder, the same ones as `Switch Account` in the main menu: the first one in `session.json`, the others in `accounts/<ID>.json`. Every command takes an account where it makes sense, see [Commands](#commands).
+The logins are the saved accounts of this BadgeMaxxer folder, the same ones as `Manage Accounts` > `Switch Account` in the main menu: the first one in `session.json`, the others in `accounts/<ID>.json`. Every command takes an account where it makes sense, see [Commands](#commands).
 
 ### Add or remove an account
 
@@ -335,7 +335,7 @@ badgemaxxer remove-account @name
 
 asks `Stop using @name on this server?`, then stops and disables its streamer and removes it from `Server/server.json`. Its login stays saved in the BadgeMaxxer folder, so you can add it again later. If the Watcher watched that account, it watches the next streaming account. The last account cannot be removed this way, use [Uninstall](#uninstall).
 
-**Forget Account** in the main menu does not remove an account the server mode streams with. It says `the server mode streams with <name>, remove it there first: badgemaxxer remove-account <ID>`.
+**Manage Accounts** > **Forget Account** in the main menu does not remove an account the server mode streams with. It says `the server mode streams with <name>, remove it there first: badgemaxxer remove-account <ID>`.
 
 ### Memory
 

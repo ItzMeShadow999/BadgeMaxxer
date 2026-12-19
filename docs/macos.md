@@ -172,7 +172,7 @@ A menu **Cookie** follows:
 - **Auto fetch cookies** (try this first): `fetching base cookies from discord.com...`, then `✓ cookie · Base cookies fetched and saved (no cf_clearance)`.
 - **Paste your cookie**: BadgeMaxxer shows how to copy the cookie from the `@me` request in the browser's Network tab, then asks `Paste the whole cookie value, or the Copy as cURL text:` and `cookie:`. You should see `✓ cookie · Saved to local state`.
 
-If Discord blocks requests later (HTTP 403), use **Refresh Credentials & Cookie** > **Paste your cookie** in the main menu.
+If Discord blocks requests later (HTTP 403), use **Manage Accounts** > **Refresh Credentials & Cookie** > **Paste your cookie** in the main menu.
 
 ### Then it runs by itself
 
@@ -193,11 +193,11 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Streaming | [Streaming](#streaming) |
 | Start Watcher | [Watcher](#watcher) |
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
-| Switch Account | Use another saved account |
-| Add Another Account | Log in with another Discord account and save it |
-| Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
-| Refresh Credentials & Cookie | Enter a new token or cookie |
-| Configure Executable Fingerprint | Windows only. On macOS it says `Fingerprint generation requires Windows OS.` You do not need it |
+| Manage Accounts > Switch Account | Use another saved account |
+| Manage Accounts > Add Another Account | Log in with another Discord account and save it |
+| Manage Accounts > Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
+| Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie |
+| Manage Accounts > Configure Executable Fingerprint | Windows only. On macOS it says `Fingerprint generation requires Windows OS.` You do not need it |
 | Exit | Quit (Esc or q in the main menu does the same) |
 
 Esc or q goes back one menu. Ctrl+C (Control, not Cmd) in a menu quits BadgeMaxxer (`Execution halted by user.`).
@@ -288,7 +288,7 @@ Run it once a day. You can also start it straight from Terminal, without the men
 ~/BadgeMaxxer/.venv/bin/python ~/BadgeMaxxer/GameTime/GameTime.py --run
 ```
 
-The progress is saved in `GameTime/gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Refresh Credentials & Cookie), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
+The progress is saved in `GameTime/gametime_auto.json`. It belongs to this install, not to a Discord account: after you switch accounts (Manage Accounts), the next run goes on after the last title sent, and the 24 h a day count carries over. Older versions kept the progress for each account, that is gone.
 
 ### No daily task on macOS
 
@@ -660,7 +660,7 @@ On Apple silicon it should be `/opt/homebrew/bin/node`. If it is `/usr/local/bin
 
 ### Fingerprint generation requires Windows OS
 
-`✗ fingerprint · Fingerprint generation requires Windows OS.` shows when you pick **Configure Executable Fingerprint**. The fingerprint is Windows only and optional. You do not need it on macOS.
+`✗ fingerprint · Fingerprint generation requires Windows OS.` shows when you pick **Manage Accounts** > **Configure Executable Fingerprint**. The fingerprint is Windows only and optional. You do not need it on macOS.
 
 ### Discord status does not show
 
