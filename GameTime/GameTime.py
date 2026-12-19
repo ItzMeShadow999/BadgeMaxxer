@@ -394,7 +394,7 @@ class GameTime:
         if stopped or code == 130:
             T.warning("mobile", "stopped.")
         elif code == 2:
-            T.failure("mobile", "Discord did not accept this account's token, log in again (Switch Account or Add Another Account).")
+            T.failure("mobile", "Discord did not accept this account's token, log in again (Manage Accounts > Switch Account or Add Another Account).")
         elif code:
             T.failure("mobile", f"StandInsTermux.js stopped with an error (exit code {code}).")
         print()

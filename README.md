@@ -104,7 +104,7 @@ After the first setup, log out and back in once (over SSH: `exit`, then ssh in a
 
 ### First start
 
-The install command starts BadgeMaxxer right away. On the first start it asks you to log in with GitHub (it shows a code to enter on github.com/login/device) and checks that you starred this repo and follow ItzMeShadow999. Where a browser opens, it asks `Auto-type the code` first: with **Yes** it enters the code on the GitHub page for you, and you only click **Authorize**. Then it asks for your Discord account token (a snippet for the browser console copies it for you, or you paste it yourself) and a cookie (fetched automatically, or pasted), and saves them to `session.json` next to the script. Use **Refresh Credentials & Cookie** in the menu to change them later or to switch accounts.
+The install command starts BadgeMaxxer right away. On the first start it asks you to log in with GitHub (it shows a code to enter on github.com/login/device) and checks that you starred this repo and follow ItzMeShadow999. Where a browser opens, it asks `Auto-type the code` first: with **Yes** it enters the code on the GitHub page for you, and you only click **Authorize**. Then it asks for your Discord account token (a snippet for the browser console copies it for you, or you paste it yourself) and a cookie (fetched automatically, or pasted), and saves them to `session.json` next to the script. Use **Manage Accounts** > **Refresh Credentials & Cookie** in the menu to change them later or to switch accounts.
 
 Step by step: [Windows](docs/windows.md#first-start), [Linux](docs/linux.md#first-start), [macOS](docs/macos.md#first-start), [Android](docs/android.md#first-start)
 
@@ -163,11 +163,11 @@ Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the
 | Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window or tab |
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
-| Switch Account | Use another saved account |
-| Add Another Account | Log in with another Discord account and save it |
-| Forget Account | Removes a saved account with its stored token and its Mobile Stand-ins progress |
-| Refresh Credentials & Cookie | Replaces the token or the cookie and refreshes the analytics token |
-| Configure Executable Fingerprint | Optional, Windows only |
+| Manage Accounts > Switch Account | Use another saved account |
+| Manage Accounts > Add Another Account | Log in with another Discord account and save it |
+| Manage Accounts > Forget Account | Removes a saved account with its stored token and its Mobile Stand-ins progress |
+| Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie, then it refreshes the analytics token |
+| Manage Accounts > Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit, after a short closing animation ([skip it](docs/troubleshooting.md#closing-animation)) |
 
 ## Game Time
@@ -186,7 +186,7 @@ Step by step for your system: [Windows](docs/windows.md#game-time), [Linux](docs
 
 - **Manual** runs today's batch now.
 - **Auto** sets up a daily task (time of day, default 09:00), removes it, or shows its status. The task is called `BadgeMaxxer Game Time` in Windows Task Scheduler, the full task also runs on battery and runs late when the PC was off or asleep at that time. If Windows refuses the full task, a basic form is set up that does neither (see [Windows](docs/windows.md#game-time)). On a Linux desktop it is a cron line marked `# BadgeMaxxer Game Time`, so cron has to be installed and running: it checks every hour and opens a terminal window once the time has passed, also later that day when the computer was off at that time. On macOS and Android run Manual once a day, or start `--run` from your own scheduler.
-- Each run reuses your saved token, fetches a fresh cookie (a saved `cf_clearance` is kept) and continues with the next titles after the last one sent. If a batch is refused, the run stops and the next one continues from that title. A `401` or `403` means the credentials need a refresh: use **Refresh Credentials & Cookie**. When every title has been sent once, it says so and you can remove the daily task.
+- Each run reuses your saved token, fetches a fresh cookie (a saved `cf_clearance` is kept) and continues with the next titles after the last one sent. If a batch is refused, the run stops and the next one continues from that title. A `401` or `403` means the credentials need a refresh: use **Manage Accounts** > **Refresh Credentials & Cookie**. When every title has been sent once, it says so and you can remove the daily task.
 - It needs a saved account token and a passed GitHub star and follow check, so run BadgeMaxxer once and log in first.
 - Progress is kept in `GameTime/gametime_auto.json`, for this install and not for a Discord account: after you switch accounts the next run goes on after the last title sent, and the 24h a day count carries over. Only one run can be active at a time.
 

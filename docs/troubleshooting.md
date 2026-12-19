@@ -563,7 +563,7 @@ Other help server messages, all harmless:
 ! support · captcha not solved in time, will try again next start
 ! support · captcha rejected by Discord, join manually: <invite link>
 ! support · join skipped (HTTP 429), will try again next start
-! support · blocked (HTTP 403) <detail>, check your cookie in 'Refresh Credentials & Cookie', will try again next start. Manual: <invite link>
+! support · blocked (HTTP 403) <detail>, check your cookie in 'Manage Accounts > Refresh Credentials & Cookie', will try again next start. Manual: <invite link>
 ```
 
 For `blocked (HTTP 403)` see [Token or cookie rejected](#token-or-cookie-rejected).
@@ -579,8 +579,8 @@ For `blocked (HTTP 403)` see [Token or cookie rejected](#token-or-cookie-rejecte
 followed by the menu **Token rejected** with `Enter a new token now` and `Skip`. Or:
 
 ```text
-✗ auth · Discord refused the account check (HTTP 403), update the cookie or token in 'Refresh Credentials & Cookie'
-✗ batch <n> · [403] Authentication failed, update the token or cookie in 'Refresh Credentials & Cookie'
+✗ auth · Discord refused the account check (HTTP 403), update the cookie or token in 'Manage Accounts > Refresh Credentials & Cookie'
+✗ batch <n> · [403] Authentication failed, update the token or cookie in 'Manage Accounts > Refresh Credentials & Cookie'
 ```
 
 In the Game Time Endpoint run:
@@ -610,8 +610,8 @@ Saved token removed. Run the watcher again to enter a new one.
 **Fix:**
 
 1. Get a fresh token as in the first start of your guide: [Windows](windows.md#first-start), [Linux](linux.md#first-start), [macOS](macos.md#first-start), [Android](android.md#first-start).
-2. At the **Token rejected** menu pick `Enter a new token now` and paste it. Later: main menu > **Refresh Credentials & Cookie** > `Enter a new token`.
-3. For `403`: main menu > **Refresh Credentials & Cookie** > `Keep current token` > `Paste your cookie`. BadgeMaxxer prints the steps to copy the cookie from the `@me` request in your browser.
+2. At the **Token rejected** menu pick `Enter a new token now` and paste it. Later: main menu > **Manage Accounts** > **Refresh Credentials & Cookie** > `Enter a new token`.
+3. For `403`: main menu > **Manage Accounts** > **Refresh Credentials & Cookie** > `Paste your cookie`. BadgeMaxxer prints the steps to copy the cookie from the `@me` request in your browser.
 4. Streamer window: paste the new token there when it asks. If it stopped with code 4004, start Streaming in BadgeMaxxer again after step 2.
 5. Watcher: start it again (Start Watcher) and paste the alt account's new token.
 
@@ -1218,7 +1218,7 @@ node Streamer.js
 **You see** in the streamer window:
 
 ```text
-stream ended, restarting in <n>s
+stream   · restarting in <n>s
 hint     · the stream keeps failing within a minute (<reasons>), check the [ffmpeg] lines above, and that `ffmpeg -version` shows a release (not a build starting with N-)
 ```
 
@@ -1256,7 +1256,7 @@ ledger   · another streamer window may be streaming this account, checking for 
 ledger   · another streamer window is streaming this account, its hours are not counted here
 ```
 
-**Why:** One account can run one streamer. BadgeMaxxer remembers the streamer window it opened for this account and does not open a second one. A second streamer of the same account would fight over the voice channel. Another account (after **Refresh Credentials & Cookie** with its token) may start its own.
+**Why:** One account can run one streamer. BadgeMaxxer remembers the streamer window it opened for this account and does not open a second one. A second streamer of the same account would fight over the voice channel. Another account (after **Manage Accounts** > **Refresh Credentials & Cookie** with its token) may start its own.
 
 **Fix:**
 
