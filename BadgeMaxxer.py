@@ -1663,7 +1663,7 @@ def hang_wrap(head: str, text: str, color: str, reset: str, extra: int = 0) -> s
     room = max(20, cols - 1 - hang)
     pieces: list[str] = []
     for chunk in str(text).split("\n"):
-        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=True,
+        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=False,
                                     break_on_hyphens=False) or [""])
     pad = " " * hang
     for i, piece in enumerate(pieces):
