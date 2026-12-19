@@ -217,12 +217,42 @@ const TAG_COLOR = { stream: 80, feed: 80, preview: 80, ffmpeg: 80, science: 141,
   net: 75, gateway: 75, voice: 75, premium: 75, consent: 75 };
 const BAD = /\b(failed|error|could not|cannot|giving up|rejected|not count(ed)?)\b|connection lost/i;
 const GOOD = /^(live:|LIVE \(\d+ viewers?\)|joined|recovered|internet back)/;
+const wrapText = (text, room) => {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    let cur = "";
+    for (let w of para.split(" ")) {
+      while (w.length > room) {
+        if (cur) { out.push(cur); cur = ""; }
+        out.push(w.slice(0, room));
+        w = w.slice(room);
+      }
+      if (!cur) cur = w;
+      else if (cur.length + 1 + w.length <= room) cur += " " + w;
+      else { out.push(cur); cur = w; }
+    }
+    out.push(cur);
+  }
+  return out;
+};
 const logLine = (tag, msg) => {
   const time = new Date().toTimeString().slice(0, 8);
-  if (!pretty) return `  ${time} ${tag} · ${msg}`;
+  const cols = process.stdout.columns;
+  if (!pretty) {
+    const head = `  ${time} ${tag} · `;
+    if (!cols) return head + msg;
+    return wrapText(msg, Math.max(20, cols - 1 - head.length)).map((l, i) => (i ? " ".repeat(head.length) : head) + l).join("\n");
+  }
   const c = tag === "hint" ? 33 : tag === "error" || (tag === "watchdog" && !/^(cap|stopping)\b/.test(msg)) || BAD.test(msg) ? 31 : GOOD.test(msg) ? 32 : 0;
-  const body = String(msg).split(" · ").map((p, i) => paint(i === 0 && c === 32 ? "1;32" : c, p)).join(paint(90, " · "));
-  return `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} ${paint(90, "│")} ${body}`;
+  const width = Math.max(8, tag.length);
+  const head = `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} ${paint(90, "│")} `;
+  const cont = `  ${" ".repeat(8)}  ${" ".repeat(width)} ${paint(90, "│")} `;
+  const hang = 2 + 8 + 2 + width + 3;
+  const lines = cols ? wrapText(msg, Math.max(20, cols - 1 - hang)) : [String(msg)];
+  return lines.map((l, n) => {
+    const body = l.split(" · ").map((part, i) => paint(i === 0 && n === 0 && c === 32 ? "1;32" : c, part)).join(paint(90, " · "));
+    return (n ? cont : head) + body;
+  }).join("\n");
 };
 const log = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`);
 const logDebug = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`, true);
@@ -235,11 +265,24 @@ const libLog = { write: s => {
   return true;
 } };
 
-const header = () => {
+const headerLines = () => {
   const w = Math.max(24, Math.min(60, (process.stdout.columns || 61) - 1));
-  console.log();
-  console.log("  " + paint("1;38;5;220", "BadgeMaxxer") + paint(90, "  streamer"));
-  console.log("  " + paint(90, "─".repeat(w - 2)));
+  return ["  " + paint("1;38;5;220", "BadgeMaxxer") + paint(90, "  streamer"), "  " + paint(90, "─".repeat(w - 2))];
+};
+const header = () => {
+  const out = process.stdout;
+  if (!out.isTTY || (out.rows || 0) < 8) {
+    console.log();
+    for (const l of headerLines()) console.log(l);
+    return;
+  }
+  const draw = first => {
+    const [title, rule] = headerLines();
+    out.write(`${first ? "\x1b[2J" : "\x1b7"}\x1b[r\x1b[1;1H\x1b[2K${title}\x1b[2;1H\x1b[2K${rule}\x1b[3;${out.rows}r${first ? "\x1b[3;1H" : "\x1b8"}`);
+  };
+  draw(true);
+  out.on("resize", () => draw(false));
+  process.on("exit", () => out.write("\x1b7\x1b[r\x1b8"));
 };
 const fmtTimer = s => {
   s = Math.max(0, Math.floor(s));
