@@ -34,3 +34,5 @@ venv/
 accounts/
 session.json
 *.bak
+
+GameTime/gametime_mobile_*.json

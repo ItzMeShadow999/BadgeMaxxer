@@ -354,9 +354,11 @@ FINGERPRINT_MENU = "Configure Executable Fingerprint"
 EXIT_MENU = "Exit"
 SWITCH_ACCOUNT_MENU = "Switch Account"
 ADD_ACCOUNT_MENU = "Add Another Account"
+FORGET_ACCOUNT_MENU = "Forget Account"
 MENU_ITEM_COLORS = {
     SWITCH_ACCOUNT_MENU: "38;2;155;120;255",
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
+    FORGET_ACCOUNT_MENU: "38;2;255;107;107",
     INSPECT_MENU: "38;2;88;101;242",      
     CREDENTIALS_MENU: "38;2;255;159;67",  
     FINGERPRINT_MENU: "38;2;46;196;182",  
@@ -3859,6 +3861,90 @@ class ApplicationController:
         else:
             self._pause()
 
+    def forget_account(self) -> None:
+        global STATE_STORAGE_PATH
+        T = self.terminal
+        T.display_header()
+        T.log(f"{T.COLOR_PRIMARY}{FORGET_ACCOUNT_MENU}{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Removes the chosen saved account, its stored token/secrets, and its mobile Stand-in state.{T.COLOR_RESET}")
+        T.log("checking your accounts...")
+        accounts = list_accounts(self._account_props())
+        if not accounts:
+            T.warning("account", "No saved accounts found.")
+            self._pause()
+            return
+        here = extract_account_snowflake(self.state.token)
+        start = next((i for i, a in enumerate(accounts) if a["id"] == here), 0)
+        print()
+        pick = self._account_menu("Forget which account?", accounts, start=start)
+        print()
+        if pick is None:
+            return
+        acc = accounts[pick]
+        title = account_title(acc)
+        if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+            return
+        print()
+        sid = acc["id"]
+        gh_user, gh_token = self.state.github_user, self.state.github_token
+        matching_slots = [p for p in account_slots() if extract_account_snowflake(read_slot_token(p)) == sid]
+        if acc["path"] not in matching_slots:
+            matching_slots.append(acc["path"])
+        was_current = bool(here and sid == here) or STATE_STORAGE_PATH in matching_slots
+
+        for path in matching_slots:
+            slot = "" if path == PRIMARY_STATE_PATH else path.stem
+            for key in SECRET_FIELDS:
+                if key == "github_token" and was_current and len(accounts) == 1:
+                    continue
+                secret_store.discard(key, slot)
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+        if sid:
+            mobile_state = GAMETIME_DIR / f"gametime_mobile_{sid}.json"
+            try:
+                mobile_state.unlink()
+            except OSError:
+                pass
+            if read_last_account() == sid:
+                try:
+                    LAST_ACCOUNT_FILE.unlink()
+                except OSError:
+                    pass
+
+        T.success("account", f"Forgot {title}")
+        if not was_current:
+            self._pause()
+            return
+
+        remaining = [p for p in account_slots() if p not in matching_slots and read_slot_token(p)]
+        if remaining:
+            self._activate_slot(remaining[0])
+            if gh_token and not self.state.github_token:
+                self.state.github_user, self.state.github_token = gh_user, gh_token
+                self.state.persist()
+            self._connect_account()
+            self._remember_account()
+            T.success("account", f"Now using {self.account_name or 'next saved account'}")
+            time.sleep(1)
+            return
+
+        STATE_STORAGE_PATH = PRIMARY_STATE_PATH
+        self.state = AccountSessionState(github_user=gh_user, github_token=gh_token)
+        self.game_time = None
+        self.account_name = ""
+        if gh_token:
+            self.state.persist()
+        T.warning("account", "No saved accounts left — log in to add one.")
+        if self._prepare_account(startup=False):
+            self._connect_account()
+            self._remember_account()
+        else:
+            self._pause()
+
     def _renew_session(self) -> None:
         self.runtime_context = RuntimeClientContext.initialize()
         self.fabricator = TelemetryEventFabricator(self.state, self.runtime_context)
@@ -4975,6 +5061,7 @@ class ApplicationController:
             INSPECT_MENU,
             SWITCH_ACCOUNT_MENU,
             ADD_ACCOUNT_MENU,
+            FORGET_ACCOUNT_MENU,
             CREDENTIALS_MENU,
             FINGERPRINT_MENU,
             EXIT_MENU,
@@ -5025,6 +5112,8 @@ class ApplicationController:
                 self.switch_account()
             elif picked == ADD_ACCOUNT_MENU:
                 self.add_account()
+            elif picked == FORGET_ACCOUNT_MENU:
+                self.forget_account()
             elif picked == CREDENTIALS_MENU:
                 self._reconfigure_credentials()
             elif picked == FINGERPRINT_MENU:
