@@ -1087,6 +1087,90 @@ function readClipboard() {
   }
   return null;
 }
+// --- Discord login bridge (delegates to Streamer/streamer_login.py, matching BadgeMaxxer.py) ---
+const BM = {
+  gold: "\x1b[1;38;2;237;203;64m",
+  soft: "\x1b[37m",
+  muted: "\x1b[90m",
+  reset: "\x1b[0m",
+};
+const BM_NUM_PROMPT = "  " + BM.gold + "›" + BM.reset + " ";
+const bmPick = (title, options, ask) => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.log("  " + title);
+    options.forEach((o, i) => console.log("    " + (i + 1) + ". " + o));
+    return ask(BM_NUM_PROMPT).then(v => {
+      const n = parseInt(v, 10);
+      return Number.isInteger(n) && n >= 1 && n <= options.length ? n - 1 : -1;
+    });
+  }
+  return new Promise(resolve => {
+    const inp = process.stdin, out = process.stdout;
+    const prevRaw = inp.isRaw;
+    const keep = inp.listeners("keypress");
+    let sel = 0;
+    const paint = first => {
+      let buf = first ? "" : "\x1b[" + options.length + "A";
+      for (let i = 0; i < options.length; i++) {
+        buf += i === sel
+          ? "\r\x1b[2K   " + BM.gold + "› " + options[i] + BM.reset + "\n"
+          : "\r\x1b[2K     " + BM.soft + options[i] + BM.reset + "\n";
+      }
+      out.write(buf);
+    };
+    const done = val => {
+      inp.off("keypress", onKey);
+      for (const fn of keep) inp.on("keypress", fn);
+      if (inp.isTTY) inp.setRawMode(!!prevRaw);
+      out.write("\x1b[" + (options.length + 1) + "A\r\x1b[J\x1b[?25h");
+      resolve(val);
+    };
+    const onKey = (_s, k) => {
+      if (!k) return;
+      if (k.ctrl && k.name === "c") { done(-1); process.exit(130); }
+      if (k.name === "up" || k.name === "k") { sel = (sel - 1 + options.length) % options.length; paint(false); }
+      else if (k.name === "down" || k.name === "j") { sel = (sel + 1) % options.length; paint(false); }
+      else if (k.name === "return" || k.name === "enter") done(sel);
+      else if (k.name === "escape" || k.name === "q") done(-1);
+    };
+    for (const fn of keep) inp.off("keypress", fn);
+    readline.emitKeypressEvents(inp);
+    if (inp.isTTY) inp.setRawMode(true);
+    inp.resume();
+    inp.on("keypress", onKey);
+    out.write("\x1b[?25l  " + BM.gold + title + BM.reset + "  " + BM.muted + "↑/↓ move · enter select" + BM.reset + "\n");
+    paint(true);
+  });
+};
+const findPython = () => {
+  const tries = process.platform === "win32"
+    ? [["py", ["-3"]], ["python", []], ["python3", []]]
+    : [["python3", []], ["python", []]];
+  for (const [bin, pre] of tries) {
+    try { execFileSync(bin, [...pre, "--version"], { stdio: "ignore", timeout: 5000 }); return [bin, pre]; } catch {}
+  }
+  return null;
+};
+const emailLogin = () => {
+  const helper = path.join(__dirname, "streamer_login.py");
+  if (!fs.existsSync(helper)) { console.log("  streamer_login.py is missing next to Streamer.js"); return null; }
+  const py = findPython();
+  if (!py) { console.log("  Python 3 not found — choose Paste a token instead"); return null; }
+  const tmp = path.join(require("os").tmpdir(), "streamer-login-" + crypto.randomBytes(6).toString("hex") + ".tok");
+  const inp = process.stdin, keep = inp.listeners("keypress"), prevRaw = inp.isRaw;
+  for (const fn of keep) inp.off("keypress", fn);
+  if (inp.isTTY) inp.setRawMode(false);
+  try {
+    const res = require("child_process").spawnSync(py[0], [...py[1], helper, "--out", tmp], { stdio: "inherit" });
+    if (res.status !== 0 || !fs.existsSync(tmp)) return null;
+    const tok = fs.readFileSync(tmp, "utf8").trim();
+    return tok || null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+    for (const fn of keep) inp.on("keypress", fn);
+    if (inp.isTTY) inp.setRawMode(!!prevRaw);
+  }
+};
 const takeHandoff = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
   finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
@@ -1228,7 +1312,7 @@ async function main() {
   const askToken = ARGS.mode && process.stdin.isTTY;
   const TOKEN_Q = "token of the account that streams: ";
   const ask = (q, hidden = false) => new Promise(res => {
-    if (ARGS.mode && !(askToken && q === TOKEN_Q)) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
+    if (ARGS.mode && !(askToken && (q === TOKEN_Q || q === BM_NUM_PROMPT))) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
     if (!rlOpen) return inputGone();
     rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
@@ -1326,7 +1410,15 @@ async function main() {
   for (;;) {
     while (!token) {
       if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
-      token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
+      const method = await bmPick("Login", ["Email and password", "Paste a token"], ask);
+    if (method === -1) await quit("login cancelled");
+    if (method === 0) {
+      const got = emailLogin();
+      if (got) { token = got; saved = false; continue; }
+      const fb = await bmPick("Email login did not work", ["Paste a token instead", "Cancel"], ask);
+      if (fb !== 0) await quit("login cancelled");
+    }
+    token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
       saved = false;
     }
     // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
