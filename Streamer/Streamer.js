@@ -1087,6 +1087,284 @@ function readClipboard() {
   }
   return null;
 }
+// --- Discord email/password login (matches BadgeMaxxer.py UI & flow) ---
+const BM = {
+  gold: "\x1b[1;38;2;237;203;64m",
+  white: "\x1b[97m",
+  soft: "\x1b[37m",
+  muted: "\x1b[90m",
+  green: "\x1b[92m",
+  red: "\x1b[91m",
+  reset: "\x1b[0m",
+};
+const bmTs = () => {
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, "0")).join(":");
+};
+const bmLog = msg => console.log(`  ${BM.muted}${bmTs()} ·${BM.reset} ${BM.white}${msg}${BM.reset}`);
+const bmOk = (target, msg) => console.log(`  ${BM.muted}${bmTs()}${BM.reset} ${BM.green}✓${BM.reset} ${BM.white}${target}${BM.reset} ${BM.muted}·${BM.reset} ${BM.green}${msg}${BM.reset}`);
+const bmFail = (target, msg) => console.log(`  ${BM.muted}${bmTs()}${BM.reset} ${BM.red}✗${BM.reset} ${BM.white}${target}${BM.reset} ${BM.muted}·${BM.reset} ${BM.red}${msg}${BM.reset}`);
+const bmPick = (title, options, ask) => {
+  if (!process.stdin.isTTY || !process.stdout.isTTY) {
+    console.log(`  ${title}`);
+    options.forEach((o, i) => console.log(`    ${i + 1}. ${o}`));
+    return ask(`  ${BM.gold}›${BM.reset} `).then(v => {
+      const n = parseInt(v, 10);
+      return Number.isInteger(n) && n >= 1 && n <= options.length ? n - 1 : -1;
+    });
+  }
+  return new Promise(resolve => {
+    const inp = process.stdin, out = process.stdout;
+    const prevRaw = inp.isRaw;
+    const keep = inp.listeners("keypress");
+    let sel = 0;
+    const paint = first => {
+      let buf = first ? "" : `\x1b[${options.length}A`;
+      for (let i = 0; i < options.length; i++) {
+        buf += i === sel
+          ? `\r\x1b[2K   ${BM.gold}› ${options[i]}${BM.reset}\n`
+          : `\r\x1b[2K     ${BM.soft}${options[i]}${BM.reset}\n`;
+      }
+      out.write(buf);
+    };
+    const done = val => {
+      inp.off("keypress", onKey);
+      for (const fn of keep) inp.on("keypress", fn);
+      if (inp.isTTY) inp.setRawMode(!!prevRaw);
+      out.write(`\x1b[${options.length + 1}A\r\x1b[J\x1b[?25h`);
+      resolve(val);
+    };
+    const onKey = (_s, k) => {
+      if (!k) return;
+      if (k.ctrl && k.name === "c") { out.write("\x1b[?25h"); process.exit(130); }
+      if (k.name === "up" || k.name === "k") { sel = (sel - 1 + options.length) % options.length; paint(false); }
+      else if (k.name === "down" || k.name === "j") { sel = (sel + 1) % options.length; paint(false); }
+      else if (k.name === "return" || k.name === "enter") done(sel);
+      else if (k.name === "escape" || k.name === "q") done(-1);
+    };
+    for (const fn of keep) inp.off("keypress", fn);
+    readline.emitKeypressEvents(inp);
+    if (inp.isTTY) inp.setRawMode(true);
+    inp.resume();
+    inp.on("keypress", onKey);
+    out.write(`\x1b[?25l  ${BM.gold}${title}${BM.reset}  ${BM.muted}↑/↓ move · enter select${BM.reset}\n`);
+    paint(true);
+  });
+};
+const LOGIN_API = {
+  propsUrl: "https://cordapi.dolfi.es/api/v2/properties/windows",
+  appUrl: "https://discord.com/app",
+  expUrl: "https://discord.com/api/v9/experiments",
+  loginUrl: "https://discord.com/api/v9/auth/login",
+  mfaUrl: "https://discord.com/api/v9/auth/mfa/totp",
+  fallbackUa: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9253 Chrome/148.0.7778.280 Electron/42.7.1 Safari/537.36",
+  locale: "en-GB",
+  tz: "Europe/Oslo",
+};
+const TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$/;
+const cleanToken = raw => {
+  const val = String(raw || "").replace(/^["'`]+|["'`]+$/g, "").replace(/^(authorization\s*:\s*|bearer\s+)/i, "").trim();
+  if (!TOKEN_SHAPE.test(val)) return "";
+  try {
+    const id = Buffer.from(val.split(".")[0], "base64").toString("utf8");
+    return /^\d+$/.test(id) ? val : "";
+  } catch { return ""; }
+};
+const httpReq = (url, { method = "GET", headers = {}, body = null, timeout = 20000 } = {}) => new Promise((resolve, reject) => {
+  const u = new URL(url);
+  const data = body === null ? null : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
+  const h = Object.assign({}, headers, data ? { "content-length": String(data.length) } : {});
+  const req = require("https").request({ hostname: u.hostname, path: u.pathname + u.search, method, headers: h, timeout }, res => {
+    let text = "", settled = false;
+    const fin = fn => { if (settled) return; settled = true; fn(); };
+    const dropped = () => fin(() => reject(new Error("connection dropped")));
+    res.setEncoding("utf8");
+    res.on("data", c => { text += c; });
+    res.on("end", () => fin(() => resolve({ status: res.statusCode || 0, headers: res.headers, text })));
+    res.on("error", dropped);
+    res.on("close", dropped);
+  });
+  req.on("timeout", () => req.destroy(new Error("timeout")));
+  req.on("error", reject);
+  if (data) req.write(data);
+  req.end();
+});
+const loginProps = async () => {
+  let props = null;
+  try {
+    const r = await httpReq(LOGIN_API.propsUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", "user-agent": LOGIN_API.fallbackUa },
+      body: "{}",
+      timeout: 10000,
+    });
+    const parsed = JSON.parse(r.text);
+    if (parsed && typeof parsed.properties === "object" && parsed.properties) props = parsed.properties;
+  } catch {}
+  if (!props) {
+    props = {
+      os: "Windows", browser: "Discord Client", release_channel: "stable",
+      client_version: "1.0.9253", os_version: "10.0.26200", os_arch: "x64", app_arch: "x64",
+      system_locale: LOGIN_API.locale, has_client_mods: false,
+      browser_user_agent: LOGIN_API.fallbackUa, browser_version: "42.7.1",
+      os_sdk_version: "26200", client_build_number: 594031, native_build_number: 88414,
+      client_event_source: null, client_app_state: "focused",
+    };
+  }
+  const ua = props.browser_user_agent || LOGIN_API.fallbackUa;
+  props.client_launch_id = crypto.randomUUID();
+  props.launch_signature = crypto.randomUUID();
+  props.client_heartbeat_session_id = crypto.randomUUID();
+  return { ua, b64: Buffer.from(JSON.stringify(props)).toString("base64") };
+};
+const fetchBaseCookies = async ua => {
+  try {
+    const r = await httpReq(LOGIN_API.appUrl, { headers: { "user-agent": ua }, timeout: 15000 });
+    const raw = r.headers["set-cookie"] || [];
+    const arr = Array.isArray(raw) ? raw : [raw];
+    return arr.map(c => String(c).split(";")[0].trim()).filter(c => c.includes("=")).join("; ");
+  } catch { return ""; }
+};
+const loginMsgs = (node, out) => {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) { node.forEach(v => loginMsgs(v, out)); return; }
+  if (typeof node.message === "string" && node.message) out.push(node.message);
+  Object.values(node).forEach(v => loginMsgs(v, out));
+};
+const loginErrText = (status, body) => {
+  const found = [];
+  loginMsgs(body && body.errors, found);
+  let text = [...new Set(found)].join("; ") || String((body && body.message) || "");
+  if (status === 429) return body && body.retry_after ? `Rate limited by Discord, wait ${body.retry_after}s and try again.` : "Rate limited by Discord, wait a bit and try again.";
+  if (status === 403 && !text) return "Discord blocked the request (HTTP 403, Cloudflare). Try the token option or a fresh network.";
+  if (!text) return `Discord refused the login (HTTP ${status}).`;
+  if (/verif/i.test(text)) text += " (check the account's email for a verification link, then try again)";
+  return text;
+};
+const solveCaptchaLocal = (sitekey, rqdata, timeoutMs = 240000) => new Promise(resolve => {
+  const http = require("http");
+  const js = v => JSON.stringify(v).replace(/<\//g, "<\\/");
+  const nonce = crypto.randomBytes(8).toString("hex");
+  const page = Buffer.from(
+    "<!doctype html><meta charset=utf-8><title>Captcha</title>" +
+    '<body style="font-family:sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">' +
+    "<div><div id=c></div><p id=m>Solve the captcha.</p></div>" +
+    `<script>var KEY=${js(sitekey)},DATA=${js(rqdata || "")};` +
+    `function ready(){var id=hcaptcha.render('c',{sitekey:KEY,theme:'dark',callback:function(t){` +
+    `fetch('/t/${nonce}',{method:'POST',body:JSON.stringify({token:t})}).then(function(){` +
+    `document.getElementById('m').textContent='Done, you can close this tab.'})}});` +
+    "if(DATA){try{hcaptcha.setData(id,{rqdata:DATA})}catch(e){}}}</script>" +
+    '<script src="https://js.hcaptcha.com/1/api.js?render=explicit&onload=ready" async defer></script>'
+  );
+  let done = false;
+  const finish = v => {
+    if (done) return;
+    done = true; clearTimeout(timer);
+    setTimeout(() => { try { srv.close(); if (srv.closeAllConnections) srv.closeAllConnections(); } catch {} }, 300);
+    resolve(v);
+  };
+  const srv = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/t/" + nonce) {
+      let b = "";
+      req.on("data", d => { b += d; if (b.length > 100000) req.destroy(); });
+      req.on("end", () => {
+        let tk = "";
+        try { tk = String(JSON.parse(b).token || ""); } catch {}
+        res.writeHead(204); res.end();
+        if (tk) finish(tk);
+      });
+    } else {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": page.length });
+      res.end(page);
+    }
+  });
+  const timer = setTimeout(() => finish(""), timeoutMs);
+  srv.on("error", () => finish(""));
+  srv.listen(0, "127.0.0.1", () => {
+    const url = `http://127.0.0.1:${srv.address().port}/`;
+    bmLog(`Captcha page: ${BM.gold}${url}${BM.reset}`);
+    try {
+      if (process.platform === "win32") spawn("rundll32", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+      else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+      else spawn(ON_PHONE ? "termux-open-url" : "xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+    } catch {}
+  });
+});
+const EMAIL_Q = `  ${BM.muted}email:${BM.reset} `;
+const PASS_Q = `  ${BM.muted}password:${BM.reset} `;
+const MFA_Q = `  ${BM.muted}2FA code:${BM.reset} `;
+async function emailLogin(ask) {
+  bmLog("Log in with email and password. Your password goes to Discord only and is never saved, only the token it returns.");
+  const email = (await ask(EMAIL_Q)).trim();
+  if (!email) return null;
+  const password = await ask(PASS_Q, true);
+  if (!password) return null;
+  bmLog("logging in...");
+  const { ua, b64 } = await loginProps();
+  const cookie = await fetchBaseCookies(ua);
+  const base = {
+    "content-type": "application/json",
+    origin: "https://discord.com",
+    referer: "https://discord.com/login",
+    "user-agent": ua,
+    "x-super-properties": b64,
+    "x-discord-locale": LOGIN_API.locale,
+    "x-discord-timezone": LOGIN_API.tz,
+    "accept-language": "en-US,en;q=0.9",
+  };
+  if (cookie) base.cookie = cookie;
+  try {
+    const fh = Object.assign({}, base);
+    delete fh["content-type"];
+    const fr = await httpReq(LOGIN_API.expUrl, { headers: fh, timeout: 15000 });
+    const fp = JSON.parse(fr.text).fingerprint;
+    if (fp) base["x-fingerprint"] = String(fp);
+  } catch {}
+  const post = async (url, payload, extra) => {
+    const r = await httpReq(url, { method: "POST", headers: Object.assign({}, base, extra || {}), body: payload, timeout: 20000 });
+    let body = {};
+    try { body = JSON.parse(r.text); } catch {}
+    return { status: r.status, body: body && typeof body === "object" && !Array.isArray(body) ? body : {} };
+  };
+  const payload = { login: email, password, undelete: false, login_source: null, gift_code_sku_id: null };
+  let r;
+  try { r = await post(LOGIN_API.loginUrl, payload); } catch (e) { bmFail("login", `Could not reach Discord (${e.message}).`); return null; }
+  if ("captcha_key" in r.body && r.body.captcha_sitekey) {
+    if (String(r.body.captcha_service || "hcaptcha") !== "hcaptcha") {
+      bmFail("login", "Discord wants a captcha type this script cannot show, use the token option instead.");
+      return null;
+    }
+    bmLog("Discord wants a captcha, opening only the captcha ...");
+    const solved = await solveCaptchaLocal(String(r.body.captcha_sitekey), String(r.body.captcha_rqdata || ""));
+    if (!solved) { bmFail("login", "Captcha not solved in time."); return null; }
+    const extra = { "x-captcha-key": solved };
+    if (r.body.captcha_rqtoken) extra["x-captcha-rqtoken"] = String(r.body.captcha_rqtoken);
+    try { r = await post(LOGIN_API.loginUrl, payload, extra); } catch (e) { bmFail("login", `Could not reach Discord (${e.message}).`); return null; }
+  }
+  if (r.body.mfa && r.body.ticket) {
+    if (!r.body.totp) {
+      bmFail("login", "This account uses 2FA without an authenticator app (SMS or security key). Use the token option.");
+      return null;
+    }
+    const ticket = String(r.body.ticket);
+    for (let i = 0; i < 3; i++) {
+      const code = (await ask(MFA_Q)).replace(/\D/g, "");
+      if (code.length !== 6) { bmFail("login", "The code is 6 digits, no spaces."); continue; }
+      try { r = await post(LOGIN_API.mfaUrl, { code, ticket, login_source: null, gift_code_sku_id: null }); } catch (e) { bmFail("login", `Could not reach Discord (${e.message}).`); return null; }
+      if (r.body.token) break;
+      bmFail("login", loginErrText(r.status, r.body));
+    }
+    if (!r.body.token) return null;
+  }
+  if (!r.body.token) {
+    bmFail("login", loginErrText(r.status, r.body));
+    return null;
+  }
+  const tok = cleanToken(r.body.token);
+  if (!tok) { bmFail("login", "Discord returned a token in an unexpected shape."); return null; }
+  bmOk("login", "Logged in, token received");
+  return tok;
+}
 const takeHandoff = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
   finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
@@ -1227,8 +1505,9 @@ async function main() {
   });
   const askToken = ARGS.mode && process.stdin.isTTY;
   const TOKEN_Q = "token of the account that streams: ";
+  const LOGIN_QS = new Set([TOKEN_Q, "login method (1 email and password, 2 paste token) [1]: ", "email: ", "password: ", "2FA code: "]);
   const ask = (q, hidden = false) => new Promise(res => {
-    if (ARGS.mode && !(askToken && q === TOKEN_Q)) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
+    if (ARGS.mode && !(askToken && LOGIN_QS.has(q))) return quit(`started with --mode, so the streamer does not ask "${q.trim()}"`);
     if (!rlOpen) return inputGone();
     rl.question(q, a => { asking = false; muted = false; rl.output = process.stdout; if (hidden) process.stdout.write("\n"); res(a.trim()); });
     asking = true; muted = hidden; starN = 0; if (hidden) rl.output = sink;
@@ -1326,7 +1605,14 @@ async function main() {
   for (;;) {
     while (!token) {
       if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
-      token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
+      const method = await bmPick("Login", ["Email and password", "Paste a token"], ask);
+      if (method === 0) {
+        token = await emailLogin(ask);
+      } else if (method === 1) {
+        token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
+      } else {
+        await quit("login cancelled");
+      }
       saved = false;
     }
     // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
