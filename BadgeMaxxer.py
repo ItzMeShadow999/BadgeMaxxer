@@ -2424,6 +2424,8 @@ def load_game_catalog() -> list[DetectableTitle]:
 
 
 def is_native_termux() -> bool:
+    if sys.platform != "android" and os.path.exists("/etc/debian_version"):
+        return False
     return (sys.platform == "android" or bool(os.environ.get("TERMUX_VERSION"))
             or "com.termux" in os.environ.get("PREFIX", ""))
 
