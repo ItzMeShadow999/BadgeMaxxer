@@ -1136,7 +1136,7 @@ const bmPick = (title, options, ask) => {
     };
     const onKey = (_s, k) => {
       if (!k) return;
-      if (k.ctrl && k.name === "c") { out.write("\x1b[?25h"); process.exit(130); }
+      if (k.ctrl && k.name === "c") { done(-1); return; }
       if (k.name === "up" || k.name === "k") { sel = (sel - 1 + options.length) % options.length; paint(false); }
       else if (k.name === "down" || k.name === "j") { sel = (sel + 1) % options.length; paint(false); }
       else if (k.name === "return" || k.name === "enter") done(sel);
@@ -1284,9 +1284,11 @@ const solveCaptchaLocal = (sitekey, rqdata, timeoutMs = 240000) => new Promise(r
     const url = `http://127.0.0.1:${srv.address().port}/`;
     bmLog(`Captcha page: ${BM.gold}${url}${BM.reset}`);
     try {
-      if (process.platform === "win32") spawn("rundll32", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-      else if (process.platform === "darwin") spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
-      else spawn(ON_PHONE ? "termux-open-url" : "xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+      const openUrl = (cmd, args, opts) => { const p = spawn(cmd, args, opts); p.on("error", () => {}); p.unref(); };
+      const termuxOnly = ON_PHONE && !(process.platform !== "android" && fs.existsSync("/etc/debian_version"));
+      if (process.platform === "win32") openUrl("rundll32", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true });
+      else if (process.platform === "darwin") openUrl("open", [url], { detached: true, stdio: "ignore" });
+      else openUrl(termuxOnly ? "termux-open-url" : "xdg-open", [url], { detached: true, stdio: "ignore" });
     } catch {}
   });
 });
