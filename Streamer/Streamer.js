@@ -58,7 +58,8 @@ const CONFIG = {
   ],
   capBreakMin: 60,
   minRunSec: 120,
-  badgePollMs: 3600000,
+  badgePollFastMs: 1080000,
+  badgePollMs: 1500000,
   ledgerCheckpointSec: 20,
   watchdog: true,
   netTargets: [
@@ -1242,19 +1243,20 @@ const asHours = a => { const n = Number(a.replace(/\s*h(ours?)?$/i, "")); return
 const asBreak = a => { const n = Number(a.replace(/\s*(mins?|m)$/i, "")); return a !== "" && Number.isFinite(n) && n >= 15 && n <= 525600 ? n : null; };
 const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); return a !== "" && Number.isFinite(n) && n >= 0 && n <= 525600 ? n : null; };
 const OWN = CONFIG.modes.length + 2;
-const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--reset] [--debug]`;
+const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--badge-base N] [--reset] [--debug]`;
 function readArgs() {
-  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0, debug: 0, accounts: 0 };
+  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, "badge-base": 1, reset: 0, debug: 0, accounts: 0 };
   for (let i = 0; i < a.length; i++) {
-    const m = /^--([a-z]+)(?:=(.*))?$/.exec(a[i]);
+    const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a[i]);
     if (!m || !(m[1] in takes)) return { error: m ? `unknown option --${m[1]}` : `unexpected argument "${a[i].length > 20 ? a[i].slice(0, 12) + "…" : a[i]}"` };
     const v = !takes[m[1]] || (m[2] !== undefined ? m[2] : a[++i] || "").trim();
     if (v === "" || /^--/.test(v)) return { error: `--${m[1]} needs a value` };
     o[m[1]] = v;
   }
-  const r = { reset: !!o.reset, debug: !!o.debug, expect: o.expect || "", mode: 0, minutes: null, brk: null, hours: null, channel: null };
+  const r = { reset: !!o.reset, debug: !!o.debug, expect: o.expect || "", badgeBase: null, mode: 0, minutes: null, brk: null, hours: null, channel: null };
   const bad = error => ({ error });
   if (r.expect && !/^\d+$/.test(r.expect)) return bad("--expect: use the numeric id of the account");
+  if (o["badge-base"] !== undefined) { const nb = Number(o["badge-base"]); if (!Number.isFinite(nb) || nb < 0) return bad("--badge-base: enter a non-negative number"); r.badgeBase = nb; }
   if (o.mode !== undefined && !(Number.isInteger(r.mode = Number(o.mode)) && r.mode >= 1 && r.mode <= OWN)) return bad(`--mode: use a number from 1 to ${OWN}`);
   if (o.minutes !== undefined && r.mode !== 1) return bad("--minutes only works with --mode 1");
   if (o.hours !== undefined && r.mode !== OWN) return bad(`--hours only works with --mode ${OWN}`);
@@ -1558,38 +1560,88 @@ async function main() {
       ledger.inflightSec = 0;
     }
   }
+  const acctKey = `badge_${client.user.id}`;
+  const acct = stats[acctKey] = { cutSec: 0, finishedSec: 0, badgeBase: null, badgeLow: null, sawFrac: false, ...(stats[acctKey] || {}) };
   if (ledger.inflightSec > 0) {
     log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
     ledger.countedSec += ledger.inflightSec;
     stats.totalHours = (stats.totalHours || 0) + ledger.inflightSec / 3600;
     ledger.inflightSec = 0;
   }
-  if (ledger.carrySec > 0) { ledger.countedSec = Math.max(0, ledger.countedSec - ledger.carrySec); ledger.carrySec = 0; }
-  if (quickMode) { ledger.countedSec = 0; ledger.inflightSec = 0; ledger.carrySec = 0; }
-  let badgeBusy = false, badgeLogged = null;
+  const foldLedger = L => {
+    if (!L || typeof L !== "object") return 0;
+    const fly = Math.max(0, L.inflightSec || 0);
+    if (fly > 0) { log("ledger", `recovered ${fmtTimer(fly)} from a run that did not shut down cleanly`); stats.totalHours = (stats.totalHours || 0) + fly / 3600; }
+    const left = Math.max(0, (L.countedSec || 0) + fly - (L.carrySec || 0));
+    L.countedSec = 0; L.inflightSec = 0; L.carrySec = 0;
+    acct.cutSec = (acct.cutSec || 0) + left;
+    return left;
+  };
+  const otherLedgerKey = `${quickMode ? "ledger" : "ledgerQuick"}_${client.user.id}`;
+  const movedHere = foldLedger(ledger);
+  const movedOther = foldLedger(stats[otherLedgerKey]);
+  if (movedHere + movedOther > 0) {
+    log("cap", `from the last run: ${hrs(movedHere + movedOther)}h moved to cut (the badge has not shown them yet), the round starts at 0 · cut ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
+  }
+  saveStats(stats);
+  let badgeBusy = false, badgeLogged = null, lastPollAt = 0, dropShown = null, seedApplied = false;
+  let capLive = () => 0;
+  const applyBadge = cur => {
+    if (ARGS.badgeBase !== null && !seedApplied) {
+      seedApplied = true;
+      acct.badgeBase = ARGS.badgeBase;
+      acct.badgeLow = null;
+      log("badge", `baseline forced to ${ARGS.badgeBase}h by --badge-base`);
+    }
+    if (!Number.isFinite(acct.badgeBase)) {
+      acct.badgeBase = cur;
+      log("badge", `first reading ${cur}h, rises from here on pay off the hours waiting to show · if the badge is dropped right now, restart with --badge-base=<number before the drop>`);
+      return;
+    }
+    if (cur <= acct.badgeBase) {
+      if (cur < acct.badgeBase) {
+        if (dropShown !== cur) {
+          dropShown = cur;
+          log("badge", `${acct.badgeLow === cur ? "still down" : "dropped"} ${acct.badgeBase} -> ${cur} (${+(acct.badgeBase - cur).toFixed(2)}h), treated as temporary: the baseline stays at ${acct.badgeBase}`);
+        }
+        acct.badgeLow = cur;
+      } else if (acct.badgeLow != null) {
+        log("badge", `back to ${cur}, the drop is over`);
+        acct.badgeLow = null;
+        dropShown = null;
+      }
+      return;
+    }
+    acct.badgeLow = null;
+    dropShown = null;
+    const prev = acct.badgeBase;
+    const rise = (cur - prev) * 3600;
+    acct.badgeBase = cur;
+    const fin0 = acct.finishedSec || 0, cut0 = acct.cutSec || 0;
+    if (fin0 + cut0 <= 0) {
+      log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · nothing was waiting, new baseline`);
+      return;
+    }
+    const fromFin = Math.min(fin0, rise);
+    acct.finishedSec = fin0 - fromFin;
+    const fromCut = Math.min(cut0, rise - fromFin);
+    acct.cutSec = cut0 - fromCut;
+    if (acct.finishedSec + acct.cutSec < (acct.sawFrac ? 300 : 3600)) { acct.finishedSec = 0; acct.cutSec = 0; }
+    log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · still waiting to show: ${hrs(acct.finishedSec)}h from finished rounds, ${hrs(acct.cutSec)}h from cuts · cap: ${hrs(acct.cutSec + ledger.countedSec + capLive())}h of ${CONFIG.maxSessionHours}h`);
+  };
   const pollBadge = async () => {
     if (badgeBusy) return false;
     badgeBusy = true;
+    lastPollAt = Date.now();
     try {
       const b = await readBadge(token, ident);
-      const prev = ledger.lastBadge;
-      const changed = badgeSeen(ledger, b.current);
-      if (!Number.isInteger(b.current)) ledger.sawFrac = true;
+      badgeSeen(ledger, b.current);
+      if (!Number.isInteger(b.current)) { ledger.sawFrac = true; acct.sawFrac = true; }
       if (b.current !== badgeLogged) {
         log("badge", `streaming hours: ${b.current}`);
         badgeLogged = b.current;
       }
-      if (changed && !quickMode && b.current > prev && (ledger.countedSec > 0 || ledger.inflightSec > 0)) {
-        const rise = (b.current - prev) * 3600, before = ledger.countedSec;
-        const take = Math.min(before, rise);
-        ledger.countedSec = before - take;
-        const room = Math.max(0, ledger.inflightSec - (ledger.carrySec || 0));
-        ledger.carrySec = (ledger.carrySec || 0) + Math.min(rise - take, room);
-        if (ledger.countedSec < (ledger.sawFrac ? 300 : 3600)) ledger.countedSec = 0;
-        log("ledger", `badge rose ${prev} -> ${b.current} (+${hrs(rise)}h): stored ${hrs(before)}h -> ${hrs(ledger.countedSec)}h${ledger.carrySec > 0 ? `, ${hrs(ledger.carrySec)}h of the running session already shows` : ""}`);
-      } else if (changed) {
-        log("ledger", "badge number changed");
-      }
+      applyBadge(b.current);
       saveStats(stats);
       return true;
     } catch (e) { log("badge", "poll error: " + causeOf(e)); return false; }
@@ -2098,8 +2150,20 @@ async function main() {
     pollBadge();
   };
   if (CONFIG.watchdog) { link.start().catch(() => {}); wdTimer = setInterval(watchdog, 1000); }
-  badgeTimer = setInterval(() => { if (link.isUp()) pollBadge(); }, CONFIG.badgePollMs);
+  let badgeNoteAt = 0;
+  const badgeLoop = async () => {
+    if (stopping) return;
+    if (link.isUp()) { try { await pollBadge(); } catch {} }
+    const waitingSec = (acct.cutSec || 0) + (acct.finishedSec || 0);
+    if (waitingSec > 0 && Date.now() - badgeNoteAt > 60000) {
+      badgeNoteAt = Date.now();
+      log("badge", `checked: ${acct.badgeBase}, ${hrs(waitingSec)}h waiting to show in the badge`);
+    }
+    badgeTimer = setTimeout(badgeLoop, waitingSec > 0 ? CONFIG.badgePollFastMs : CONFIG.badgePollMs);
+  };
+  badgeTimer = setTimeout(badgeLoop, CONFIG.badgePollFastMs);
 
+  capLive = () => state.counted;
   let lastTick = performance.now(), lastCk = lastTick;
   tickTimer = setInterval(() => {
     const now = Date.now(), mono = performance.now();
@@ -2124,14 +2188,14 @@ async function main() {
         if (now - state.presentSince >= (CONFIG.startSciWithViewer ? CONFIG.viewerGraceMs : 0)) startScience().catch(e => log("science", causeOf(e)));
       } else state.presentSince = 0;
     }
-    if (state.live && cyc && !cyc.reason && ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
+    if (state.live && cyc && !cyc.reason && (acct.cutSec || 0) + ledger.countedSec + state.counted - (ledger.carrySec || 0) >= capSec()) failCycle(cyc, "cap", `${CONFIG.maxSessionHours}h counted`);
     if (durationSec > 0 && state.runCounted >= durationSec && !controller.signal.aborted) { log("stream", `${durationMin} counted min done`); controller.abort(); }
     if (state.counted > 0 && mono - lastCk >= CONFIG.ledgerCheckpointSec * 1000) { lastCk = mono; ledger.inflightSec = state.counted; ledger.inflightPid = process.pid; ledger.inflightAt = Date.now(); saveStats(stats); }
   }, 1000);
   statusTimer = setInterval(() => {
     const n = viewers();
     const t = `${fmtTimer(state.counted)} counted`;
-    const lim = ` · round ${hrs(ledger.countedSec + state.counted - (ledger.carrySec || 0))}/${CONFIG.maxSessionHours}h`;
+    const lim = ` · cap ${hrs((acct.cutSec || 0) + ledger.countedSec + state.counted - (ledger.carrySec || 0))}/${CONFIG.maxSessionHours}h (round ${hrs(ledger.countedSec + state.counted - (ledger.carrySec || 0))}h + cut ${hrs(acct.cutSec || 0)}h)`;
     const sci = science ? ` · science ${state.sciActive ? (state.sciOk ? "on" : "sending") : "waiting"} · watching ${state.viewerIds.size}` : "";
     if (ledger.breakUntil > Date.now() && !state.live && !state.inVoice) {
       if (Date.now() - state.holdLogAt > 300000) { state.holdLogAt = Date.now(); log("stream", `break · back in ${Math.ceil((ledger.breakUntil - Date.now()) / 60000)} min`); }
@@ -2270,14 +2334,29 @@ async function main() {
   };
 
   const startBreak = () => {
+    const total = (acct.cutSec || 0) + Math.max(0, ledger.countedSec || 0);
+    acct.finishedSec = (acct.finishedSec || 0) + total;
+    acct.cutSec = 0;
     ledger.countedSec = 0;
+    ledger.carrySec = 0;
     ledger.breakUntil = Date.now() + CONFIG.capBreakMin * 60000;
     saveStats(stats);
-    log("ledger", `${CONFIG.maxSessionHours}h counted, leaving voice. back at ${new Date(ledger.breakUntil).toTimeString().slice(0, 8)} (${CONFIG.capBreakMin} min break), next round starts from 0`);
+    log("cap", `${hrs(total)}h counted, leaving voice. those hours now wait for the badge and do not count toward the next ${CONFIG.maxSessionHours}h. back at ${new Date(ledger.breakUntil).toTimeString().slice(0, 8)} (${CONFIG.capBreakMin} min break), the round starts at 0`);
+  };
+  const DROP_REASONS = ["net-down", "voice-lost", "voice-silent", "voice-dropped", "gateway-down", "voice-elsewhere", "moved", "stream-deleted", "no-stream"];
+  const cutIfDisconnected = reason => {
+    if (!DROP_REASONS.includes(reason)) return;
+    const r = Math.max(0, ledger.countedSec || 0);
+    if (r <= 0) return;
+    acct.cutSec = (acct.cutSec || 0) + r;
+    ledger.countedSec = 0;
+    ledger.carrySec = 0;
+    saveStats(stats);
+    log("cap", `disconnected (${reason}): the round's ${hrs(r)}h move to cut, the round restarts at 0 · cap: ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
   };
   const onBreak = () => Number(ledger.breakUntil) > Date.now();
   const budgetGate = async () => {
-    if (!onBreak() && budgetSec(ledger) < CONFIG.minRunSec) startBreak();
+    if (!onBreak() && capSec() - (acct.cutSec || 0) - (ledger.countedSec || 0) < CONFIG.minRunSec) startBreak();
     if (!onBreak()) return true;
     leaveNow();
     while (onBreak() && !controller.signal.aborted) await nap(Math.min(1000, Number(ledger.breakUntil) - Date.now()));
@@ -2318,6 +2397,7 @@ async function main() {
     const started = performance.now(), liveCount = state.cycleId;
     const reason = await runCycle();
     endCycle().catch(() => {});
+    cutIfDisconnected(reason);
     try { streamer.stopStream(); } catch {}
     const lived = performance.now() - started;
     state.badStreak = lived < 60000 && !["cap", "net-down", "stopping", "voice-elsewhere", "moved"].includes(reason) ? state.badStreak + 1 : 0;
