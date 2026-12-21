@@ -1,9 +1,9 @@
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");                                const readline = require("readline");
+const crypto = require("crypto");                                
+const readline = require("readline");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { format } = require("util");
-
 const ON_PHONE = process.platform === "android" || !!process.env.TERMUX_VERSION || fs.existsSync("/data/data/com.termux");
 
 const CONFIG = {
@@ -92,17 +92,53 @@ const bmRunning = () => {
   catch (e) { return e.code === "EPERM"; }
 };
 
+
+const STANDIN_RE = /[\\\/](?:lib[\\\/]stubs|Downloads)[\\\/]bm_[^\\\/]+[\\\/]|\bnode(?:\.exe)?\b.*StandInsTermux\.js/i;
+let standInsOn = null, standInsBusy = false;
+const hasStubDirs = () => [path.join(__dirname, "..", "lib", "stubs"), path.join(require("os").homedir(), "Downloads")]
+  .some(d => { try { return fs.readdirSync(d).some(n => n.startsWith("bm_")); } catch { return false; } });
+const scanStandIns = () => {
+  if (standInsBusy) return;
+  if (process.platform === "linux" || process.platform === "android") {
+    let found = false;
+    try {
+      for (const pid of fs.readdirSync("/proc")) {
+        if (!/^\d+$/.test(pid)) continue;
+        try { if (STANDIN_RE.test(fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " "))) { found = true; break; } } catch {}
+      }
+    } catch {}
+    standInsOn = found;
+    return;
+  }
+  const win = process.platform === "win32";
+  if (win && !hasStubDirs()) { standInsOn = false; return; }
+  standInsBusy = true;
+  const [cmd, args] = win
+    ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { $_.ExecutablePath; $_.CommandLine }"]]
+    : ["ps", ["-axww", "-o", "command="]];
+  execFile(cmd, args, { windowsHide: true, maxBuffer: 16e6, timeout: 20000 }, (err, out) => {
+    standInsBusy = false;
+    if (!err) standInsOn = String(out).split("\n").some(l => STANDIN_RE.test(l));
+    else if (standInsOn === null) standInsOn = false;
+  });
+};
+let standInsTimer = null;
+const rpcBlocked = () => {
+  if (!standInsTimer) { standInsTimer = setInterval(scanStandIns, 10000); standInsTimer.unref(); scanStandIns(); }
+  return bmRunning() || standInsOn !== false;
+};
+
 function startMobileRpc(send) {
   const start = Date.now();
   const set = on => send({ op: 3, d: { status: "online", since: 0, afk: false, activities: on ? [{ name: "Leveling Streaming Badge", type: 0, application_id: RPC_APP_ID, details: "Leveling Streaming Badge", state: "BadgeMaxxer", timestamps: { start } }] : [] } });
   let shown = false, shownAt = 0, stopped = false, busy = false;
   const tick = async () => {
     if (stopped || busy) return;
-    if (bmRunning()) { if (shown) { set(false); shown = false; } return; }
+    if (rpcBlocked()) { if (shown) { set(false); shown = false; } return; }
     if (!shown || Date.now() - shownAt >= 60000) { set(true); shown = true; shownAt = Date.now(); }
     if (RPC_FORCE_TOP_MS && Date.now() - (tick.top || (tick.top = Date.now())) >= RPC_FORCE_TOP_MS) {
       busy = true; tick.top = Date.now(); set(false); await sleep(1500);
-      busy = false; if (!stopped && !bmRunning()) { set(true); shownAt = Date.now(); }
+      busy = false; if (!stopped && !rpcBlocked()) { set(true); shownAt = Date.now(); }
     }
   };
   const timer = setInterval(tick, 5000); timer.unref(); tick();
@@ -156,7 +192,7 @@ function startRpc(userId) {
     if (stopped || busy) return;
     busy = true;
     try {
-      if (bmRunning()) return drop(true);
+      if (rpcBlocked()) return drop(true);
       if (!sock) {
         if (Date.now() < retryAt) return;
         for (const p of paths()) {
@@ -176,7 +212,7 @@ function startRpc(userId) {
         const s = sock;
         s.write(activity(null));
         await sleep(1500);
-        if (sock === s && !stopped && !bmRunning()) { s.write(activity(ACTIVITY)); shownAt = Date.now(); logDebug("rpc", "presence re-asserted on top"); }
+        if (sock === s && !stopped && !rpcBlocked()) { s.write(activity(ACTIVITY)); shownAt = Date.now(); logDebug("rpc", "presence re-asserted on top"); }
       }
     } catch { drop(); } finally { busy = false; }
   };
@@ -1349,6 +1385,12 @@ async function main() {
   let Client, Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection;
   try {
     ({ Client } = require("@lng2004/discord.js-selfbot-v13"));
+    const BMC = require("@lng2004/discord.js-selfbot-v13/src/structures/BaseMessageComponent");
+    const origCreate = BMC.create;
+    BMC.create = function (data, client) {
+      try { return origCreate.call(this, data, client); }
+      catch (e) { if (!/INVALID_TYPE/.test(e && e.code)) throw e; return { type: data && data.type, toJSON: () => data }; }
+    };
     process.env.FFMPEG_PATH = CONFIG.ffmpeg;
     ({ Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection } = await import("@dank074/discord-video-stream"));
   } catch (e) {
@@ -2245,7 +2287,6 @@ async function main() {
   };
 
   const FEED_FAILS = ["ffmpeg-exit", "ffmpeg-error", "frozen", "stream-lost", "error", "ended"];
-  // these point to the channel or its stream server, not to ffmpeg
   const DEAD_STARTS = ["frozen", "stream-lost", "stream-silent", "stream-deleted", "voice-dropped", "voice-lost", "voice-silent"];
   log("stream", `settling ${CONFIG.settleMs / 1000}s...`);
   state.settling = true;
@@ -2301,11 +2342,9 @@ async function main() {
     }
     const leave = ["gateway-down", "voice-lost", "voice-silent", "voice-dropped"].includes(reason) || state.badStreak === 3;
     if (feedFail && state.feedFails.length === 3) log("hint", `the stream keeps failing within a minute (${why}), ${hint}`);
-    // a stream connection that dropped often works again on the next try, waiting longer does not help it
     const wait = reason === "stream-lost" || reason === "stream-silent" ? CONFIG.restartDelayMs : Math.min(30000, CONFIG.restartDelayMs * (1 + state.badStreak));
     log("stream", `restarting in ${wait / 1000}s`);
     await nap(wait);
-    // when another device took the voice, its voice state arrives during the wait and the leave stays local
     if (leave) leaveNow();
   }
 
