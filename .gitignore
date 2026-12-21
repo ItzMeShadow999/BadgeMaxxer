@@ -36,3 +36,4 @@ session.json
 *.bak
 
 GameTime/gametime_mobile_*.json
+Streamer/accounts/

@@ -1087,6 +1087,47 @@ function readClipboard() {
   }
   return null;
 }
+// --- Discord login & multi-account bridge (all UI/storage in Streamer/streamer_login.py) ---
+const findPython = () => {
+  const tries = process.platform === "win32"
+    ? [["py", ["-3"]], ["python", []], ["python3", []]]
+    : [["python3", []], ["python", []]];
+  for (const [bin, pre] of tries) {
+    try { execFileSync(bin, [...pre, "--version"], { stdio: "ignore", timeout: 5000 }); return [bin, pre]; } catch {}
+  }
+  return null;
+};
+const runPythonLogin = (extraArgs = [], rlRef = null) => {
+  const helper = path.join(__dirname, "streamer_login.py");
+  if (!fs.existsSync(helper)) { console.log("  streamer_login.py is missing next to Streamer.js"); return undefined; }
+  const py = findPython();
+  if (!py) { console.log("  Python 3 not found"); return undefined; }
+  const tmp = path.join(require("os").tmpdir(), "streamer-login-" + crypto.randomBytes(6).toString("hex") + ".tok");
+  const inp = process.stdin, keep = inp.listeners("keypress"), prevRaw = inp.isRaw;
+  if (rlRef) rlRef.pause();
+  for (const fn of keep) inp.off("keypress", fn);
+  if (inp.isTTY) inp.setRawMode(false);
+  try {
+    const res = require("child_process").spawnSync(py[0], [...py[1], helper, "--out", tmp, ...extraArgs], { stdio: "inherit" });
+    if (res.status !== 0 || !fs.existsSync(tmp)) return null;
+    const tok = fs.readFileSync(tmp, "utf8").trim();
+    return tok || null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+    for (const fn of keep) inp.on("keypress", fn);
+    if (inp.isTTY) inp.setRawMode(!!prevRaw);
+    if (rlRef) rlRef.resume();
+  }
+};
+const forgetAccountByToken = tok => {
+  try {
+    const id = Buffer.from(String(tok || "").split(".")[0], "base64").toString("utf8");
+    if (!/^\d+$/.test(id)) return;
+    const accDir = path.join(__dirname, "accounts"), f = path.join(accDir, id + ".json"), last = path.join(accDir, ".last");
+    try { fs.unlinkSync(f); } catch {}
+    try { if (fs.readFileSync(last, "utf8").trim() === id) fs.unlinkSync(last); } catch {}
+  } catch {}
+};
 const takeHandoff = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
   finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
@@ -1167,7 +1208,7 @@ const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); retu
 const OWN = CONFIG.modes.length + 2;
 const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--reset] [--debug]`;
 function readArgs() {
-  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0, debug: 0 };
+  const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, reset: 0, debug: 0, accounts: 0 };
   for (let i = 0; i < a.length; i++) {
     const m = /^--([a-z]+)(?:=(.*))?$/.exec(a[i]);
     if (!m || !(m[1] in takes)) return { error: m ? `unknown option --${m[1]}` : `unexpected argument "${a[i].length > 20 ? a[i].slice(0, 12) + "…" : a[i]}"` };
@@ -1323,9 +1364,22 @@ async function main() {
 
   let handed = takeHandoff();
   let token = handed || loadToken(), saved = !handed && !!token, loginFails = 0;
+  let pyArgs = process.argv.includes("--accounts") ? ["--manage"] : [];
+  if (process.stdin.isTTY && !handed && !ARGS.reset) {
+    const got = runPythonLogin(pyArgs, rl);
+    pyArgs = [];
+    if (got === null) process.exit(0);
+    if (got) { token = got; saved = false; }
+  }
   for (;;) {
     while (!token) {
       if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
+      if (process.stdin.isTTY) {
+        const got = runPythonLogin(pyArgs, rl);
+        pyArgs = [];
+        if (got === null) process.exit(0);
+        if (got) { token = got; saved = false; continue; }
+      }
       token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
       saved = false;
     }
@@ -1357,6 +1411,7 @@ async function main() {
       say(31, "login failed:", e.message || e);
       if (/invalid|unauthor|401/i.test(String(e.message || e))) {
         if (handed) console.log(ARGS.mode && !askToken ? "BadgeMaxxer's token was rejected" : "BadgeMaxxer's token was rejected, enter the token here");
+        if (!handed) forgetAccountByToken(token);
         if (saved) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
         handed = null;
         token = null;
@@ -1794,9 +1849,10 @@ async function main() {
     });
   };
 
-  const shutdown = async (code = 0) => {
+  const shutdown = async (code = 0, fromSig = false) => {
     if (stopping) return;
     stopping = true;
+    try { if (typeof cmd !== "undefined" && cmd) cmd.close(); } catch {}
     controller.abort();
     [tickTimer, statusTimer, liveTimer, wdTimer, badgeTimer].forEach(t => t && clearInterval(t));
     if (qosTimer) clearTimeout(qosTimer);
@@ -1826,7 +1882,7 @@ async function main() {
     saveStats(stats);
     rpc.stop();
     try { client.destroy(); } catch {}
-    await waitForEnter();
+    if (!fromSig) await waitForEnter();
     process.exit(code);
   };
 
@@ -1835,9 +1891,9 @@ async function main() {
     if (++hits > 1) process.kill(process.pid, "SIGKILL");
     say(33, "  stopping... (Ctrl+C again to force)");
     forceKill = setTimeout(() => process.kill(process.pid, "SIGKILL"), CONFIG.endWaitMs + 3000).unref();
-    shutdown();
+    shutdown(0, true);
   });
-  process.on("SIGTERM", () => { hangup = true; shutdown(); });
+  process.on("SIGTERM", () => { hangup = true; shutdown(0, true); });
   process.on("SIGHUP", () => {
     hangup = true;
     for (const s of [process.stdout, process.stderr]) s.on("error", () => {});
