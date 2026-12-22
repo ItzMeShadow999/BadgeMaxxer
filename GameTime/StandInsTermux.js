@@ -700,6 +700,7 @@ async function main() {
 
   const flushFinal = async () => {
     const game = state.queue[state.idx];
+    gw.setGame(null, 0);
     if (!game || !initialSent) return;
     const elapsed = Date.now() - lastBeatAt;
     const actOk = await postActivity(game, Math.max(1, elapsed / 1000), true);
@@ -718,6 +719,7 @@ async function main() {
   const shutdown = async () => {
     if (stopping) return;
     stopping = true;
+    wakeSleep();
     console.log();
     log("stand-in", `stopping after ${fmtDur(Date.now() - totalRunStart)}...`, C.yel);
     if (inflight) await inflight.catch(() => {});
@@ -731,6 +733,13 @@ async function main() {
   process.on("SIGTERM", shutdown);
   process.on("SIGHUP", shutdown);
   let changeRequested = false;
+  let wakeLoop = null;
+  const wakeSleep = () => { const f = wakeLoop; wakeLoop = null; if (f) f(); };
+  const waitLoop = (ms) => new Promise((res) => {
+    const t = setTimeout(() => { if (wakeLoop === done) wakeLoop = null; res(); }, ms);
+    const done = () => { clearTimeout(t); res(); };
+    wakeLoop = done;
+  });
   let cmdRl = null;
   const startCmdListener = () => {
     if (cmdRl) { try { cmdRl.close(); } catch {} cmdRl = null; }
@@ -740,6 +749,7 @@ async function main() {
       if (cmd === "change") {
         changeRequested = true;
         log("stand-in", "ending current session to pick a new game...", C.yel);
+        wakeSleep();
       }
     });
   };
@@ -796,7 +806,7 @@ async function main() {
       startCmdListener();
       continue;
     }
-    await sleep(5000);
+    await waitLoop(5000);
     if (stopping) break;
     const now = Date.now();
     const game = state.queue[state.idx];
