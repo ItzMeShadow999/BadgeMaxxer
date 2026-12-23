@@ -14,6 +14,7 @@ const STATE_DIR = process.env.GAMETIME_STATE_FILE ? path.dirname(process.env.GAM
 const CONFIG = {
   TOKEN: process.env.DISCORD_TOKEN || "",
   BADGEMAXXER_MODE: process.env.BADGEMAXXER_MODE === "1",
+  SESSION_FILE: path.join(__dirname, "..", "session.json"),
   CATALOG_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_catalog.json") : path.join(os.homedir(), ".toker-catalog.json"),
   STATE_FILE: process.env.GAMETIME_STATE_FILE || path.join(os.homedir(), ".toker-gametime2-state.json"),
   DEFAULT_GAMES: 3,                     // BadgeMaxxer Stand-ins default: 3 games
@@ -407,6 +408,29 @@ async function promptLogin() {
   return c.val;
 }
 
+function readMainSessionToken() {
+  if (!fs.existsSync(CONFIG.SESSION_FILE)) return "";
+  try {
+    const raw = fs.readFileSync(CONFIG.SESSION_FILE, "utf8").replace(/^\uFEFF/, "");
+    const data = JSON.parse(raw);
+    const stored = String((data && data.token) || "").trim();
+    if (!stored) return "";
+    if (/^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$/.test(stored)) return stored;
+    try {
+      const libDir = path.join(__dirname, "..", "lib");
+      return require("child_process").execFileSync(
+        "python3",
+        ["-c", 'import sys; sys.path.insert(0, sys.argv[1]); import secret_store; print(secret_store.reveal("token", sys.argv[2]) or "", end="")', libDir, stored],
+        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+      ).trim();
+    } catch {
+      return "";
+    }
+  } catch {
+    return "";
+  }
+}
+
 async function main() {
   if (typeof WebSocket === "undefined") {
     console.error("Node 22+ is required for built-in WebSocket support.");
@@ -420,14 +444,16 @@ async function main() {
     console.log(`${C.yel}  BadgeMaxxer · Mobile Stand-ins${C.off} ${C.dim}(1x real-time · 24h/day cap)${C.off}`);
     console.log(`${C.yel}  ────────────────────────────────────────────────────────────${C.off}`);
   }
-  const token = CONFIG.TOKEN.trim();
-  if (!token) {
-    log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
-    stopWakeLock();
-    process.exit(2);
-  }
+  let token = CONFIG.TOKEN.trim() || (!CONFIG.BADGEMAXXER_MODE ? readMainSessionToken() : "");
   let me = null;
   while (!me) {
+    if (!token && CONFIG.BADGEMAXXER_MODE) {
+      log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
+      stopWakeLock();
+      process.exit(2);
+    }
+    if (!token) token = await promptLogin();
+    if (!token) continue;
     let r;
     try {
       r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
@@ -443,10 +469,13 @@ async function main() {
     }
     if (r.ok) {
       me = await r.json();
-    } else {
+    } else if (CONFIG.BADGEMAXXER_MODE) {
       log("auth", `token rejected (HTTP ${r.status}), log in again in BadgeMaxxer`, C.red);
       stopWakeLock();
       process.exit(2);
+    } else {
+      log("auth", `token rejected (HTTP ${r.status})`, C.red);
+      token = "";
     }
   }
   let analyticsToken = me.analytics_token;
