@@ -674,6 +674,11 @@ async function main() {
       });
       if (!r.ok) {
         const errTxt = await r.text().catch(() => "");
+        if (r.status === 400 && errTxt.includes("40014") && actToken) {
+          log("activity", "activity token expired (40014), starting a fresh session...", C.yel);
+          actToken = null;
+          if (!closed) return await postActivity(game, durationSec, false);
+        }
         log("activity", `POST /activities -> HTTP ${r.status} ${errTxt.slice(0, 200)}`, C.red);
         return false;
       }
