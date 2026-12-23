@@ -14,10 +14,8 @@ const STATE_DIR = process.env.GAMETIME_STATE_FILE ? path.dirname(process.env.GAM
 const CONFIG = {
   TOKEN: process.env.DISCORD_TOKEN || "",
   BADGEMAXXER_MODE: process.env.BADGEMAXXER_MODE === "1",
-  TOKEN_FILE: path.join(os.homedir(), ".toker-token-2"),
   CATALOG_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_catalog.json") : path.join(os.homedir(), ".toker-catalog.json"),
   STATE_FILE: process.env.GAMETIME_STATE_FILE || path.join(os.homedir(), ".toker-gametime2-state.json"),
-  SAVE_TOKEN: process.env.BADGEMAXXER_MODE !== "1",
   DEFAULT_GAMES: 3,                     // BadgeMaxxer Stand-ins default: 3 games
   DEFAULT_HOURS_PER_GAME: 10,           // BadgeMaxxer Stand-ins default: 10h each
   STATUS: "online",                     // online | idle | dnd (never invisible, or Discord drops hours)
@@ -422,16 +420,14 @@ async function main() {
     console.log(`${C.yel}  BadgeMaxxer · Mobile Stand-ins${C.off} ${C.dim}(1x real-time · 24h/day cap)${C.off}`);
     console.log(`${C.yel}  ────────────────────────────────────────────────────────────${C.off}`);
   }
-  let token = CONFIG.TOKEN.trim() || (!CONFIG.BADGEMAXXER_MODE && fs.existsSync(CONFIG.TOKEN_FILE) ? fs.readFileSync(CONFIG.TOKEN_FILE, "utf8").trim() : "");
+  const token = CONFIG.TOKEN.trim();
+  if (!token) {
+    log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
+    stopWakeLock();
+    process.exit(2);
+  }
   let me = null;
   while (!me) {
-    if (!token && CONFIG.BADGEMAXXER_MODE) {
-      log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
-      stopWakeLock();
-      process.exit(2);
-    }
-    if (!token) token = await promptLogin();
-    if (!token) continue;
     let r;
     try {
       r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
@@ -447,16 +443,10 @@ async function main() {
     }
     if (r.ok) {
       me = await r.json();
-      if (CONFIG.SAVE_TOKEN && !CONFIG.BADGEMAXXER_MODE) {
-        try { fs.writeFileSync(CONFIG.TOKEN_FILE, token, { mode: 0o600 }); } catch {}
-      }
-    } else if (CONFIG.BADGEMAXXER_MODE) {
+    } else {
       log("auth", `token rejected (HTTP ${r.status}), log in again in BadgeMaxxer`, C.red);
       stopWakeLock();
       process.exit(2);
-    } else {
-      log("auth", `token rejected (HTTP ${r.status})`, C.red);
-      token = "";
     }
   }
   let analyticsToken = me.analytics_token;
