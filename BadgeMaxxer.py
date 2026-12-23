@@ -2150,8 +2150,6 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str, termin
     if "captcha_key" in body and body.get("captcha_sitekey"):
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             raise LoginFailed("Discord wants a captcha type this script cannot show, use the token option instead.", captcha=True)
-        if not can_open_browser():
-            raise LoginFailed("Discord wants a captcha and no browser can open here, use the token option instead.", captcha=True)
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
         if not solved:
