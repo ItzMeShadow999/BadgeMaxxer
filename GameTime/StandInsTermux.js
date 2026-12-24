@@ -15,6 +15,8 @@ const CONFIG = {
   TOKEN: process.env.DISCORD_TOKEN || "",
   BADGEMAXXER_MODE: process.env.BADGEMAXXER_MODE === "1",
   SESSION_FILE: path.join(__dirname, "..", "session.json"),
+  STANDINS_TOKEN_FILE: path.join(__dirname, "StandInsTermuxToken.json"),
+  LOGIN_SCRIPT: path.join(__dirname, "standins_login.py"),
   CATALOG_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_catalog.json") : path.join(os.homedir(), ".toker-catalog.json"),
   STATE_FILE: process.env.GAMETIME_STATE_FILE || path.join(os.homedir(), ".toker-gametime2-state.json"),
   DEFAULT_GAMES: 3,                     // BadgeMaxxer Stand-ins default: 3 games
@@ -24,7 +26,7 @@ const CONFIG = {
   INITIAL_DELAY_MS: 15 * 1000,          // wait 15s after launch before initial heartbeat
   BADGE_POLL_MS: 25 * 60 * 1000,        // check /users/@me/badges every 25 min
   WAKE_LOCK: true,
-  LOCALE: "en-US",
+  LOCALE: "en-GB",
   DESKTOP_PROFILE_URL: "https://cordapi.dolfi.es/api/v2/properties/windows",
   DESKTOP_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_desktop.json") : path.join(os.homedir(), ".toker-desktop.json"),
   DESKTOP_CACHE_H: 24,
@@ -258,177 +260,38 @@ function createGateway(token) {
 }
 
 
-const LOGIN_TOKEN_SNIPPET = "copy(((w=webpackChunkdiscord_app).push([[Symbol()],{},o=>{try{Object.values(o.c).some(e=>e.exports?.setToken&&(w.t=e.exports.getToken()))}catch{}}]),w.t))";
-const LOGIN_TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$/;
-const LOGIN_PASTE_NOISE = /\x1b\[20[01]~|[\u200b-\u200d\u2060\ufeff]/g;
-const loginUnq = (v) => String(v).replace(/^["'`\s]+|["'`\s]+$/g, "");
-const loginSnow = (t) => { try { return Buffer.from(String(t).split(".")[0], "base64").toString("utf8"); } catch { return ""; } };
-const PY_HTTP = [
-  "import json, sys, urllib.request, urllib.error",
-  "p = json.loads(sys.stdin.read())",
-  "b = p.get('body')",
-  "data = b.encode('utf-8') if b is not None else None",
-  "req = urllib.request.Request(p['url'], data=data, method=p.get('method','GET'), headers=p.get('headers') or {})",
-  "try:",
-  "    with urllib.request.urlopen(req, timeout=int(p.get('timeout',20))) as r:",
-  "        raw, st, ck = r.read().decode('utf-8','replace'), r.status, r.headers.get_all('Set-Cookie') or []",
-  "except urllib.error.HTTPError as e:",
-  "    raw, st, ck = e.read().decode('utf-8','replace'), e.code, e.headers.get_all('Set-Cookie') or []",
-  "print(json.dumps({'status': st, 'raw': raw, 'setCookie': ck}))",
-].join("\n");
-let _pyBin;
-function findPy() {
-  if (_pyBin !== undefined) return _pyBin;
-  const { execFileSync } = require("child_process");
-  for (const bin of ["python3", "python"]) {
-    try { execFileSync(bin, ["--version"], { stdio: "ignore", timeout: 2000 }); return (_pyBin = bin); } catch {}
+function findPython() {
+  for (const bin of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    try {
+      const r = require("child_process").spawnSync(bin, ["--version"], { stdio: "ignore" });
+      if (r.status === 0) return bin;
+    } catch {}
   }
-  return (_pyBin = null);
-}
-function cleanLoginToken(raw) {
-  let v = loginUnq(String(raw).replace(LOGIN_PASTE_NOISE, ""));
-  v = loginUnq(v.replace(/^(authorization\s*:\s*|bearer\s+)/i, ""));
-  if (v.includes("webpackChunk") || v.startsWith("copy(")) return { err: "that is the console snippet, not the token. run it in the discord console first, then paste the token it copied" };
-  if (!LOGIN_TOKEN_SHAPE.test(v) || !/^\d+$/.test(loginSnow(v))) return { err: "that does not look like a discord token (three parts separated by dots, no spaces)" };
-  return { val: v };
-}
-function askHidden(q) {
-  if (process.stdin.isTTY) process.stdin.setRawMode(false);
-  return new Promise((res) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const orig = rl._writeToOutput.bind(rl);
-    let hide = false;
-    rl._writeToOutput = (c) => { if (!hide) orig(c); };
-    rl.question(q, (a) => { hide = false; rl.close(); process.stdout.write("\n"); res(a.trim()); });
-    hide = true;
-  });
-}
-function writeClip(text) {
-  const tries = process.platform === "win32" ? ["clip"] : process.platform === "darwin" ? ["pbcopy"] : ["termux-clipboard-set", "wl-copy", "xclip -selection clipboard", "xsel --clipboard --input"];
-  for (const cmd of tries) { try { execSync(cmd, { input: text, stdio: ["pipe", "ignore", "ignore"], timeout: 3000 }); return true; } catch {} }
-  return false;
-}
-function openUrl(url) {
-  try {
-    const [cmd, args] = process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : process.platform === "darwin" ? ["open", [url]] : process.env.TERMUX_VERSION ? ["termux-open-url", [url]] : ["xdg-open", [url]];
-    const pr = spawn(cmd, args, { stdio: "ignore", detached: true, windowsHide: true }); pr.on("error", () => {}); pr.unref();
-  } catch {}
-}
-function httpReq(method, url, headers, body, timeoutMs = 20000) {
-  const py = findPy();
-  if (py) {
-    const out = require("child_process").execFileSync(py, ["-c", PY_HTTP], {
-      input: JSON.stringify({ method, url, headers, body: body ?? null, timeout: Math.ceil(timeoutMs / 1000) }),
-      encoding: "utf8", timeout: timeoutMs + 5000, maxBuffer: 4 * 1024 * 1024,
-    });
-    const res = JSON.parse(out);
-    let json = {}; try { json = JSON.parse(res.raw); } catch {}
-    return Promise.resolve({ status: res.status, setCookie: res.setCookie || [], body: json && typeof json === "object" && !Array.isArray(json) ? json : {} });
-  }
-  return new Promise((resolve, reject) => {
-    const u = new URL(url), data = body != null ? Buffer.from(body) : null, h = Object.assign({}, headers);
-    if (data) h["content-length"] = String(data.length);
-    const req = require("https").request({ hostname: u.hostname, path: u.pathname + u.search, method, headers: h, timeout: timeoutMs }, (res) => {
-      let raw = ""; res.on("data", (c) => (raw += c));
-      res.on("end", () => { let json = {}; try { json = JSON.parse(raw); } catch {} resolve({ status: res.statusCode, setCookie: res.headers["set-cookie"] || [], body: json && typeof json === "object" && !Array.isArray(json) ? json : {} }); });
-    });
-    req.on("timeout", () => req.destroy(new Error("timeout"))); req.on("error", reject);
-    if (data) req.write(data); req.end();
-  });
-}
-function loginErrText(status, body) {
-  const out = [], walk = (n) => { if (Array.isArray(n)) n.forEach(walk); else if (n && typeof n === "object") { if (typeof n.message === "string" && n.message) out.push(n.message); Object.values(n).forEach((v) => v && typeof v === "object" && walk(v)); } };
-  walk((body && body.errors) || {});
-  const t = [...new Set(out)].join("; ") || String((body && body.message) || "");
-  if (status === 429) return body && body.retry_after ? "rate limited, wait " + Math.ceil(body.retry_after) + "s" : "rate limited";
-  return t || (status === 403 ? "blocked (HTTP 403, cloudflare). try pasting a token" : "refused (HTTP " + status + ")");
-}
-function solveCaptcha(sitekey, rqdata, timeoutMs = 240000) {
-  return new Promise((resolve) => {
-    const js = (v) => JSON.stringify(v).replace(/<\//g, "<\\/");
-    const page = Buffer.from("<!doctype html><meta charset=utf-8><title>Captcha</title><body style=\"font-family:sans-serif;background:#111;color:#eee;display:flex;align-items:center;justify-content:center;height:100vh;margin:0\"><div><div id=c></div><p id=m>Solve the captcha.</p></div><script>var KEY=" + js(sitekey) + ",DATA=" + js(rqdata || "") + ";function ready(){var id=hcaptcha.render('c',{sitekey:KEY,theme:'dark',callback:function(t){fetch('/token',{method:'POST',body:JSON.stringify({token:t})}).then(function(){document.getElementById('m').textContent='Done, you can close this tab.'})}});if(DATA){try{hcaptcha.setData(id,{rqdata:DATA})}catch(e){}}}</script><script src=\"https://js.hcaptcha.com/1/api.js?render=explicit&onload=ready\" async defer></script>");
-    let done = false, timer = null;
-    const srv = require("http").createServer((req, res) => {
-      if (req.method === "POST" && req.url === "/token") { let d = ""; req.on("data", (c) => { if (d.length < 16384) d += c; }); req.on("end", () => { res.writeHead(204); res.end(); try { const t = String(JSON.parse(d).token || ""); if (t) fin(t); } catch {} }); return; }
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-length": page.length }); res.end(page);
-    });
-    const fin = (tok) => { if (done) return; done = true; clearTimeout(timer); try { srv.close(); } catch {} resolve(tok || ""); };
-    srv.on("error", () => fin(""));
-    srv.listen(0, "127.0.0.1", () => { const url = "http://127.0.0.1:" + srv.address().port + "/"; log("login", "captcha: open " + url + " in a browser", C.yel); openUrl(url); timer = setTimeout(() => fin(""), timeoutMs); });
-  });
-}
-async function emailLogin() {
-  log("login", "email/password go to discord only and are never saved (only the token is saved)", C.dim);
-  const email = await ask("Email: "); if (!email) return "";
-  const password = await askHidden("Password (hidden): "); if (!password) return "";
-  log("login", "logging in...");
-  const sp = superPropsObj();
-  const base = { "content-type": "application/json", origin: "https://discord.com", referer: "https://discord.com/login", "user-agent": sp.browser_user_agent, "x-super-properties": Buffer.from(JSON.stringify(sp)).toString("base64"), "x-discord-locale": CONFIG.LOCALE, "accept-language": "en-US,en;q=0.9" };
-  try { const cr = await httpReq("GET", "https://discord.com/app", { "user-agent": sp.browser_user_agent }, null, 15000); const ck = cr.setCookie.map((c) => c.split(";")[0].trim()).filter((c) => c.includes("=")).join("; "); if (ck) base.cookie = ck; } catch {}
-  try { const fh = Object.assign({}, base); delete fh["content-type"]; const fr = await httpReq("GET", API + "/experiments", fh, null, 15000); if (fr.body && fr.body.fingerprint) base["x-fingerprint"] = String(fr.body.fingerprint); } catch {}
-  const payload = { login: email, password, undelete: false, login_source: null, gift_code_sku_id: null };
-  let r; try { r = await httpReq("POST", API + "/auth/login", base, JSON.stringify(payload)); } catch (e) { log("login", "network error: " + e.message, C.red); return ""; }
-  if (r.body && "captcha_key" in r.body && r.body.captcha_sitekey) {
-    if (String(r.body.captcha_service || "hcaptcha") !== "hcaptcha") { log("login", "unsupported captcha, paste a token instead", C.red); return ""; }
-    const solved = await solveCaptcha(String(r.body.captcha_sitekey), String(r.body.captcha_rqdata || "")); if (!solved) { log("login", "captcha timed out", C.red); return ""; }
-    const extra = { "x-captcha-key": solved }; if (r.body.captcha_rqtoken) extra["x-captcha-rqtoken"] = String(r.body.captcha_rqtoken);
-    try { r = await httpReq("POST", API + "/auth/login", Object.assign({}, base, extra), JSON.stringify(payload)); } catch (e) { log("login", "network error: " + e.message, C.red); return ""; }
-  }
-  if (r.body && r.body.mfa && r.body.ticket) {
-    if (!r.body.totp) { log("login", "2FA without authenticator app (SMS/key) unsupported, paste a token", C.red); return ""; }
-    const ticket = String(r.body.ticket); let ok = false;
-    for (let i = 0; i < 3; i++) {
-      const code = (await ask("2FA code (6 digits): ")).replace(/\D/g, "");
-      if (code.length !== 6) { log("login", "must be 6 digits", C.red); continue; }
-      try { r = await httpReq("POST", API + "/auth/mfa/totp", base, JSON.stringify({ code, ticket, login_source: null, gift_code_sku_id: null })); } catch (e) { log("login", "network error: " + e.message, C.red); return ""; }
-      if (r.body && r.body.token) { ok = true; break; }
-      log("login", loginErrText(r.status, r.body), C.red);
-    }
-    if (!ok) return "";
-  }
-  const raw = String((r.body && r.body.token) || "");
-  if (!raw) { log("login", loginErrText(r.status, r.body), C.red); return ""; }
-  const c = cleanLoginToken(raw); if (!c.val) { log("login", c.err, C.red); return ""; }
-  log("login", "logged in, token received", C.grn);
-  return c.val;
-}
-async function promptLogin() {
-  console.log("\nLog in:\n  [1] Email and password\n  [2] Paste a token\n  [3] Get token from console snippet");
-  const pick = (await ask("Pick # [1]: ")) || "1";
-  if (pick === "1") return await emailLogin();
-  if (pick === "3") {
-    console.log(writeClip(LOGIN_TOKEN_SNIPPET)
-      ? "Snippet copied. Open Discord in a browser -> F12 -> Console -> paste (type 'allow pasting' if asked), then paste the token below."
-      : "Copy this snippet, run it in Discord browser Console (F12 -> Console), then paste the token below:\n" + LOGIN_TOKEN_SNIPPET);
-  }
-  const raw = await ask("Paste Discord token: ");
-  if (!raw) return "";
-  const c = cleanLoginToken(raw);
-  if (!c.val) { log("login", c.err, C.red); return ""; }
-  return c.val;
+  return process.platform === "win32" ? "python" : "python3";
 }
 
-function readMainSessionToken() {
-  if (!fs.existsSync(CONFIG.SESSION_FILE)) return "";
+function readTokenViaPython(filePath) {
+  if (!fs.existsSync(filePath)) return "";
   try {
-    const raw = fs.readFileSync(CONFIG.SESSION_FILE, "utf8").replace(/^\uFEFF/, "");
-    const data = JSON.parse(raw);
-    const stored = String((data && data.token) || "").trim();
-    if (!stored) return "";
-    if (/^[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{20,}$/.test(stored)) return stored;
-    try {
-      const libDir = path.join(__dirname, "..", "lib");
-      return require("child_process").execFileSync(
-        "python3",
-        ["-c", 'import sys; sys.path.insert(0, sys.argv[1]); import secret_store; print(secret_store.reveal("token", sys.argv[2]) or "", end="")', libDir, stored],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
-      ).trim();
-    } catch {
-      return "";
-    }
+    const r = require("child_process").spawnSync(
+      findPython(),
+      [CONFIG.LOGIN_SCRIPT, "--read", filePath],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
+    );
+    return r.status === 0 ? String(r.stdout || "").trim() : "";
   } catch {
     return "";
   }
+}
+
+function runPythonLogin() {
+  const r = require("child_process").spawnSync(
+    findPython(),
+    [CONFIG.LOGIN_SCRIPT, "--out", CONFIG.STANDINS_TOKEN_FILE],
+    { stdio: "inherit" }
+  );
+  if (r.status !== 0) return "";
+  return readTokenViaPython(CONFIG.STANDINS_TOKEN_FILE);
 }
 
 async function main() {
@@ -444,16 +307,35 @@ async function main() {
     console.log(`${C.yel}  BadgeMaxxer · Mobile Stand-ins${C.off} ${C.dim}(1x real-time · 24h/day cap)${C.off}`);
     console.log(`${C.yel}  ────────────────────────────────────────────────────────────${C.off}`);
   }
-  let token = CONFIG.TOKEN.trim() || (!CONFIG.BADGEMAXXER_MODE ? readMainSessionToken() : "");
+  const candidates = [];
+  if (CONFIG.TOKEN.trim()) candidates.push({ label: "DISCORD_TOKEN", value: CONFIG.TOKEN.trim() });
+  if (!CONFIG.BADGEMAXXER_MODE) {
+    const mainTok = readTokenViaPython(CONFIG.SESSION_FILE);
+    if (mainTok) candidates.push({ label: "session.json", value: mainTok });
+    const ownTok = readTokenViaPython(CONFIG.STANDINS_TOKEN_FILE);
+    if (ownTok && ownTok !== mainTok) candidates.push({ label: "StandInsTermuxToken.json", value: ownTok });
+  }
+
+  let token = "";
   let me = null;
+  let idx = 0;
   while (!me) {
-    if (!token && CONFIG.BADGEMAXXER_MODE) {
-      log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
-      stopWakeLock();
-      process.exit(2);
+    if (!token) {
+      if (idx < candidates.length) {
+        token = candidates[idx++].value;
+      } else if (CONFIG.BADGEMAXXER_MODE) {
+        log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
+        stopWakeLock();
+        process.exit(2);
+      } else {
+        token = runPythonLogin();
+        if (!token) {
+          log("auth", "login cancelled or failed", C.red);
+          stopWakeLock();
+          process.exit(2);
+        }
+      }
     }
-    if (!token) token = await promptLogin();
-    if (!token) continue;
     let r;
     try {
       r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
@@ -474,7 +356,7 @@ async function main() {
       stopWakeLock();
       process.exit(2);
     } else {
-      log("auth", `token rejected (HTTP ${r.status})`, C.red);
+      log("auth", `token rejected (HTTP ${r.status}), trying next source`, C.yel);
       token = "";
     }
   }
