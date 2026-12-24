@@ -23,9 +23,13 @@ from typing import Any
 GAME_TIME_DIR = Path(__file__).resolve().parent
 REPO_ROOT = GAME_TIME_DIR.parent
 LIB_DIR = REPO_ROOT / "lib"
-DEFAULT_TOKEN_FILE = GAME_TIME_DIR / "StandInsTermuxToken.json"
+MAIN_SESSION_FILE = REPO_ROOT / "session.json"
+ACCOUNTS_DIR = GAME_TIME_DIR / "accounts"
+LAST_ACCOUNT_FILE = ACCOUNTS_DIR / ".last"
+LEGACY_TOKEN_FILE = GAME_TIME_DIR / "StandInsTermuxToken.json"
 
 UPSTREAM_METRICS_URL = "https://cordapi.dolfi.es/api/v2/properties/windows"
+DISCORD_USERS_ME_URL = "https://discord.com/api/v9/users/@me"
 DISCORD_LOGIN_URL = "https://discord.com/api/v9/auth/login"
 DISCORD_MFA_URL = "https://discord.com/api/v9/auth/mfa/totp"
 DISCORD_EXPERIMENTS_URL = "https://discord.com/api/v9/experiments"
@@ -76,6 +80,24 @@ def clean_token(raw: str) -> tuple[str, str]:
         return "", "That does not look like a Discord token (three dot-separated parts, no spaces)."
     return val, ""
 
+def _write_json_secure(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        if os.name != "nt":
+            os.fchmod(fh.fileno(), 0o600)
+        json.dump(data, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    ss = _load_secret_store()
+    if os.name == "nt" and ss is not None:
+        try:
+            ss.restrict_file(tmp, force=True)
+        except Exception:
+            pass
+    os.replace(tmp, path)
+
 def read_token_file(path: Path) -> str:
     if not path.is_file():
         return ""
@@ -98,37 +120,79 @@ def read_token_file(path: Path) -> str:
     val, _ = clean_token(stored)
     return val
 
-def save_token_file(path: Path, token: str) -> None:
-    existing: dict[str, Any] = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8-sig"))
-            if isinstance(loaded, dict):
-                existing = loaded
-        except Exception:
-            pass
+def save_account(user_id: str, username: str, token: str) -> Path:
+    ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+    path = ACCOUNTS_DIR / f"{user_id}.json"
     stored = token
     ss = _load_secret_store()
     if ss is not None:
         try:
-            stored = ss.protect("token", token, path.stem)
+            stored = ss.protect("token", token, f"gametime_{user_id}")
         except Exception:
             stored = token
-    existing["token"] = stored
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        if os.name != "nt":
-            os.fchmod(fh.fileno(), 0o600)
-        json.dump(existing, fh, indent=2)
-        fh.flush()
-        os.fsync(fh.fileno())
-    if os.name == "nt" and ss is not None:
+    _write_json_secure(path, {"id": user_id, "username": username, "token": stored})
+    LAST_ACCOUNT_FILE.write_text(user_id, encoding="utf-8")
+    return path
+
+def delete_account(user_id: str) -> None:
+    path = ACCOUNTS_DIR / f"{user_id}.json"
+    ss = _load_secret_store()
+    if ss is not None:
         try:
-            ss.restrict_file(tmp, force=True)
+            ss.discard("token", f"gametime_{user_id}")
         except Exception:
             pass
-    os.replace(tmp, path)
+    for target in (path, ACCOUNTS_DIR / f"{user_id}.state.json"):
+        try:
+            target.unlink()
+        except OSError:
+            pass
+    if LAST_ACCOUNT_FILE.is_file() and LAST_ACCOUNT_FILE.read_text(encoding="utf-8").strip() == user_id:
+        try:
+            LAST_ACCOUNT_FILE.unlink()
+        except OSError:
+            pass
+
+def list_accounts() -> list[dict[str, str]]:
+    if not ACCOUNTS_DIR.is_dir():
+        return []
+    out: list[dict[str, str]] = []
+    for p in sorted(ACCOUNTS_DIR.glob("*.json")):
+        if p.name.endswith(".state.json"):
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        uid = str(data.get("id") or p.stem).strip()
+        if not uid.isdigit():
+            continue
+        tok = read_token_file(p)
+        if not tok:
+            continue
+        out.append({"id": uid, "username": str(data.get("username") or uid), "token": tok})
+    return out
+
+def fetch_me(token: str, props_b64: str) -> dict[str, Any] | None:
+    req = urllib.request.Request(
+        DISCORD_USERS_ME_URL,
+        headers={
+            "authorization": token,
+            "user-agent": USER_AGENT_IDENTIFIER,
+            "x-super-properties": props_b64,
+            "x-discord-locale": CLIENT_LOCALE,
+            "x-discord-timezone": CLIENT_TIMEZONE,
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
 
 def generate_fallback_properties() -> dict[str, Any]:
     return {
@@ -346,46 +410,113 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str) -> str
         raise RuntimeError(f"Unexpected token format: {problem}")
     return val
 
-def prompt_interactive() -> str:
-    print("\nLog in (BadgeMaxxer Python helper):")
+def prompt_add_account(props_b64: str) -> dict[str, str] | None:
+    print("\nAdd account:")
     print("  [1] Email and password")
     print("  [2] Paste a token")
     print("  [3] Show Discord console snippet, then paste token")
     choice = (input("Pick # [1]: ").strip() or "1")
+    token = ""
     if choice == "1":
-        props_b64 = assemble_super_properties()
         cookie = fetch_base_cookies()
         for _ in range(3):
             email = input("  email: ").strip()
             if not email:
-                return ""
+                return None
             password = getpass.getpass("  password: ")
             if not password:
-                return ""
+                return None
             print("  · logging in...", flush=True)
             try:
-                return discord_login(email, password, props_b64, cookie)
+                token = discord_login(email, password, props_b64, cookie)
+                break
             except Exception as exc:
                 print(f"  ✗ login · {exc}", flush=True)
             finally:
                 password = ""
-        return ""
-    if choice == "3":
-        print(f"\nRun this in Discord browser console (F12 -> Console):\n  {TOKEN_SNIPPET}\n")
-    for _ in range(3):
-        raw = getpass.getpass("  token: ")
-        if not raw.strip():
-            return ""
-        val, problem = clean_token(raw)
-        if val:
-            return val
-        print(f"  ✗ token · {problem}", flush=True)
-    return ""
+    else:
+        if choice == "3":
+            print(f"\nRun this in Discord browser console (F12 -> Console):\n  {TOKEN_SNIPPET}\n")
+        for _ in range(3):
+            raw = getpass.getpass("  token: ")
+            if not raw.strip():
+                return None
+            val, problem = clean_token(raw)
+            if val:
+                token = val
+                break
+            print(f"  ✗ token · {problem}", flush=True)
+    if not token:
+        return None
+    me = fetch_me(token, props_b64)
+    if not me or not me.get("id"):
+        print("  ✗ login · token rejected by Discord", flush=True)
+        return None
+    uid = str(me["id"])
+    uname = str(me.get("global_name") or me.get("username") or uid)
+    save_account(uid, uname, token)
+    print(f"  ✓ account · saved {uname} ({uid})", flush=True)
+    return {"id": uid, "username": uname, "token": token}
+
+def _import_if_valid(path: Path, props_b64: str) -> dict[str, str] | None:
+    tok = read_token_file(path)
+    if not tok:
+        return None
+    me = fetch_me(tok, props_b64)
+    if not me or not me.get("id"):
+        return None
+    uid = str(me["id"])
+    uname = str(me.get("global_name") or me.get("username") or uid)
+    save_account(uid, uname, tok)
+    return {"id": uid, "username": uname, "token": tok}
+
+def pick_account(props_b64: str) -> dict[str, str] | None:
+    if not list_accounts():
+        for src in (MAIN_SESSION_FILE, LEGACY_TOKEN_FILE):
+            imported = _import_if_valid(src, props_b64)
+            if imported:
+                print(f"  · imported {imported['username']} from {src.name}", flush=True)
+                break
+
+    while True:
+        accounts = list_accounts()
+        if not accounts:
+            return prompt_add_account(props_b64)
+        last_id = LAST_ACCOUNT_FILE.read_text(encoding="utf-8").strip() if LAST_ACCOUNT_FILE.is_file() else ""
+        default_idx = next((i + 1 for i, a in enumerate(accounts) if a["id"] == last_id), 1)
+        print("\nStand-ins accounts:")
+        for i, a in enumerate(accounts, 1):
+            mark = " (last)" if a["id"] == last_id else ""
+            print(f"  [{i}] {a['username']} ({a['id']}){mark}")
+        print("  [a] Add account")
+        print("  [d] Forget account")
+        raw = (input(f"Pick [{default_idx}]: ").strip().lower() or str(default_idx))
+        if raw == "a":
+            acc = prompt_add_account(props_b64)
+            if acc:
+                return acc
+            continue
+        if raw == "d":
+            num = input("  Number to forget: ").strip()
+            if num.isdigit() and 1 <= int(num) <= len(accounts):
+                target = accounts[int(num) - 1]
+                delete_account(target["id"])
+                print(f"  ✓ removed {target['username']}", flush=True)
+            continue
+        if raw.isdigit() and 1 <= int(raw) <= len(accounts):
+            chosen = accounts[int(raw) - 1]
+            me = fetch_me(chosen["token"], props_b64)
+            if not me:
+                print(f"  ✗ token for {chosen['username']} was rejected — please log in again.", flush=True)
+                delete_account(chosen["id"])
+                continue
+            LAST_ACCOUNT_FILE.write_text(chosen["id"], encoding="utf-8")
+            return chosen
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="BadgeMaxxer login helper for StandInsTermux.js")
-    parser.add_argument("--read", help="Read and reveal token from a JSON session file and print it to stdout")
-    parser.add_argument("--out", default=str(DEFAULT_TOKEN_FILE), help="Where to save the token JSON")
+    parser = argparse.ArgumentParser(description="Multi-account login helper for GameTime/StandInsTermux.js")
+    parser.add_argument("--read", help="Read and reveal token from a JSON file and print to stdout")
+    parser.add_argument("--pick", help="Run interactive account picker and write {id, username, token, state_file} to this JSON path")
     args = parser.parse_args()
 
     if args.read:
@@ -395,16 +526,19 @@ def main() -> int:
             return 0
         return 1
 
+    props_b64 = assemble_super_properties()
     try:
-        token = prompt_interactive()
+        chosen = pick_account(props_b64)
     except (EOFError, KeyboardInterrupt):
         return 1
-    if not token:
+    if not chosen:
         return 1
 
-    out_path = Path(args.out).expanduser()
-    save_token_file(out_path, token)
-    print(f"  ✓ login · Saved token to {out_path}", flush=True)
+    state_file = str(ACCOUNTS_DIR / f"{chosen['id']}.state.json")
+    if args.pick:
+        _write_json_secure(Path(args.pick), {**chosen, "state_file": state_file})
+    else:
+        print(f"  ✓ ready · {chosen['username']} ({chosen['id']}) · state: {state_file}", flush=True)
     return 0
 
 if __name__ == "__main__":
