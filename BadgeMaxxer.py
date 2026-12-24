@@ -2268,9 +2268,6 @@ def join_support_server(state: AccountSessionState, super_props: str, terminal) 
         if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
             terminal.warning("support", f"unsupported captcha type, join manually: {SUPPORT_INVITE_URL}")
             return
-        if not can_open_browser():
-            terminal.warning("support", f"Discord wants a captcha and no browser can open here, join manually: {SUPPORT_INVITE_URL}")
-            return
         terminal.log("Discord wants a captcha, opening only the captcha ...")
         token = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), terminal)
         if not token:
