@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,156 @@ import uuid
 import webbrowser
 from pathlib import Path
 from typing import Any
+
+_USE_COLOR = sys.stdout.isatty() and not os.environ.get("NO_COLOR")
+ANSI_RESET = "\x1b[0m" if _USE_COLOR else ""
+GOLD = "\x1b[38;2;237;203;64m" if _USE_COLOR else ""
+GOLD_BOLD = "\x1b[1;38;2;237;203;64m" if _USE_COLOR else ""
+GOLD_DIM = "\x1b[38;2;201;164;14m" if _USE_COLOR else ""
+MUTED = "\x1b[90m" if _USE_COLOR else ""
+GREEN = "\x1b[92m" if _USE_COLOR else ""
+RED = "\x1b[91m" if _USE_COLOR else ""
+WHITE = "\x1b[37m" if _USE_COLOR else ""
+ESC_SEQ_TIMEOUT = 0.05
+
+def _ansi_strip(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+def _ui_info(msg: str) -> None:
+    print(f"  {MUTED}·{ANSI_RESET} {msg}", flush=True)
+
+def _ui_ok(msg: str) -> None:
+    print(f"  {GREEN}✓{ANSI_RESET} {msg}", flush=True)
+
+def _ui_err(msg: str) -> None:
+    print(f"  {RED}✗{ANSI_RESET} {msg}", flush=True)
+
+def _draw_header(subtitle: str = "Stand-ins · Multi-account") -> None:
+    cols = shutil.get_terminal_size((60, 24)).columns
+    width = max(28, min(56, cols - 4))
+    rule = "─" * width
+    print()
+    print(f"  {GOLD_BOLD}BadgeMaxxer{ANSI_RESET}  {MUTED}{subtitle}{ANSI_RESET}")
+    print(f"  {GOLD_DIM}{rule}{ANSI_RESET}")
+
+def _prompt_text(label: str) -> str:
+    return input(f"  {GOLD}›{ANSI_RESET} {label}").strip()
+
+def _prompt_secret(label: str) -> str:
+    return getpass.getpass(f"  {GOLD}›{ANSI_RESET} {label}")
+
+def _read_key() -> str:
+    if os.name == "nt":
+        import msvcrt
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):
+            nxt = msvcrt.getwch()
+            return {"H": "up", "P": "down", "M": "right", "K": "left"}.get(nxt, "")
+        if ch in ("\r", "\n"):
+            return "enter"
+        if ch == "\x03":
+            raise KeyboardInterrupt
+        if ch == "\x1b":
+            return "esc"
+        return ch.lower()
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    try:
+        tty.setraw(fd)
+        raw = os.read(fd, 1)
+        if raw and raw[0] >= 0xC0:
+            need = 1 if raw[0] < 0xE0 else 2 if raw[0] < 0xF0 else 3
+            while need and select.select([fd], [], [], ESC_SEQ_TIMEOUT)[0]:
+                raw += os.read(fd, 1)
+                need -= 1
+        ch = raw.decode("utf-8", "ignore")
+        if raw and not ch:
+            return ""
+        if ch == "\x1b":
+            seq = ""
+            while len(seq) < 2 and select.select([fd], [], [], ESC_SEQ_TIMEOUT)[0]:
+                part = os.read(fd, 1)
+                if not part:
+                    break
+                seq += part.decode("utf-8", "ignore")
+            if not seq:
+                return "esc"
+            return {"[A": "up", "[B": "down", "[C": "right", "[D": "left", "OA": "up", "OB": "down"}.get(seq, "")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+    if not ch:
+        return "esc"
+    if ch in ("\r", "\n"):
+        return "enter"
+    if ch == "\x03":
+        raise KeyboardInterrupt
+    return ch.lower()
+
+def arrow_menu(title: str, options: list[str], start: int = 0, allow_back: bool = True) -> int | None:
+    n = len(options)
+    if n == 0:
+        return None
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(f"  {title}")
+        for i, opt in enumerate(options, 1):
+            print(f"    {i}. {_ansi_strip(opt)}")
+        raw = input("  › ").strip()
+        return int(raw) - 1 if raw.isdecimal() and 1 <= int(raw) <= n else None
+
+    sel = start if 0 <= start < n else 0
+    rows = shutil.get_terminal_size((80, 24)).lines
+    view = min(n, max(3, rows - 6))
+    off = max(0, min(sel - view // 2, n - view))
+    hint = "↑/↓ move · enter select" + (" · esc back" if allow_back else "")
+
+    def paint(first: bool) -> None:
+        buf: list[str] = []
+        if not first:
+            buf.append(f"\x1b[{view}A")
+        room = max(20, shutil.get_terminal_size((80, 24)).columns - 8)
+        for i in range(off, off + view):
+            plain = _ansi_strip(options[i])
+            opt = options[i] if len(plain) <= room else plain[: room - 1] + "…"
+            more = ""
+            if view < n:
+                if i == off and off > 0:
+                    more = f" {MUTED}▲{ANSI_RESET}"
+                elif i == off + view - 1 and off + view < n:
+                    more = f" {MUTED}▼{ANSI_RESET}"
+            if i == sel:
+                buf.append(f"\r\x1b[2K   {GOLD_BOLD}› {opt}{ANSI_RESET}{more}\n")
+            else:
+                buf.append(f"\r\x1b[2K     {WHITE}{opt}{ANSI_RESET}{more}\n")
+        sys.stdout.write("".join(buf))
+        sys.stdout.flush()
+
+    sys.stdout.write("\x1b[?25l")
+    sys.stdout.write(f"\n  {GOLD_BOLD}{title}{ANSI_RESET}  {MUTED}{hint}{ANSI_RESET}\n")
+    paint(True)
+    try:
+        while True:
+            key = _read_key()
+            if key in ("up", "k"):
+                sel = (sel - 1) % n
+            elif key in ("down", "j"):
+                sel = (sel + 1) % n
+            elif key == "enter":
+                return sel
+            elif key in ("esc", "q") and allow_back:
+                return None
+            else:
+                continue
+            if sel < off:
+                off = sel
+            elif sel >= off + view:
+                off = sel - view + 1
+            paint(False)
+    finally:
+        sys.stdout.write("\x1b[?25h")
+        sys.stdout.flush()
+
 
 GAME_TIME_DIR = Path(__file__).resolve().parent
 REPO_ROOT = GAME_TIME_DIR.parent
@@ -299,7 +450,7 @@ def solve_captcha_locally(sitekey: str, rqdata: str = "", timeout: float = 240.0
     url = f"http://127.0.0.1:{port}/"
     opened = _open_url(url)
     where = "opened in your browser" if opened else "open it in a browser on this device"
-    print(f"  · Captcha page: {url} ({where}, waiting up to {int(timeout)}s)", flush=True)
+    _ui_info(f"Captcha page: {GOLD}{url}{ANSI_RESET} {MUTED}({where}, waiting up to {int(timeout)}s){ANSI_RESET}")
     deadline = time.time() + timeout
     while time.time() < deadline and not result.get("token"):
         time.sleep(0.3)
@@ -391,14 +542,14 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str) -> str
             raise RuntimeError("Non-TOTP 2FA is not supported; use the token option.")
         ticket = str(body["ticket"])
         for _ in range(3):
-            code = re.sub(r"\D", "", input("  2FA code: "))
+            code = re.sub(r"\D", "", _prompt_text("2FA code: "))
             if len(code) != 6:
-                print("  ✗ 2FA code must be 6 digits.")
+                _ui_err("2FA code must be 6 digits.")
                 continue
             status, body = post(DISCORD_MFA_URL, {"code": code, "ticket": ticket, "login_source": None, "gift_code_sku_id": None})
             if body.get("token"):
                 break
-            print(f"  ✗ {_login_error_text(status, body)}")
+            _ui_err(_login_error_text(status, body))
         else:
             raise RuntimeError("2FA code was not accepted.")
 
@@ -411,51 +562,59 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str) -> str
     return val
 
 def prompt_add_account(props_b64: str) -> dict[str, str] | None:
-    print("\nAdd account:")
-    print("  [1] Email and password")
-    print("  [2] Paste a token")
-    print("  [3] Show Discord console snippet, then paste token")
-    choice = (input("Pick # [1]: ").strip() or "1")
+    idx = arrow_menu(
+        "Add account",
+        [
+            "Email and password",
+            "Paste a token",
+            "Show Discord console snippet, then paste token",
+        ],
+        start=0,
+    )
+    if idx is None:
+        return None
+    choice = str(idx + 1)
     token = ""
     if choice == "1":
         cookie = fetch_base_cookies()
         for _ in range(3):
-            email = input("  email: ").strip()
+            email = _prompt_text("Email: ")
             if not email:
                 return None
-            password = getpass.getpass("  password: ")
+            password = _prompt_secret("Password: ")
             if not password:
                 return None
-            print("  · logging in...", flush=True)
+            _ui_info("Logging in...")
             try:
                 token = discord_login(email, password, props_b64, cookie)
                 break
             except Exception as exc:
-                print(f"  ✗ login · {exc}", flush=True)
+                _ui_err(f"login · {exc}")
             finally:
                 password = ""
     else:
         if choice == "3":
-            print(f"\nRun this in Discord browser console (F12 -> Console):\n  {TOKEN_SNIPPET}\n")
+            print(f"\n  {MUTED}Run this in Discord browser console (F12 → Console):{ANSI_RESET}")
+            print(f"  {GOLD}{TOKEN_SNIPPET}{ANSI_RESET}\n")
         for _ in range(3):
-            raw = getpass.getpass("  token: ")
+            raw = _prompt_secret("Token: ")
             if not raw.strip():
                 return None
             val, problem = clean_token(raw)
             if val:
                 token = val
                 break
-            print(f"  ✗ token · {problem}", flush=True)
+            _ui_err(f"token · {problem}")
     if not token:
         return None
     me = fetch_me(token, props_b64)
     if not me or not me.get("id"):
-        print("  ✗ login · token rejected by Discord", flush=True)
+        _ui_err("login · token rejected by Discord")
         return None
     uid = str(me["id"])
     uname = str(me.get("global_name") or me.get("username") or uid)
     save_account(uid, uname, token)
-    print(f"  ✓ account · saved {uname} ({uid})", flush=True)
+    _ui_ok(f"account · saved {GOLD}{uname}{ANSI_RESET} {MUTED}({uid}){ANSI_RESET}")
     return {"id": uid, "username": uname, "token": token}
 
 def _import_if_valid(path: Path, props_b64: str) -> dict[str, str] | None:
@@ -471,11 +630,12 @@ def _import_if_valid(path: Path, props_b64: str) -> dict[str, str] | None:
     return {"id": uid, "username": uname, "token": tok}
 
 def pick_account(props_b64: str) -> dict[str, str] | None:
+    _draw_header("Stand-ins · Multi-account")
     if not list_accounts():
         for src in (MAIN_SESSION_FILE, LEGACY_TOKEN_FILE):
             imported = _import_if_valid(src, props_b64)
             if imported:
-                print(f"  · imported {imported['username']} from {src.name}", flush=True)
+                _ui_info(f"imported {GOLD}{imported['username']}{ANSI_RESET} {MUTED}from {src.name}{ANSI_RESET}")
                 break
 
     while True:
@@ -483,35 +643,39 @@ def pick_account(props_b64: str) -> dict[str, str] | None:
         if not accounts:
             return prompt_add_account(props_b64)
         last_id = LAST_ACCOUNT_FILE.read_text(encoding="utf-8").strip() if LAST_ACCOUNT_FILE.is_file() else ""
-        default_idx = next((i + 1 for i, a in enumerate(accounts) if a["id"] == last_id), 1)
-        print("\nStand-ins accounts:")
-        for i, a in enumerate(accounts, 1):
-            mark = " (last)" if a["id"] == last_id else ""
-            print(f"  [{i}] {a['username']} ({a['id']}){mark}")
-        print("  [a] Add account")
-        print("  [d] Forget account")
-        raw = (input(f"Pick [{default_idx}]: ").strip().lower() or str(default_idx))
-        if raw == "a":
+        default_idx = next((i for i, a in enumerate(accounts) if a["id"] == last_id), 0)
+        options = [
+            f"{a['username']} {MUTED}({a['id']}){ANSI_RESET}" + (f"  {GREEN}(last){ANSI_RESET}" if a["id"] == last_id else "")
+            for a in accounts
+        ]
+        add_idx = len(options)
+        forget_idx = add_idx + 1
+        options.append(f"{GOLD}+ Add account{ANSI_RESET}")
+        options.append(f"{MUTED}- Forget account{ANSI_RESET}")
+        sel = arrow_menu("Stand-ins accounts", options, start=default_idx)
+        if sel is None:
+            return None
+        if sel == add_idx:
             acc = prompt_add_account(props_b64)
             if acc:
                 return acc
             continue
-        if raw == "d":
-            num = input("  Number to forget: ").strip()
-            if num.isdigit() and 1 <= int(num) <= len(accounts):
-                target = accounts[int(num) - 1]
+        if sel == forget_idx:
+            del_opts = [f"{a['username']} {MUTED}({a['id']}){ANSI_RESET}" for a in accounts]
+            del_sel = arrow_menu("Forget account", del_opts, start=0)
+            if del_sel is not None:
+                target = accounts[del_sel]
                 delete_account(target["id"])
-                print(f"  ✓ removed {target['username']}", flush=True)
+                _ui_ok(f"removed {target['username']}")
             continue
-        if raw.isdigit() and 1 <= int(raw) <= len(accounts):
-            chosen = accounts[int(raw) - 1]
-            me = fetch_me(chosen["token"], props_b64)
-            if not me:
-                print(f"  ✗ token for {chosen['username']} was rejected — please log in again.", flush=True)
-                delete_account(chosen["id"])
-                continue
-            LAST_ACCOUNT_FILE.write_text(chosen["id"], encoding="utf-8")
-            return chosen
+        chosen = accounts[sel]
+        me = fetch_me(chosen["token"], props_b64)
+        if not me:
+            _ui_err(f"token for {chosen['username']} was rejected — please log in again.")
+            delete_account(chosen["id"])
+            continue
+        LAST_ACCOUNT_FILE.write_text(chosen["id"], encoding="utf-8")
+        return chosen
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Multi-account login helper for GameTime/StandInsTermux.js")
@@ -538,7 +702,7 @@ def main() -> int:
     if args.pick:
         _write_json_secure(Path(args.pick), {**chosen, "state_file": state_file})
     else:
-        print(f"  ✓ ready · {chosen['username']} ({chosen['id']}) · state: {state_file}", flush=True)
+        _ui_ok(f"ready · {GOLD}{chosen['username']}{ANSI_RESET} {MUTED}({chosen['id']}) · state: {state_file}{ANSI_RESET}")
     return 0
 
 if __name__ == "__main__":
