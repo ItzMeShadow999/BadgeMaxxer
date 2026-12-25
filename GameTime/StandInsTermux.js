@@ -284,14 +284,21 @@ function readTokenViaPython(filePath) {
   }
 }
 
-function runPythonLogin() {
-  const r = require("child_process").spawnSync(
-    findPython(),
-    [CONFIG.LOGIN_SCRIPT, "--out", CONFIG.STANDINS_TOKEN_FILE],
-    { stdio: "inherit" }
-  );
-  if (r.status !== 0) return "";
-  return readTokenViaPython(CONFIG.STANDINS_TOKEN_FILE);
+function pickAccountViaPython() {
+  const tmp = path.join(os.tmpdir(), `gametime-pick-${process.pid}-${Date.now()}.json`);
+  try {
+    const r = require("child_process").spawnSync(
+      findPython(),
+      [CONFIG.LOGIN_SCRIPT, "--pick", tmp],
+      { stdio: "inherit" }
+    );
+    if (r.status !== 0 || !fs.existsSync(tmp)) return null;
+    return JSON.parse(fs.readFileSync(tmp, "utf8"));
+  } catch {
+    return null;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
 }
 
 async function main() {
@@ -307,35 +314,25 @@ async function main() {
     console.log(`${C.yel}  BadgeMaxxer · Mobile Stand-ins${C.off} ${C.dim}(1x real-time · 24h/day cap)${C.off}`);
     console.log(`${C.yel}  ────────────────────────────────────────────────────────────${C.off}`);
   }
-  const candidates = [];
-  if (CONFIG.TOKEN.trim()) candidates.push({ label: "DISCORD_TOKEN", value: CONFIG.TOKEN.trim() });
-  if (!CONFIG.BADGEMAXXER_MODE) {
-    const mainTok = readTokenViaPython(CONFIG.SESSION_FILE);
-    if (mainTok) candidates.push({ label: "session.json", value: mainTok });
-    const ownTok = readTokenViaPython(CONFIG.STANDINS_TOKEN_FILE);
-    if (ownTok && ownTok !== mainTok) candidates.push({ label: "StandInsTermuxToken.json", value: ownTok });
+  let token = CONFIG.TOKEN.trim();
+  if (!CONFIG.BADGEMAXXER_MODE && !token) {
+    const picked = pickAccountViaPython();
+    if (!picked || !picked.token) {
+      log("auth", "no account selected", C.red);
+      stopWakeLock();
+      process.exit(2);
+    }
+    token = String(picked.token).trim();
+    if (picked.state_file) CONFIG.STATE_FILE = String(picked.state_file);
+  }
+  if (!token) {
+    log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
+    stopWakeLock();
+    process.exit(2);
   }
 
-  let token = "";
   let me = null;
-  let idx = 0;
   while (!me) {
-    if (!token) {
-      if (idx < candidates.length) {
-        token = candidates[idx++].value;
-      } else if (CONFIG.BADGEMAXXER_MODE) {
-        log("auth", "no token from BadgeMaxxer, log in again in BadgeMaxxer", C.red);
-        stopWakeLock();
-        process.exit(2);
-      } else {
-        token = runPythonLogin();
-        if (!token) {
-          log("auth", "login cancelled or failed", C.red);
-          stopWakeLock();
-          process.exit(2);
-        }
-      }
-    }
     let r;
     try {
       r = await fetch(`${API}/users/@me?with_analytics_token=true`, { headers: makeHeaders(token), signal: AbortSignal.timeout(10000) });
@@ -351,13 +348,10 @@ async function main() {
     }
     if (r.ok) {
       me = await r.json();
-    } else if (CONFIG.BADGEMAXXER_MODE) {
-      log("auth", `token rejected (HTTP ${r.status}), log in again in BadgeMaxxer`, C.red);
+    } else {
+      log("auth", `token rejected (HTTP ${r.status})`, C.red);
       stopWakeLock();
       process.exit(2);
-    } else {
-      log("auth", `token rejected (HTTP ${r.status}), trying next source`, C.yel);
-      token = "";
     }
   }
   let analyticsToken = me.analytics_token;
