@@ -730,7 +730,7 @@ async function main() {
     if (wasDown) {
       wasDown = false;
       lastBeatAt = now;
-      gw.setGame(game, startedAt);
+      gw.setGame(game, now);
       log("net", "reconnected, restored Playing status & resumed", C.grn);
     }
 
