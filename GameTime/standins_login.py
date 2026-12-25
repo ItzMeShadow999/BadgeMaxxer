@@ -542,7 +542,10 @@ def discord_login(email: str, password: str, props_b64: str, cookie: str) -> str
             raise RuntimeError("Non-TOTP 2FA is not supported; use the token option.")
         ticket = str(body["ticket"])
         for _ in range(3):
-            code = re.sub(r"\D", "", _prompt_text("2FA code: "))
+            raw_code = _prompt_text("2FA code (blank to cancel): ")
+            if not raw_code:
+                return ""
+            code = re.sub(r"\D", "", raw_code)
             if len(code) != 6:
                 _ui_err("2FA code must be 6 digits.")
                 continue
@@ -568,17 +571,18 @@ def prompt_add_account(props_b64: str) -> dict[str, str] | None:
             "Email and password",
             "Paste a token",
             "Show Discord console snippet, then paste token",
+            f"{MUTED}Back{ANSI_RESET}",
         ],
         start=0,
     )
-    if idx is None:
+    if idx is None or idx == 3:
         return None
     choice = str(idx + 1)
     token = ""
     if choice == "1":
         cookie = fetch_base_cookies()
         for _ in range(3):
-            email = _prompt_text("Email: ")
+            email = _prompt_text("Email (blank to go back): ")
             if not email:
                 return None
             password = _prompt_secret("Password: ")
@@ -587,6 +591,8 @@ def prompt_add_account(props_b64: str) -> dict[str, str] | None:
             _ui_info("Logging in...")
             try:
                 token = discord_login(email, password, props_b64, cookie)
+                if not token:
+                    return None
                 break
             except Exception as exc:
                 _ui_err(f"login · {exc}")
@@ -597,7 +603,7 @@ def prompt_add_account(props_b64: str) -> dict[str, str] | None:
             print(f"\n  {MUTED}Run this in Discord browser console (F12 → Console):{ANSI_RESET}")
             print(f"  {GOLD}{TOKEN_SNIPPET}{ANSI_RESET}\n")
         for _ in range(3):
-            raw = _prompt_secret("Token: ")
+            raw = _prompt_secret("Token (blank to go back): ")
             if not raw.strip():
                 return None
             val, problem = clean_token(raw)
@@ -650,10 +656,12 @@ def pick_account(props_b64: str) -> dict[str, str] | None:
         ]
         add_idx = len(options)
         forget_idx = add_idx + 1
+        exit_idx = forget_idx + 1
         options.append(f"{GOLD}+ Add account{ANSI_RESET}")
         options.append(f"{MUTED}- Forget account{ANSI_RESET}")
+        options.append(f"{MUTED}Exit{ANSI_RESET}")
         sel = arrow_menu("Stand-ins accounts", options, start=default_idx)
-        if sel is None:
+        if sel is None or sel == exit_idx:
             return None
         if sel == add_idx:
             acc = prompt_add_account(props_b64)
@@ -662,11 +670,18 @@ def pick_account(props_b64: str) -> dict[str, str] | None:
             continue
         if sel == forget_idx:
             del_opts = [f"{a['username']} {MUTED}({a['id']}){ANSI_RESET}" for a in accounts]
+            del_opts.append(f"{MUTED}Back{ANSI_RESET}")
             del_sel = arrow_menu("Forget account", del_opts, start=0)
-            if del_sel is not None:
+            if del_sel is not None and del_sel < len(accounts):
                 target = accounts[del_sel]
-                delete_account(target["id"])
-                _ui_ok(f"removed {target['username']}")
+                confirm = arrow_menu(
+                    f"Forget {target['username']}?",
+                    ["Cancel", f"{RED}Forget account{ANSI_RESET}"],
+                    start=0,
+                )
+                if confirm == 1:
+                    delete_account(target["id"])
+                    _ui_ok(f"removed {target['username']}")
             continue
         chosen = accounts[sel]
         me = fetch_me(chosen["token"], props_b64)
