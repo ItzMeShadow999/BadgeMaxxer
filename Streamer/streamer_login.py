@@ -30,6 +30,19 @@ except Exception:
 STREAMER_DIR = Path(__file__).resolve().parent
 ACCOUNTS_DIR = STREAMER_DIR / "accounts"
 LAST_ACCOUNT_FILE = ACCOUNTS_DIR / ".last"
+REPO_ROOT = STREAMER_DIR.parent
+MAIN_SESSION_FILE = REPO_ROOT / "session.json"
+MAIN_ACCOUNTS_DIR = REPO_ROOT / "accounts"
+
+
+def _load_secret_store():
+    try:
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from lib import secret_store
+        return secret_store
+    except Exception:
+        return None
 
 CREDENTIALS_PATH = "Manage Accounts > Refresh Token"
 ESC_SEQ_TIMEOUT = 0.5
@@ -637,17 +650,36 @@ def read_slot(path: Path) -> dict[str, Any]:
         return {}
 
 
+def shared_main_slots() -> list[Path]:
+    out: list[Path] = []
+    if MAIN_SESSION_FILE.is_file():
+        out.append(MAIN_SESSION_FILE)
+    try:
+        out.extend(sorted(p for p in MAIN_ACCOUNTS_DIR.glob("*.json") if p.is_file()))
+    except OSError:
+        pass
+    return out
+
+
 def read_slot_token(path: Path) -> str:
-    return str(read_slot(path).get("token") or "").strip()
+    stored = str(read_slot(path).get("token") or "").strip()
+    if not stored:
+        return ""
+    ss = _load_secret_store()
+    if ss and ss.is_protected(stored):
+        return str(ss.reveal("token", stored) or "").strip()
+    return stored
 
 
 def write_slot(sid: str, token: str, name: str = "") -> Path:
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     target = ACCOUNTS_DIR / f"{sid}.json"
     existing = read_slot(target)
+    ss = _load_secret_store()
+    stored_token = ss.protect("token", token, f"streamer_{sid}") if ss else token
     payload = {
         "id": sid,
-        "token": token,
+        "token": stored_token,
         "name": name or str(existing.get("name") or ""),
         "updated_at": int(time.time()),
     }
@@ -660,6 +692,8 @@ def write_slot(sid: str, token: str, name: str = "") -> Path:
             fh.write(json.dumps(payload, indent=2))
             fh.flush()
             os.fsync(fh.fileno())
+        if ss and os.name == "nt":
+            ss.restrict_file(tmp, force=True)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -711,21 +745,22 @@ def fetch_account_name(token: str, props_b64: str) -> tuple[str, str]:
 
 
 def list_accounts(props_b64: str) -> list[dict[str, Any]]:
-    slots, tokens, seen = [], [], set()
-    for path in account_slots():
+    entries, tokens, seen = [], [], set()
+    candidates = [(p, False) for p in account_slots()] + [(p, True) for p in shared_main_slots()]
+    for path, is_shared in candidates:
         token = read_slot_token(path)
         sid = extract_account_snowflake(token)
         if not token or not sid or sid in seen:
             continue
         seen.add(sid)
-        slots.append(path)
+        entries.append((path, is_shared))
         tokens.append(token)
-    if not slots:
+    if not entries:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(slots))) as pool:
+    with ThreadPoolExecutor(max_workers=min(8, len(entries))) as pool:
         names = list(pool.map(lambda t: fetch_account_name(t, props_b64), tokens))
     out: list[dict[str, Any]] = []
-    for path, token, (name, problem) in zip(slots, tokens, names):
+    for (path, is_shared), token, (name, problem) in zip(entries, tokens, names):
         sid = extract_account_snowflake(token)
         saved_name = str(read_slot(path).get("name") or "")
         out.append({
@@ -734,6 +769,7 @@ def list_accounts(props_b64: str) -> list[dict[str, Any]]:
             "token": token,
             "name": name or saved_name,
             "problem": problem,
+            "shared": is_shared,
         })
     out.sort(key=lambda a: (not a["name"], a["name"].lower()))
     return out
@@ -847,7 +883,7 @@ def ask_token_value(props_b64: str, T: _Terminal, token_first: bool = False) -> 
 def _account_menu(title: str, accounts: list[dict[str, Any]], start: int = 0, current_id: str = "") -> int | None:
     rows = []
     for acc in accounts:
-        tag = "current" if current_id and acc["id"] == current_id else acc["problem"]
+        tag = "current" if current_id and acc["id"] == current_id else (acc["problem"] or ("BadgeMaxxer" if acc.get("shared") else ""))
         rows.append(account_title(acc) + (f"  ·  {tag}" if tag else ""))
     return arrow_menu(title, rows, start=start)
 
@@ -883,6 +919,12 @@ def forget_account_flow(props_b64: str, T: _Terminal) -> None:
     title = account_title(acc)
     if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
         return
+    if acc.get("shared"):
+        T.warning("account", f"{title} is managed by BadgeMaxxer. Forget it from BadgeMaxxer instead.")
+        return
+    ss = _load_secret_store()
+    if ss:
+        ss.discard("token", f"streamer_{acc['id']}")
     try:
         acc["path"].unlink()
     except OSError:
