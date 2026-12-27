@@ -1391,8 +1391,22 @@ async function main() {
     const origCreate = BMC.create;
     BMC.create = function (data, client) {
       try { return origCreate.call(this, data, client); }
-      catch (e) { if (!/INVALID_TYPE/.test(e && e.code)) throw e; return { type: data && data.type, toJSON: () => data }; }
+      catch (e) { if (!/INVALID_TYPE/.test(e && e.code) && !/valid MessageComponentType/i.test(e && e.message)) throw e; return { type: data && data.type, toJSON: () => data }; }
     };
+    if (typeof BMC.resolveType === "function") {
+      const origResolveType = BMC.resolveType;
+      BMC.resolveType = function (type) {
+        try { return origResolveType.call(this, type); }
+        catch (e) { if (!/INVALID_TYPE/.test(e && e.code) && !/valid MessageComponentType/i.test(e && e.message)) throw e; return type; }
+      };
+    }
+    try {
+      const Message = require("@lng2004/discord.js-selfbot-v13/src/structures/Message");
+      const origPatch = Message.prototype._patch;
+      Message.prototype._patch = function (data) {
+        return origPatch.call(this, data && Array.isArray(data.components) ? { ...data, components: [] } : data);
+      };
+    } catch {}
     process.env.FFMPEG_PATH = CONFIG.ffmpeg;
     ({ Streamer, prepareStream, playStream, Utils, Encoders, BaseMediaConnection } = await import("@dank074/discord-video-stream"));
   } catch (e) {
@@ -1997,8 +2011,9 @@ async function main() {
   process.on("uncaughtException", e => {
     const msg = String((e && e.code) || "") + " " + String((e && e.message) || e);
     if (/Track is not open/i.test(msg)) return sayDebug("[warn] track not open yet, ignoring frame");
+    if (/valid MessageComponentType/i.test(msg)) return sayDebug("[warn] ignoring unknown MessageComponentType");
     if (CONFIG.watchdog && NET_ERR.test(msg)) { log("net", "network error ignored: " + msg.trim().slice(0, 100)); link.kick(); return; }
-    if (explain(e).lib || /ERR_STREAM|write after end|Cannot read propert|valid MessageComponentType/i.test(msg)) {
+    if (explain(e).lib || /ERR_STREAM|write after end|Cannot read propert/i.test(msg)) {
       tellError(e, CONFIG.watchdog ? "the stream goes on and restarts by itself if this broke it" : "going on");
       return;
     }
