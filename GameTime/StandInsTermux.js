@@ -563,7 +563,7 @@ async function main() {
   await gw.ready();
 
   let stopping = false, actToken = null, inflight = null;
-  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false, initialSciOk = false, initialActOk = false, initialNextTryAt = 0;
+  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false, initialSciOk = false, initialActOk = false, initialNextTryAt = 0, initialTries = 0;
   const postActivity = async (game, durationSec, closed) => {
     try {
       const body = { application_id: game.id, share_activity: true };
@@ -597,7 +597,7 @@ async function main() {
     sessionId = crypto.randomUUID();
     startedAt = Date.now();
     lastBeatAt = startedAt;
-    initialSent = false; initialSciOk = false; initialActOk = false; initialNextTryAt = 0;
+    initialSent = false; initialSciOk = false; initialActOk = false; initialNextTryAt = 0; initialTries = 0;
     gw.setGame(game, startedAt);
     const label = state.unlimitedCount ? `${state.idx + 1}` : `${state.idx + 1}/${state.queue.length}`;
     const goal = state.targetMs ? fmtDur(state.targetMs) : "unlimited";
@@ -742,8 +742,8 @@ async function main() {
       const [ok, actOk] = await inflight;
       inflight = null;
       initialSciOk = initialSciOk || ok; initialActOk = initialActOk || actOk;
-      if (initialSciOk && initialActOk) { initialSent = true; lastBeatAt = now; } else { initialNextTryAt = now + 30000; }
-      log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}${initialSent ? "" : " (retrying in 30s)"}`, initialSent ? C.grn : C.yel);
+      let note = ""; if (initialSciOk && initialActOk) { initialSent = true; lastBeatAt = now; } else { initialTries++; if (initialTries >= 5) { initialSent = true; lastBeatAt = now; note = " (giving up after 5 tries, continuing with heartbeats)"; } else { initialNextTryAt = now + 30000; note = ` (retrying in 30s, ${initialTries}/5)`; } }
+      log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}${note}`, note ? C.yel : C.grn);
     }
 
     const elapsed = now - lastBeatAt;
