@@ -563,7 +563,7 @@ async function main() {
   await gw.ready();
 
   let stopping = false, actToken = null, inflight = null;
-  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false;
+  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false, initialSciOk = false, initialActOk = false, initialNextTryAt = 0;
   const postActivity = async (game, durationSec, closed) => {
     try {
       const body = { application_id: game.id, share_activity: true };
@@ -597,7 +597,7 @@ async function main() {
     sessionId = crypto.randomUUID();
     startedAt = Date.now();
     lastBeatAt = startedAt;
-    initialSent = false;
+    initialSent = false; initialSciOk = false; initialActOk = false; initialNextTryAt = 0;
     gw.setGame(game, startedAt);
     const label = state.unlimitedCount ? `${state.idx + 1}` : `${state.idx + 1}/${state.queue.length}`;
     const goal = state.targetMs ? fmtDur(state.targetMs) : "unlimited";
@@ -734,16 +734,16 @@ async function main() {
       log("net", "reconnected, restored Playing status & resumed", C.grn);
     }
 
-    if (!initialSent && now - startedAt >= CONFIG.INITIAL_DELAY_MS) {
+    if (!initialSent && now - startedAt >= CONFIG.INITIAL_DELAY_MS && now >= initialNextTryAt) {
       inflight = Promise.all([
-        postScience([buildLaunch(game), buildBeat(game, sessionId, 0, true, false)]).catch(() => false),
-        postActivity(game, 0, false),
+        initialSciOk ? true : postScience([buildLaunch(game), buildBeat(game, sessionId, 0, true, false)]).catch(() => false),
+        initialActOk ? true : postActivity(game, 0, false),
       ]);
       const [ok, actOk] = await inflight;
       inflight = null;
-      initialSent = true;
-      lastBeatAt = now;
-      log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}`, ok && actOk ? C.grn : C.yel);
+      initialSciOk = initialSciOk || ok; initialActOk = initialActOk || actOk;
+      if (initialSciOk && initialActOk) { initialSent = true; lastBeatAt = now; } else { initialNextTryAt = now + 30000; }
+      log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}${initialSent ? "" : " (retrying in 30s)"}`, initialSent ? C.grn : C.yel);
     }
 
     const elapsed = now - lastBeatAt;
