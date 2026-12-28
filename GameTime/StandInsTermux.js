@@ -213,7 +213,7 @@ function createGateway(token) {
       } else if (m.op === 11) { acked = true; missedAcks = 0; }
       else if (m.op === 1) send(1, seq);
       else if (m.op === 7) { try { sock.close(4000); } catch {} }
-      else if (m.op === 9) { if (!m.d) { sid = null; seq = null; } try { sock.close(4000); } catch {} }
+      else if (m.op === 9) { if (!m.d) { sid = null; seq = null; resumeUrl = null; } try { sock.close(4000); } catch {} }
       else if (m.op === 0 && (m.t === "READY" || m.t === "RESUMED")) {
         if (m.t === "READY") { sid = m.d.session_id; resumeUrl = m.d.resume_gateway_url; }
         tries = 0; isReady = true; settle(true);
