@@ -142,7 +142,7 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 
 ## Features
 
-- **Game Time**: two ways to send playtime, and Discord counts at most 24h of it a day. **Stand-ins** (recommended) run small stand-in programs named like real games on the Discord desktop app of the same computer for hours, and default to 3 games for 10h each. The **Endpoint run** sends the whole detectable catalog title by title, 0.472h each, with no Discord app needed, but Discord might not count it. Run it by hand, or set up a daily task (Windows Task Scheduler, or cron on a Linux desktop) that continues where the last run stopped and catches up when the computer was off. Stand-ins do not work on a phone, the Endpoint run does. See [Game Time](#game-time).
+- **Game Time**: two ways to send playtime, and Discord counts at most 24h of it a day. **Stand-ins** (recommended) run small stand-in programs named like real games on the Discord desktop app of the same computer for hours, and default to 3 games for 10h each. The **Endpoint run** sends the whole detectable catalog title by title, 0.472h each, with no Discord app needed, but Discord might not count it. Run it by hand, or set up a daily task (Windows Task Scheduler, or cron on a Linux desktop) that continues where the last run stopped and catches up when the computer was off. Stand-ins do not work on a phone, **Mobile Stand-ins** and the Endpoint run do. See [Game Time](#game-time).
 - **Game Variety**: the whole detectable catalog, short sessions. Defaults to all titles for 1h each, titles not sent before go first.
 - **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The default is 10 hours on, 30 min break. The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them. For a set time it first asks how long, the streamer itself asks nothing.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
@@ -165,7 +165,7 @@ Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
 | Manage Accounts > Switch Account | Use another saved account |
 | Manage Accounts > Add Another Account | Log in with another Discord account and save it |
-| Manage Accounts > Forget Account | Removes a saved account with its stored token and its Mobile Stand-ins progress |
+| Manage Accounts > Forget Account | Removes a saved account with its stored token, its Mobile Stand-ins progress, and matching Streamer and GameTime slots/tokens (and guards legacy `StandInsTermuxToken.json`) |
 | Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie, then it refreshes the analytics token |
 | Manage Accounts > Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit, after a short closing animation ([skip it](docs/troubleshooting.md#closing-animation)) |
@@ -219,7 +219,7 @@ Exit codes: 0 done, 1 failed, 2 wrong usage (or no daily task on this system), 3
 
 Runs the chosen games on the Discord desktop app of the same computer, the same time for every game or a different time for each. Levels: 1h (Dabbler), 3h (Regular), 10h (Grinder) or 24h (No-Lifer) per game, or custom hours up to 24, at least 10 minutes. **Quick** picks random games, 3 games for 10h each by default. For each game it copies a small harmless program into a temporary folder under the game's executable name and runs it. On Windows that program is built once with the `csc.exe` that ships with .NET Framework and kept as `lib/badgemaxxer_stub_<hash>.exe`, if that does not work it uses a system program.
 
-The Discord desktop app has to run on that computer, logged in to the account you level. BadgeMaxxer starts it when it is closed. On Linux, start BadgeMaxxer without `sudo`, because Discord only sees the games of its own user. Stand-ins do not work on a phone (Termux), use the Endpoint run there.
+The Discord desktop app has to run on that computer, logged in to the account you level. BadgeMaxxer starts it when it is closed. On Linux, start BadgeMaxxer without `sudo`, because Discord only sees the games of its own user. Stand-ins do not work on a phone (Termux), use **Mobile Stand-ins** or the Endpoint run there.
 
 ## Streaming
 
@@ -331,7 +331,7 @@ Created while it runs:
 | `.venv/` | Linux, macOS and Android: the virtual environment with the Python packages (made by `install.sh`) |
 | `GameTime/gametime_auto.json` | Progress of the Endpoint run for this install, created on its first run |
 | `GameTime/gametime_auto.lock` | Keeps two Endpoint runs from overlapping while one is active |
-| `GameTime/gametime_mobile_<account ID>.json` | Progress of Mobile Stand-ins for each account. `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json` next to it are caches of the games catalog and of Discord's client version |
+| `GameTime/gametime_mobile_<account ID>.json` | Progress of Mobile Stand-ins for each account. `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json` next to it are caches of the games catalog and of Discord's client version. Per-account slots/state are also kept in `GameTime/accounts/<id>.json`, `<id>.state.json`, and `Streamer/accounts/<id>.json` |
 | `GameTime/gametime_run.cmd` | Windows only: the small starter that the daily task calls. Made when you set the task up, deleted by `--remove` |
 | `lib/stubs/` | Temporary folders for Game Time stand-ins (in `~/Downloads` if `lib/` cannot be written) |
 | `lib/badgemaxxer_stub_<hash>.exe` | Windows only: the small stand-in program that Stand-ins builds on first use with .NET's `csc.exe` |
