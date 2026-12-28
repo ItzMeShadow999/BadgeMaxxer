@@ -386,6 +386,65 @@ def token_user_id(token):
 def env_token():
     return os.environ.get("DISCORD_ALT_TOKEN", "").strip().strip('"').strip("'")
 
+class _WatcherLoginTerminal:
+    """Adapter that routes streamer_login.py status messages through Watcher's own log/colors."""
+
+    def log(self, message):
+        log(message, "cyan")
+
+    def warning(self, target, message):
+        log(f"{target}: {message}", "yellow")
+
+    def failure(self, target, message):
+        log(f"{target}: {message}", "red")
+
+    def success(self, target, message):
+        log(f"{target}: {message}", "green")
+
+
+def _load_streamer_login():
+    streamer_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Streamer")
+    if streamer_dir not in sys.path:
+        sys.path.insert(0, streamer_dir)
+    try:
+        import streamer_login
+        return streamer_login
+    except Exception:
+        return None
+
+
+def _email_password_login(sl):
+    try:
+        email = input(paint("Email: ", "cyan")).strip()
+        if not email:
+            log("Email cannot be empty.", "yellow")
+            return ""
+        password = secret_store.masked_input(paint("Password: ", "cyan"))
+        if not password:
+            log("Password cannot be empty.", "yellow")
+            return ""
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+    import uuid
+    try:
+        props_b64, _ = sl.assemble_super_properties(str(uuid.uuid4()), str(uuid.uuid4()))
+    except Exception:
+        props = sl.generate_fallback_properties()
+        props_b64 = base64.b64encode(json.dumps(props, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    cookie = sl.fetch_base_cookies()
+    term = _WatcherLoginTerminal()
+    try:
+        token = sl.discord_login(email, password, props_b64, cookie, term)
+    except sl.LoginFailed as exc:
+        log(str(exc), "red")
+        return ""
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+    return (token or "").strip().strip('"').strip("'")
+
+
 
 def get_token(fresh=False):
     """The ALT account token (the account that watches). fresh=True skips the environment and the saved file."""
@@ -397,13 +456,33 @@ def get_token(fresh=False):
             print("Alt account token loaded from watcher_session.json.")
     if not token:
         print("The alt account token is saved to watcher_session.json.")
-        for _ in range(3):
-            token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
-            if not token or (" " not in token and len(token) >= 30):
+        sl = _load_streamer_login()
+        while sl is not None:
+            print(paint("  1. Email & password (handles MFA & captcha)", "cyan"))
+            print(paint("  2. Paste token", "cyan"))
+            try:
+                choice = input(paint("Choice [1/2]: ", "cyan")).strip() or "1"
+            except (EOFError, KeyboardInterrupt):
+                print()
                 break
-            print("That does not look like a user token (too short or contains spaces), paste it again.")
-        else:
-            sys.exit("No usable token entered.")
+            if choice == "1":
+                candidate = _email_password_login(sl)
+                if candidate and " " not in candidate and len(candidate) >= 30:
+                    token = candidate
+                    break
+                log("Login did not return a valid token. Retry or choose option 2 to paste a token.", "yellow")
+                continue
+            if choice == "2":
+                break
+            log("Please enter 1 or 2.", "yellow")
+        if not token:
+            for _ in range(3):
+                token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
+                if not token or (" " not in token and len(token) >= 30):
+                    break
+                print("That does not look like a user token (too short or contains spaces), paste it again.")
+            else:
+                sys.exit("No usable token entered.")
         save = True
     token = token.strip('"').strip("'")
     if not token:
