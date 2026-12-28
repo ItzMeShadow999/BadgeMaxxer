@@ -180,7 +180,7 @@ function saveState(st) {
 
 function createGateway(token) {
   let ws = null, hbTimer = null, hbFirst = null, retry = null;
-  let seq = null, sid = null, resumeUrl = null, acked = true, want = true, tries = 0, fatalCode = 0;
+  let seq = null, sid = null, resumeUrl = null, acked = true, missedAcks = 0, want = true, tries = 0, fatalCode = 0;
   let isReady = false, waiters = [];
   const activities = new Map();
   const send = (op, d) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op, d })); };
@@ -190,14 +190,14 @@ function createGateway(token) {
 
   function beat(sock) {
     if (sock !== ws) return;
-    if (!acked) { try { sock.close(4000); } catch {} return; }
+    if (!acked) { missedAcks++; if (missedAcks >= 2) { try { sock.close(4000); } catch {} return; } }
     acked = false;
     send(1, seq);
   }
   function connect() {
     clearTimeout(retry);
     if (ws) { try { ws.close(1000); } catch {} ws = null; }
-    const resuming = false; // always perform a full fresh reconnect
+    const resuming = Boolean(sid && seq !== null && resumeUrl);
     const sock = new WebSocket(resuming ? `${resumeUrl}/?v=9&encoding=json` : "wss://gateway.discord.gg/?v=9&encoding=json");
     ws = sock;
     sock.onmessage = (ev) => {
@@ -206,11 +206,11 @@ function createGateway(token) {
       if (m.s != null) seq = m.s;
       if (m.op === 10) {
         const iv = m.d.heartbeat_interval;
-        acked = true; stopBeat();
+        acked = true; missedAcks = 0; stopBeat();
         hbFirst = setTimeout(() => { beat(sock); hbTimer = setInterval(() => beat(sock), iv); }, iv * Math.random());
         if (resuming) send(6, { token, session_id: sid, seq });
         else send(2, { token, capabilities: 16381, properties: superPropsObj(), presence: presence(), compress: false, client_state: { guild_versions: {} } });
-      } else if (m.op === 11) acked = true;
+      } else if (m.op === 11) { acked = true; missedAcks = 0; }
       else if (m.op === 1) send(1, seq);
       else if (m.op === 7) { try { sock.close(4000); } catch {} }
       else if (m.op === 9) { if (!m.d) { sid = null; seq = null; } try { sock.close(4000); } catch {} }
@@ -219,7 +219,6 @@ function createGateway(token) {
         tries = 0; isReady = true; settle(true);
         if (activities.size) send(3, presence());
         log("gateway", m.t === "READY" ? "connected" : "resumed", C.grn);
-        if (activities.size) send(3, presence());
       }
     };
     sock.onerror = () => {};
@@ -228,7 +227,7 @@ function createGateway(token) {
       ws = null; stopBeat(); isReady = false;
       if (!want) return;
       if ([4004, 4010, 4011, 4012, 4013, 4014].includes(ev.code)) { want = false; fatalCode = ev.code; settle(false); log("gateway", `closed ${ev.code}, not retrying`, C.red); return; }
-      sid = null; seq = null; resumeUrl = null; activities.size && log('gateway', `disconnected (code ${ev.code}), will do full reconnect`, C.yel);
+      activities.size && log('gateway', `disconnected (code ${ev.code}), will ${sid && seq !== null && resumeUrl ? 'resume' : 'reconnect'}`, C.yel);
       tries++;
       const waitMs = Math.min(30000, 2000 * tries) + Math.random() * 2000;
       if (tries === 1 || tries % 5 === 0) log("gateway", `reconnecting (attempt ${tries})...`, C.yel);
