@@ -36,7 +36,7 @@ const CONFIG = {
   onlyCountWithViewers: true,
   science: true,
   preview: true,
-  previewEveryMs: 300000,
+  previewEveryMs: 1200000,
   op4Flags: 2,
   op41: true,
   op22: true,
