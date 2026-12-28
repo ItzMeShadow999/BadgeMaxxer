@@ -74,6 +74,7 @@ MANAGE_ACCOUNTS_MENU = "Manage Accounts"
 SWITCH_ACCOUNT_MENU = "Switch Account"
 ADD_ACCOUNT_MENU = "Add Another Account"
 FORGET_ACCOUNT_MENU = "Forget Account"
+FORGET_ALL_ACCOUNTS_MENU = "Forget ALL accounts everywhere"
 REFRESH_TOKEN_MENU = "Refresh Token"
 
 MENU_ITEM_COLORS = {
@@ -81,6 +82,7 @@ MENU_ITEM_COLORS = {
     SWITCH_ACCOUNT_MENU: "38;2;155;120;255",
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
     FORGET_ACCOUNT_MENU: "38;2;255;107;107",
+    FORGET_ALL_ACCOUNTS_MENU: "38;2;255;107;107",
     REFRESH_TOKEN_MENU: "38;2;255;159;67",
 }
 
@@ -947,7 +949,13 @@ def _forget_account_everywhere(sid: str) -> None:
     gt_accounts = gt_dir / "accounts"
     if ss:
         ss.discard("token", f"gametime_{sid}")
-        ss.discard("token", "StandInsTermuxToken")
+    legacy_gt = gt_dir / "StandInsTermuxToken.json"
+    if legacy_gt.is_file():
+        ltok = read_slot_token(legacy_gt)
+        if extract_account_snowflake(ltok) == sid:
+            if ss:
+                ss.discard("token", "StandInsTermuxToken")
+            _unlink_if_exists(legacy_gt)
     _unlink_if_exists(gt_accounts / f"{sid}.json")
     _unlink_if_exists(gt_accounts / f"{sid}.state.json")
     _unlink_if_exists(gt_dir / f"gametime_mobile_{sid}.json")
@@ -998,7 +1006,7 @@ def forget_account_flow(props_b64: str, T: _Terminal) -> None:
         T.warning("account", "No saved accounts found.")
         return
     rows = [account_title(a) + (f"  ·  {a['problem'] or ('BadgeMaxxer' if a.get('shared') else '')}" if (a["problem"] or a.get("shared")) else "") for a in accounts]
-    rows.append("Forget ALL accounts everywhere")
+    rows.append(FORGET_ALL_ACCOUNTS_MENU)
     pick = arrow_menu("Forget which account?", rows)
     if pick is None:
         return
