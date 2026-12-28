@@ -924,7 +924,19 @@ def _clear_last_if_matches(last_file: Path, sid: str) -> None:
         pass
 
 
-def _forget_account_everywhere(sid: str) -> None:
+def server_mode_accounts() -> set[str]:
+    try:
+        data = json.loads((REPO_ROOT / "Server" / "server.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(accounts, list):
+        return set()
+    return {str(a["id"]) for a in accounts if isinstance(a, dict) and a.get("id")}
+
+
+def _forget_account_everywhere(sid: str) -> list[str]:
+    warnings: list[str] = []
     ss = _load_secret_store()
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
     # 1. Streamer slot + keyring
@@ -933,14 +945,34 @@ def _forget_account_everywhere(sid: str) -> None:
     _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
     _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
     # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
-    for main_path in shared_main_slots():
+    main_slots = shared_main_slots()
+    for main_path in main_slots:
         tok = read_slot_token(main_path)
-        msid = extract_account_snowflake(tok) or ("" if main_path == MAIN_SESSION_FILE else main_path.stem)
+        msid = extract_account_snowflake(tok)
+        if not tok:
+            raw_id = ""
+            stored_tok = ""
+            try:
+                raw_data = json.loads(main_path.read_text(encoding="utf-8"))
+                if isinstance(raw_data, dict):
+                    raw_id = str(raw_data.get("id") or raw_data.get("user_id") or "")
+                    stored_tok = str(raw_data.get("token") or "")
+            except (OSError, ValueError):
+                pass
+            if raw_id:
+                msid = raw_id
+            elif main_path == MAIN_SESSION_FILE and ss and stored_tok and ss.is_protected(stored_tok):
+                warnings.append("session.json could not be checked because the keyring is locked")
+                continue
+        if not msid:
+            msid = "" if main_path == MAIN_SESSION_FILE else main_path.stem
         if msid != sid:
             continue
         slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
         if ss:
             for k in secret_fields:
+                if k == "github_token" and main_path == MAIN_SESSION_FILE and len(main_slots) == 1:
+                    continue
                 ss.discard(k, slot)
         _unlink_if_exists(main_path)
     _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
@@ -960,6 +992,7 @@ def _forget_account_everywhere(sid: str) -> None:
     _unlink_if_exists(gt_accounts / f"{sid}.state.json")
     _unlink_if_exists(gt_dir / f"gametime_mobile_{sid}.json")
     _clear_last_if_matches(gt_accounts / ".last", sid)
+    return warnings
 
 
 def forget_all_accounts_everywhere() -> None:
@@ -1018,10 +1051,18 @@ def forget_account_flow(props_b64: str, T: _Terminal) -> None:
         return
     acc = accounts[pick]
     title = account_title(acc)
+    if acc["id"] and acc["id"] in server_mode_accounts():
+        T.warning("account", f"the server mode streams with {title}, remove it there first: badgemaxxer remove-account {acc['id']}")
+        return
     if arrow_menu(f"Forget {title} everywhere (BadgeMaxxer, Streamer, GameTime)?", ["No, keep it", f"Yes, forget {title}"]) != 1:
         return
-    _forget_account_everywhere(acc["id"])
-    T.success("account", f"Forgot {title} everywhere.")
+    warnings = _forget_account_everywhere(acc["id"])
+    if warnings:
+        for msg in warnings:
+            T.warning("account", msg)
+        T.success("account", f"Forgot {title} (session.json was skipped due to locked keyring).")
+    else:
+        T.success("account", f"Forgot {title} everywhere.")
 
 
 def manage_accounts_flow(props_b64: str, T: _Terminal) -> dict[str, Any] | None:
