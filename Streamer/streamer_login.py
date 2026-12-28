@@ -907,34 +907,113 @@ def add_and_save_account(props_b64: str, T: _Terminal, current_id: str = "") -> 
     return {"path": target, "id": sid, "token": token, "name": name, "problem": problem}
 
 
+def _unlink_if_exists(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _clear_last_if_matches(last_file: Path, sid: str) -> None:
+    try:
+        if not sid or last_file.read_text(encoding="utf-8").strip() == sid:
+            last_file.unlink()
+    except OSError:
+        pass
+
+
+def _forget_account_everywhere(sid: str) -> None:
+    ss = _load_secret_store()
+    secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
+    # 1. Streamer slot + keyring
+    if ss:
+        ss.discard("token", f"streamer_{sid}")
+    _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
+    _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
+    # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
+    for main_path in shared_main_slots():
+        tok = read_slot_token(main_path)
+        msid = extract_account_snowflake(tok) or ("" if main_path == MAIN_SESSION_FILE else main_path.stem)
+        if msid != sid:
+            continue
+        slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
+        if ss:
+            for k in secret_fields:
+                ss.discard(k, slot)
+        _unlink_if_exists(main_path)
+    _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
+    # 3. GameTime slots + state files + keyring
+    gt_dir = REPO_ROOT / "GameTime"
+    gt_accounts = gt_dir / "accounts"
+    if ss:
+        ss.discard("token", f"gametime_{sid}")
+        ss.discard("token", "StandInsTermuxToken")
+    _unlink_if_exists(gt_accounts / f"{sid}.json")
+    _unlink_if_exists(gt_accounts / f"{sid}.state.json")
+    _unlink_if_exists(gt_dir / f"gametime_mobile_{sid}.json")
+    _clear_last_if_matches(gt_accounts / ".last", sid)
+
+
+def forget_all_accounts_everywhere() -> None:
+    ss = _load_secret_store()
+    secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
+    # Streamer
+    for p in account_slots():
+        if ss:
+            ss.discard("token", f"streamer_{p.stem}")
+        _unlink_if_exists(p)
+    _unlink_if_exists(LAST_ACCOUNT_FILE)
+    # BadgeMaxxer main
+    for p in shared_main_slots():
+        slot = "" if p == MAIN_SESSION_FILE else p.stem
+        if ss:
+            for k in secret_fields:
+                ss.discard(k, slot)
+        _unlink_if_exists(p)
+    _unlink_if_exists(MAIN_ACCOUNTS_DIR / ".last")
+    # GameTime
+    gt_dir = REPO_ROOT / "GameTime"
+    gt_accounts = gt_dir / "accounts"
+    try:
+        for p in gt_accounts.glob("*.json"):
+            if ss and not p.name.endswith(".state.json"):
+                ss.discard("token", f"gametime_{p.stem}")
+            _unlink_if_exists(p)
+    except OSError:
+        pass
+    if ss:
+        ss.discard("token", "StandInsTermuxToken")
+    _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
+    try:
+        for p in gt_dir.glob("gametime_mobile_*.json"):
+            _unlink_if_exists(p)
+    except OSError:
+        pass
+    _unlink_if_exists(gt_accounts / ".last")
+
+
 def forget_account_flow(props_b64: str, T: _Terminal) -> None:
     accounts = list_accounts(props_b64)
     if not accounts:
         T.warning("account", "No saved accounts found.")
         return
-    pick = _account_menu("Forget which account?", accounts)
+    rows = [account_title(a) + (f"  ·  {a['problem'] or ('BadgeMaxxer' if a.get('shared') else '')}" if (a["problem"] or a.get("shared")) else "") for a in accounts]
+    rows.append("Forget ALL accounts everywhere")
+    pick = arrow_menu("Forget which account?", rows)
     if pick is None:
+        return
+    if pick == len(accounts):
+        if arrow_menu("Wipe ALL saved accounts & tokens across BadgeMaxxer, Streamer, and GameTime?", ["No, keep them", "Yes, wipe ALL tokens"]) != 1:
+            return
+        forget_all_accounts_everywhere()
+        T.success("account", "Wiped all saved accounts and tokens everywhere.")
         return
     acc = accounts[pick]
     title = account_title(acc)
-    if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+    if arrow_menu(f"Forget {title} everywhere (BadgeMaxxer, Streamer, GameTime)?", ["No, keep it", f"Yes, forget {title}"]) != 1:
         return
-    if acc.get("shared"):
-        T.warning("account", f"{title} is managed by BadgeMaxxer. Forget it from BadgeMaxxer instead.")
-        return
-    ss = _load_secret_store()
-    if ss:
-        ss.discard("token", f"streamer_{acc['id']}")
-    try:
-        acc["path"].unlink()
-    except OSError:
-        pass
-    if read_last_account() == acc["id"]:
-        try:
-            LAST_ACCOUNT_FILE.unlink()
-        except OSError:
-            pass
-    T.success("account", f"Forgot {title}")
+    _forget_account_everywhere(acc["id"])
+    T.success("account", f"Forgot {title} everywhere.")
 
 
 def manage_accounts_flow(props_b64: str, T: _Terminal) -> dict[str, Any] | None:
