@@ -4022,6 +4022,22 @@ class ApplicationController:
                 mobile_state.unlink()
             except OSError:
                 pass
+            for slot_dir, prefix in ((STREAMER_DIR / "accounts", "streamer"), (GAMETIME_DIR / "accounts", "gametime")):
+                try:
+                    secret_store.discard("token", f"{prefix}_{sid}")
+                except Exception:
+                    pass
+                for suffix in (".json", ".state.json"):
+                    try:
+                        (slot_dir / f"{sid}{suffix}").unlink()
+                    except OSError:
+                        pass
+                    last_file = slot_dir / ".last"
+                    try:
+                        if last_file.is_file() and last_file.read_text(encoding="utf-8").strip() == sid:
+                            last_file.unlink()
+                    except OSError:
+                        pass
             if read_last_account() == sid:
                 try:
                     LAST_ACCOUNT_FILE.unlink()
