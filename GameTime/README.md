@@ -7,6 +7,7 @@ Files, keep them in one folder next to `BadgeMaxxer.py` and the `lib/` folder:
 - `GameTime.py` the Game Time menu, the Endpoint run and the daily task. It also runs on its own
 - `StandIns.py` the Stand-ins mode
 - `StandInsTermux.js` the Mobile Stand-ins mode, needs Node.js 22 or newer
+- `standins_login.py` multi-account login and picker helper for Mobile Stand-ins
 
 Created while it runs:
 
@@ -14,6 +15,7 @@ Created while it runs:
 - `gametime_auto.lock` keeps two Endpoint runs from overlapping
 - `gametime_mobile_<account ID>.json` progress of Mobile Stand-ins for each account, with the caches `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json`
 - `gametime_run.cmd` Windows only: a small starter that the daily task calls. Made when you set the task up, deleted by `--remove`
+- `GameTime/accounts/<id>.json`, `<id>.state.json`, and `.last` per-account Mobile Stand-ins slots, state, and last-used account
 
 ## Endpoint run
 
@@ -29,11 +31,11 @@ On Windows: `py -3 GameTime\GameTime.py --run` (or `python` instead of `py -3`).
 
 ## Stand-ins
 
-Runs real stand-in games on the Discord desktop app of the same computer, so Discord sees you playing them. It does not work on a phone (Termux), use the Endpoint run there.
+Runs real stand-in games on the Discord desktop app of the same computer, so Discord sees you playing them. It does not work on a phone (Termux), use **Mobile Stand-ins** or the Endpoint run there.
 
 ## Mobile Stand-ins
 
-Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Standalone multi-account support is available via `standins_login.py --pick` and `GameTime/accounts/`. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
 
 ## Guides
 
