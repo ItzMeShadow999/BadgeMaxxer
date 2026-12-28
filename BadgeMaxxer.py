@@ -4020,11 +4020,39 @@ class ApplicationController:
                 pass
 
         if sid:
+            legacy_gt = GAMETIME_DIR / "StandInsTermuxToken.json"
+            if legacy_gt.is_file():
+                try:
+                    legacy_data = json.loads(legacy_gt.read_text(encoding="utf-8"))
+                    stored = legacy_data.get("token", "") if isinstance(legacy_data, dict) else ""
+                    if isinstance(stored, str) and stored:
+                        raw = secret_store.reveal("token", stored) if secret_store.is_protected(stored) else stored
+                        if extract_account_snowflake(raw) == sid:
+                            secret_store.discard("token", "StandInsTermuxToken")
+                            legacy_gt.unlink()
+                except Exception:
+                    pass
             mobile_state = GAMETIME_DIR / f"gametime_mobile_{sid}.json"
             try:
                 mobile_state.unlink()
             except OSError:
                 pass
+            for slot_dir, prefix in ((STREAMER_DIR / "accounts", "streamer"), (GAMETIME_DIR / "accounts", "gametime")):
+                try:
+                    secret_store.discard("token", f"{prefix}_{sid}")
+                except Exception:
+                    pass
+                for suffix in (".json", ".state.json"):
+                    try:
+                        (slot_dir / f"{sid}{suffix}").unlink()
+                    except OSError:
+                        pass
+                    last_file = slot_dir / ".last"
+                    try:
+                        if last_file.is_file() and last_file.read_text(encoding="utf-8").strip() == sid:
+                            last_file.unlink()
+                    except OSError:
+                        pass
             if read_last_account() == sid:
                 try:
                     LAST_ACCOUNT_FILE.unlink()

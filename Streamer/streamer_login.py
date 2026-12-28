@@ -30,6 +30,19 @@ except Exception:
 STREAMER_DIR = Path(__file__).resolve().parent
 ACCOUNTS_DIR = STREAMER_DIR / "accounts"
 LAST_ACCOUNT_FILE = ACCOUNTS_DIR / ".last"
+REPO_ROOT = STREAMER_DIR.parent
+MAIN_SESSION_FILE = REPO_ROOT / "session.json"
+MAIN_ACCOUNTS_DIR = REPO_ROOT / "accounts"
+
+
+def _load_secret_store():
+    try:
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from lib import secret_store
+        return secret_store
+    except Exception:
+        return None
 
 CREDENTIALS_PATH = "Manage Accounts > Refresh Token"
 ESC_SEQ_TIMEOUT = 0.5
@@ -61,6 +74,7 @@ MANAGE_ACCOUNTS_MENU = "Manage Accounts"
 SWITCH_ACCOUNT_MENU = "Switch Account"
 ADD_ACCOUNT_MENU = "Add Another Account"
 FORGET_ACCOUNT_MENU = "Forget Account"
+FORGET_ALL_ACCOUNTS_MENU = "Forget ALL accounts everywhere"
 REFRESH_TOKEN_MENU = "Refresh Token"
 
 MENU_ITEM_COLORS = {
@@ -68,6 +82,7 @@ MENU_ITEM_COLORS = {
     SWITCH_ACCOUNT_MENU: "38;2;155;120;255",
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
     FORGET_ACCOUNT_MENU: "38;2;255;107;107",
+    FORGET_ALL_ACCOUNTS_MENU: "38;2;255;107;107",
     REFRESH_TOKEN_MENU: "38;2;255;159;67",
 }
 
@@ -637,17 +652,36 @@ def read_slot(path: Path) -> dict[str, Any]:
         return {}
 
 
+def shared_main_slots() -> list[Path]:
+    out: list[Path] = []
+    if MAIN_SESSION_FILE.is_file():
+        out.append(MAIN_SESSION_FILE)
+    try:
+        out.extend(sorted(p for p in MAIN_ACCOUNTS_DIR.glob("*.json") if p.is_file()))
+    except OSError:
+        pass
+    return out
+
+
 def read_slot_token(path: Path) -> str:
-    return str(read_slot(path).get("token") or "").strip()
+    stored = str(read_slot(path).get("token") or "").strip()
+    if not stored:
+        return ""
+    ss = _load_secret_store()
+    if ss and ss.is_protected(stored):
+        return str(ss.reveal("token", stored) or "").strip()
+    return stored
 
 
 def write_slot(sid: str, token: str, name: str = "") -> Path:
     ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
     target = ACCOUNTS_DIR / f"{sid}.json"
     existing = read_slot(target)
+    ss = _load_secret_store()
+    stored_token = ss.protect("token", token, f"streamer_{sid}") if ss else token
     payload = {
         "id": sid,
-        "token": token,
+        "token": stored_token,
         "name": name or str(existing.get("name") or ""),
         "updated_at": int(time.time()),
     }
@@ -660,6 +694,8 @@ def write_slot(sid: str, token: str, name: str = "") -> Path:
             fh.write(json.dumps(payload, indent=2))
             fh.flush()
             os.fsync(fh.fileno())
+        if ss and os.name == "nt":
+            ss.restrict_file(tmp, force=True)
         os.replace(tmp, target)
     except BaseException:
         try:
@@ -711,21 +747,22 @@ def fetch_account_name(token: str, props_b64: str) -> tuple[str, str]:
 
 
 def list_accounts(props_b64: str) -> list[dict[str, Any]]:
-    slots, tokens, seen = [], [], set()
-    for path in account_slots():
+    entries, tokens, seen = [], [], set()
+    candidates = [(p, False) for p in account_slots()] + [(p, True) for p in shared_main_slots()]
+    for path, is_shared in candidates:
         token = read_slot_token(path)
         sid = extract_account_snowflake(token)
         if not token or not sid or sid in seen:
             continue
         seen.add(sid)
-        slots.append(path)
+        entries.append((path, is_shared))
         tokens.append(token)
-    if not slots:
+    if not entries:
         return []
-    with ThreadPoolExecutor(max_workers=min(8, len(slots))) as pool:
+    with ThreadPoolExecutor(max_workers=min(8, len(entries))) as pool:
         names = list(pool.map(lambda t: fetch_account_name(t, props_b64), tokens))
     out: list[dict[str, Any]] = []
-    for path, token, (name, problem) in zip(slots, tokens, names):
+    for (path, is_shared), token, (name, problem) in zip(entries, tokens, names):
         sid = extract_account_snowflake(token)
         saved_name = str(read_slot(path).get("name") or "")
         out.append({
@@ -734,6 +771,7 @@ def list_accounts(props_b64: str) -> list[dict[str, Any]]:
             "token": token,
             "name": name or saved_name,
             "problem": problem,
+            "shared": is_shared,
         })
     out.sort(key=lambda a: (not a["name"], a["name"].lower()))
     return out
@@ -847,7 +885,7 @@ def ask_token_value(props_b64: str, T: _Terminal, token_first: bool = False) -> 
 def _account_menu(title: str, accounts: list[dict[str, Any]], start: int = 0, current_id: str = "") -> int | None:
     rows = []
     for acc in accounts:
-        tag = "current" if current_id and acc["id"] == current_id else acc["problem"]
+        tag = "current" if current_id and acc["id"] == current_id else (acc["problem"] or ("BadgeMaxxer" if acc.get("shared") else ""))
         rows.append(account_title(acc) + (f"  ·  {tag}" if tag else ""))
     return arrow_menu(title, rows, start=start)
 
@@ -871,28 +909,160 @@ def add_and_save_account(props_b64: str, T: _Terminal, current_id: str = "") -> 
     return {"path": target, "id": sid, "token": token, "name": name, "problem": problem}
 
 
+def _unlink_if_exists(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def _clear_last_if_matches(last_file: Path, sid: str) -> None:
+    try:
+        if not sid or last_file.read_text(encoding="utf-8").strip() == sid:
+            last_file.unlink()
+    except OSError:
+        pass
+
+
+def server_mode_accounts() -> set[str]:
+    try:
+        data = json.loads((REPO_ROOT / "Server" / "server.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    accounts = data.get("accounts") if isinstance(data, dict) else None
+    if not isinstance(accounts, list):
+        return set()
+    return {str(a["id"]) for a in accounts if isinstance(a, dict) and a.get("id")}
+
+
+def _forget_account_everywhere(sid: str) -> list[str]:
+    warnings: list[str] = []
+    ss = _load_secret_store()
+    secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
+    # 1. Streamer slot + keyring
+    if ss:
+        ss.discard("token", f"streamer_{sid}")
+    _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
+    _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
+    # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
+    main_slots = shared_main_slots()
+    for main_path in main_slots:
+        tok = read_slot_token(main_path)
+        msid = extract_account_snowflake(tok)
+        if not tok:
+            raw_id = ""
+            stored_tok = ""
+            try:
+                raw_data = json.loads(main_path.read_text(encoding="utf-8"))
+                if isinstance(raw_data, dict):
+                    raw_id = str(raw_data.get("id") or raw_data.get("user_id") or "")
+                    stored_tok = str(raw_data.get("token") or "")
+            except (OSError, ValueError):
+                pass
+            if raw_id:
+                msid = raw_id
+            elif main_path == MAIN_SESSION_FILE and ss and stored_tok and ss.is_protected(stored_tok):
+                warnings.append("session.json could not be checked because the keyring is locked")
+                continue
+        if not msid:
+            msid = "" if main_path == MAIN_SESSION_FILE else main_path.stem
+        if msid != sid:
+            continue
+        slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
+        if ss:
+            for k in secret_fields:
+                if k == "github_token" and main_path == MAIN_SESSION_FILE and len(main_slots) == 1:
+                    continue
+                ss.discard(k, slot)
+        _unlink_if_exists(main_path)
+    _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
+    # 3. GameTime slots + state files + keyring
+    gt_dir = REPO_ROOT / "GameTime"
+    gt_accounts = gt_dir / "accounts"
+    if ss:
+        ss.discard("token", f"gametime_{sid}")
+    legacy_gt = gt_dir / "StandInsTermuxToken.json"
+    if legacy_gt.is_file():
+        ltok = read_slot_token(legacy_gt)
+        if extract_account_snowflake(ltok) == sid:
+            if ss:
+                ss.discard("token", "StandInsTermuxToken")
+            _unlink_if_exists(legacy_gt)
+    _unlink_if_exists(gt_accounts / f"{sid}.json")
+    _unlink_if_exists(gt_accounts / f"{sid}.state.json")
+    _unlink_if_exists(gt_dir / f"gametime_mobile_{sid}.json")
+    _clear_last_if_matches(gt_accounts / ".last", sid)
+    return warnings
+
+
+def forget_all_accounts_everywhere() -> None:
+    ss = _load_secret_store()
+    secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
+    # Streamer
+    for p in account_slots():
+        if ss:
+            ss.discard("token", f"streamer_{p.stem}")
+        _unlink_if_exists(p)
+    _unlink_if_exists(LAST_ACCOUNT_FILE)
+    # BadgeMaxxer main
+    for p in shared_main_slots():
+        slot = "" if p == MAIN_SESSION_FILE else p.stem
+        if ss:
+            for k in secret_fields:
+                ss.discard(k, slot)
+        _unlink_if_exists(p)
+    _unlink_if_exists(MAIN_ACCOUNTS_DIR / ".last")
+    # GameTime
+    gt_dir = REPO_ROOT / "GameTime"
+    gt_accounts = gt_dir / "accounts"
+    try:
+        for p in gt_accounts.glob("*.json"):
+            if ss and not p.name.endswith(".state.json"):
+                ss.discard("token", f"gametime_{p.stem}")
+            _unlink_if_exists(p)
+    except OSError:
+        pass
+    if ss:
+        ss.discard("token", "StandInsTermuxToken")
+    _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
+    try:
+        for p in gt_dir.glob("gametime_mobile_*.json"):
+            _unlink_if_exists(p)
+    except OSError:
+        pass
+    _unlink_if_exists(gt_accounts / ".last")
+
+
 def forget_account_flow(props_b64: str, T: _Terminal) -> None:
     accounts = list_accounts(props_b64)
     if not accounts:
         T.warning("account", "No saved accounts found.")
         return
-    pick = _account_menu("Forget which account?", accounts)
+    rows = [account_title(a) + (f"  ·  {a['problem'] or ('BadgeMaxxer' if a.get('shared') else '')}" if (a["problem"] or a.get("shared")) else "") for a in accounts]
+    rows.append(FORGET_ALL_ACCOUNTS_MENU)
+    pick = arrow_menu("Forget which account?", rows)
     if pick is None:
+        return
+    if pick == len(accounts):
+        if arrow_menu("Wipe ALL saved accounts & tokens across BadgeMaxxer, Streamer, and GameTime?", ["No, keep them", "Yes, wipe ALL tokens"]) != 1:
+            return
+        forget_all_accounts_everywhere()
+        T.success("account", "Wiped all saved accounts and tokens everywhere.")
         return
     acc = accounts[pick]
     title = account_title(acc)
-    if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+    if acc["id"] and acc["id"] in server_mode_accounts():
+        T.warning("account", f"the server mode streams with {title}, remove it there first: badgemaxxer remove-account {acc['id']}")
         return
-    try:
-        acc["path"].unlink()
-    except OSError:
-        pass
-    if read_last_account() == acc["id"]:
-        try:
-            LAST_ACCOUNT_FILE.unlink()
-        except OSError:
-            pass
-    T.success("account", f"Forgot {title}")
+    if arrow_menu(f"Forget {title} everywhere (BadgeMaxxer, Streamer, GameTime)?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+        return
+    warnings = _forget_account_everywhere(acc["id"])
+    if warnings:
+        for msg in warnings:
+            T.warning("account", msg)
+        T.success("account", f"Forgot {title} (session.json was skipped due to locked keyring).")
+    else:
+        T.success("account", f"Forgot {title} everywhere.")
 
 
 def manage_accounts_flow(props_b64: str, T: _Terminal) -> dict[str, Any] | None:
