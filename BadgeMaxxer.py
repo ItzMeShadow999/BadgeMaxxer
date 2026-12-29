@@ -2548,7 +2548,7 @@ class TelemetryEventFabricator:
             "x-debug-options": "bugReporterEnabled",
             "x-discord-locale": CLIENT_LOCALE,
             "x-discord-timezone": CLIENT_TIMEZONE,
-            "x-super-properties": (lambda v: v if isinstance(v, str) else base64.b64encode(json.dumps(v).encode("utf-8")).decode("utf-8"))(self._account_props()),
+            "x-super-properties": self.context.encoded_properties,
         }
 
         request_handle = urllib.request.Request(TELEMETRY_INGEST_URL, data=encoded_body, method="POST", headers=network_headers)
@@ -5221,7 +5221,7 @@ class ApplicationController:
                 return
             if not raw:
                 return
-            if raw.isdigit() and int(raw) > 0:
+            if raw.isascii() and raw.isdigit() and int(raw) > 0:
                 amount = int(raw)
                 break
             T.failure("Orb Void", "Enter a positive whole number.")
@@ -5241,7 +5241,7 @@ class ApplicationController:
             "accept-language": CLIENT_LOCALE,
             "authorization": self.state.token,
             "content-type": "application/json",
-            "cookie": self.state.cookie,
+            **({"cookie": self.state.cookie} if self.state.cookie else {}),
             "origin": "https://discord.com",
             "referer": "https://discord.com/channels/@me",
             "user-agent": USER_AGENT_IDENTIFIER,
