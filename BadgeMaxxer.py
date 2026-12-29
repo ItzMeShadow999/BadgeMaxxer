@@ -356,6 +356,7 @@ GOLD_BOLD = "\x1b[1;38;2;237;203;64m"
 INSPECT_MENU = "Inspect Discord Profile & Badges"
 ORB_VOID_MENU = "Throw Orbs into the Void"
 ORB_VOID_URL = "https://discord.com/api/v9/users/@me/virtual-currency/orb-void"
+ORB_VOID_BALANCE_URL = "https://discord.com/api/v9/users/@me/virtual-currency/balance"
 ORB_VOID_SINK_ID = "1586948886608478208"
 FINGERPRINT_MENU = "Configure Executable Fingerprint"
 EXIT_MENU = "Exit"
@@ -5208,34 +5209,13 @@ class ApplicationController:
         T.display_header()
         T.warning("Orb Void", "Orbs spent here cannot be recovered.")
         T.log(self._account_summary())
-        print()
         if not self.state.token:
+            print()
             T.failure("Orb Void", "No active account token found.")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
-        while True:
-            try:
-                raw = input(f"  {T.COLOR_MUTED}Amount of orbs to throw (blank to cancel):{T.COLOR_RESET} ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print()
-                return
-            if not raw:
-                return
-            if raw.isascii() and raw.isdigit() and int(raw) > 0:
-                amount = int(raw)
-                break
-            T.failure("Orb Void", "Enter a positive whole number.")
-        print()
-        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Yes, send", "Cancel"]) != 0:
-            T.log("Cancelled.")
-            input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
-            return
-        print()
-        payload = {
-            "sink_id": ORB_VOID_SINK_ID,
-            "quantity": amount,
-            "batch_timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        }
+        raw_props = self._account_props()
+        super_props = raw_props if isinstance(raw_props, str) else base64.b64encode(json.dumps(raw_props).encode("utf-8")).decode("utf-8")
         headers = {
             "accept": "*/*",
             "accept-language": CLIENT_LOCALE,
@@ -5248,7 +5228,54 @@ class ApplicationController:
             "x-debug-options": "bugReporterEnabled",
             "x-discord-locale": CLIENT_LOCALE,
             "x-discord-timezone": CLIENT_TIMEZONE,
-            "x-super-properties": (lambda v: v if isinstance(v, str) else base64.b64encode(json.dumps(v).encode("utf-8")).decode("utf-8"))(self._account_props()),
+            "x-super-properties": super_props,
+        }
+        balance = None
+        try:
+            bal_req = urllib.request.Request(ORB_VOID_BALANCE_URL, method="GET", headers=headers)
+            with urllib.request.urlopen(bal_req, timeout=15) as resp:
+                bal_data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+            if isinstance(bal_data, dict):
+                raw_bal = bal_data.get("balance")
+                if isinstance(raw_bal, int) and not isinstance(raw_bal, bool):
+                    balance = raw_bal
+                elif isinstance(bal_data.get("data"), dict) and isinstance(bal_data["data"].get("balance"), int):
+                    balance = bal_data["data"]["balance"]
+        except Exception as exc:
+            T.warning("Orb Void", f"Could not check Orb balance ({exc}).")
+        if balance is not None:
+            T.log(f"Current Orbs: {T.COLOR_PRIMARY}{balance:,}{T.COLOR_TEXT}")
+            if balance <= 0:
+                print()
+                T.failure("Orb Void", "You have 0 Orbs to throw.")
+                input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+                return
+        print()
+        while True:
+            try:
+                raw = input(f"  {T.COLOR_MUTED}Amount of orbs to throw (blank to cancel):{T.COLOR_RESET} ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if not raw:
+                return
+            if raw.isascii() and raw.isdigit() and int(raw) > 0:
+                amount = int(raw)
+                if balance is not None and amount > balance:
+                    T.failure("Orb Void", f"You only have {balance:,} Orbs.")
+                    continue
+                break
+            T.failure("Orb Void", "Enter a positive whole number.")
+        print()
+        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Yes, send", "Cancel"]) != 0:
+            T.log("Cancelled.")
+            input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+            return
+        print()
+        payload = {
+            "sink_id": ORB_VOID_SINK_ID,
+            "quantity": amount,
+            "batch_timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
         req = urllib.request.Request(
             ORB_VOID_URL,
@@ -5278,12 +5305,16 @@ class ApplicationController:
         except ValueError:
             detail = body_text.strip()[:200]
         if 200 <= status < 300:
-            T.success("Orb Void", f"Sent {amount:,} orbs to the Void.")
+            left = f" ({balance - amount:,} remaining)" if balance is not None else ""
+            T.success("Orb Void", f"Sent {amount:,} orbs to the Void.{left}")
         elif status == 403:
             msg = f"HTTP 403{f' ({detail})' if detail else ''}: You do not have access to the Void badge yet, please wait."
             T.failure("Orb Void", msg)
         elif status in (400, 404):
-            msg = f"HTTP {status}{f' ({detail})' if detail else ''} — ORB_VOID_SINK_ID may have changed or expired."
+            if "enough orbs" in detail.lower():
+                msg = f"HTTP {status} ({detail})"
+            else:
+                msg = f"HTTP {status}{f' ({detail})' if detail else ''} — ORB_VOID_SINK_ID may have changed or expired."
             T.failure("Orb Void", msg)
         elif status == 429:
             wait = f" Try again in {retry_after}s." if retry_after else ""
