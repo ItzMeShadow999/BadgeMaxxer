@@ -354,6 +354,9 @@ GOLD = "\x1b[38;2;237;203;64m"
 GOLD_BOLD = "\x1b[1;38;2;237;203;64m"
 
 INSPECT_MENU = "Inspect Discord Profile & Badges"
+ORB_VOID_MENU = "Throw Orbs into the Void"
+ORB_VOID_URL = "https://discord.com/api/v9/users/@me/virtual-currency/orb-void"
+ORB_VOID_SINK_ID = "1586948886608478208"
 FINGERPRINT_MENU = "Configure Executable Fingerprint"
 EXIT_MENU = "Exit"
 SWITCH_ACCOUNT_MENU = "Switch Account"
@@ -364,7 +367,8 @@ MENU_ITEM_COLORS = {
     SWITCH_ACCOUNT_MENU: "38;2;155;120;255",
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
     FORGET_ACCOUNT_MENU: "38;2;255;107;107",
-    INSPECT_MENU: "38;2;88;101;242",      
+    INSPECT_MENU: "38;2;88;101;242",
+    ORB_VOID_MENU: "38;2;186;104;255",      
     CREDENTIALS_MENU: "38;2;255;159;67",  
     FINGERPRINT_MENU: "38;2;46;196;182",  
     EXIT_MENU: "91",                      
@@ -2544,7 +2548,7 @@ class TelemetryEventFabricator:
             "x-debug-options": "bugReporterEnabled",
             "x-discord-locale": CLIENT_LOCALE,
             "x-discord-timezone": CLIENT_TIMEZONE,
-            "x-super-properties": self.context.encoded_properties,
+            "x-super-properties": (lambda v: v if isinstance(v, str) else base64.b64encode(json.dumps(v).encode("utf-8")).decode("utf-8"))(self._account_props()),
         }
 
         request_handle = urllib.request.Request(TELEMETRY_INGEST_URL, data=encoded_body, method="POST", headers=network_headers)
@@ -5198,6 +5202,96 @@ class ApplicationController:
         uid = f" · ID {sid}" if sid and self.account_name != f"ID {sid}" else ""
         return f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{uid}{more}"
 
+    def throw_orbs_into_void(self) -> None:
+        from datetime import datetime, timezone
+        T = self.terminal
+        T.display_header()
+        T.warning("Orb Void", "Orbs spent here cannot be recovered.")
+        T.log(self._account_summary())
+        print()
+        if not self.state.token:
+            T.failure("Orb Void", "No active account token found.")
+            input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+            return
+        while True:
+            try:
+                raw = input(f"  {T.COLOR_MUTED}Amount of orbs to throw (blank to cancel):{T.COLOR_RESET} ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if not raw:
+                return
+            if raw.isdigit() and int(raw) > 0:
+                amount = int(raw)
+                break
+            T.failure("Orb Void", "Enter a positive whole number.")
+        print()
+        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Yes, send", "Cancel"]) != 0:
+            T.log("Cancelled.")
+            input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+            return
+        print()
+        payload = {
+            "sink_id": ORB_VOID_SINK_ID,
+            "quantity": amount,
+            "batch_timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        headers = {
+            "accept": "*/*",
+            "accept-language": CLIENT_LOCALE,
+            "authorization": self.state.token,
+            "content-type": "application/json",
+            "cookie": self.state.cookie,
+            "origin": "https://discord.com",
+            "referer": "https://discord.com/channels/@me",
+            "user-agent": USER_AGENT_IDENTIFIER,
+            "x-debug-options": "bugReporterEnabled",
+            "x-discord-locale": CLIENT_LOCALE,
+            "x-discord-timezone": CLIENT_TIMEZONE,
+            "x-super-properties": (lambda v: v if isinstance(v, str) else base64.b64encode(json.dumps(v).encode("utf-8")).decode("utf-8"))(self._account_props()),
+        }
+        req = urllib.request.Request(
+            ORB_VOID_URL,
+            data=json.dumps(payload).encode("utf-8"),
+            method="POST",
+            headers=headers,
+        )
+        status, body_text = 0, ""
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                status = resp.status
+                body_text = resp.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            status = exc.code
+            body_text = exc.read().decode("utf-8", errors="replace")
+        except Exception as exc:
+            T.failure("Orb Void", f"Request failed: {exc}")
+            input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+            return
+        detail = ""
+        retry_after = None
+        try:
+            parsed = json.loads(body_text) if body_text else {}
+            if isinstance(parsed, dict):
+                detail = str(parsed.get("message") or "").strip()
+                retry_after = parsed.get("retry_after")
+        except ValueError:
+            detail = body_text.strip()[:200]
+        if 200 <= status < 300:
+            T.success("Orb Void", f"Sent {amount:,} orbs to the Void.")
+        elif status == 403:
+            msg = f"HTTP 403{f' ({detail})' if detail else ''}: You do not have access to the Void badge yet, please wait."
+            T.failure("Orb Void", msg)
+        elif status in (400, 404):
+            msg = f"HTTP {status}{f' ({detail})' if detail else ''} — ORB_VOID_SINK_ID may have changed or expired."
+            T.failure("Orb Void", msg)
+        elif status == 429:
+            wait = f" Try again in {retry_after}s." if retry_after else ""
+            T.failure("Orb Void", f"HTTP 429 rate limited.{wait}")
+        else:
+            T.failure("Orb Void", f"HTTP {status}{f' ({detail})' if detail else ''}")
+        input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
+
     def render_main_menu(self) -> None:
         T = self.terminal
         options = [
@@ -5207,6 +5301,7 @@ class ApplicationController:
             "Streaming",
             "Start Watcher",
             INSPECT_MENU,
+            ORB_VOID_MENU,
             MANAGE_ACCOUNTS_MENU,
             EXIT_MENU,
         ]
@@ -5248,6 +5343,8 @@ class ApplicationController:
                 self.start_watcher()
             elif choice == 5:
                 self.inspect_profile()
+            elif picked == ORB_VOID_MENU:
+                self.throw_orbs_into_void()
             elif picked == MANAGE_ACCOUNTS_MENU:
                 self.manage_accounts()
 
