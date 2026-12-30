@@ -974,7 +974,6 @@ async function readBadge(token, ident) {
 
 const newLedger = saved => ({ countedSec: 0, inflightSec: 0, lastBadge: null, ...(saved || {}) });
 const commitLive = (L, sec) => { if (sec > 0) { const c = Math.min(sec, L.carrySec || 0); L.carrySec = (L.carrySec || 0) - c; L.countedSec += sec - c; } L.inflightSec = 0; };
-const budgetSec = L => capSec() - L.countedSec;
 function badgeSeen(L, cur) {
   if (!Number.isFinite(cur)) return false;
   const changed = L.lastBadge !== null && cur !== L.lastBadge;
@@ -1084,6 +1083,7 @@ const loadStats = () => {
   }
 };
 let statBase = null;
+const sharedKey = k => /^(ledger|badge_)/.test(k);
 const saveStats = s => {
   const out = { ...s }, tmp = CONFIG.statsFile + "." + process.pid + ".tmp";
   try {
@@ -1093,8 +1093,8 @@ const saveStats = s => {
       if (cur) {
         out.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
         out.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
-        for (const k of Object.keys(out)) if (/^ledger/.test(k) && k !== statBase.key) delete out[k];
-        for (const k of Object.keys(cur)) if (/^ledger/.test(k) && k !== statBase.key && k !== statBase.took) out[k] = cur[k];
+        for (const k of Object.keys(out)) if (sharedKey(k) && !statBase.own.has(k)) delete out[k];
+        for (const k of Object.keys(cur)) if (sharedKey(k) && !statBase.own.has(k) && k !== statBase.took) out[k] = cur[k];
       }
     }
     fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
@@ -1543,7 +1543,7 @@ async function main() {
 
   const stats = loadStats();
   const oldKey = quickMode ? "ledgerQuick" : "ledger", ledgerKey = `${oldKey}_${client.user.id}`;
-  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, key: ledgerKey };
+  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, own: new Set([ledgerKey]) };
   if (stats[oldKey] && !stats[ledgerKey]) {
     // the ledger had no account id before, the lock keeps two windows from both taking it over
     const lock = CONFIG.statsFile + ".lock", takeLock = () => fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
@@ -1584,6 +1584,8 @@ async function main() {
   }
   const acctKey = `badge_${client.user.id}`;
   const acct = stats[acctKey] = { cutSec: 0, finishedSec: 0, badgeBase: null, badgeLow: null, sawFrac: false, ...(stats[acctKey] || {}) };
+  statBase.own.add(acctKey);
+  if (ledger.sawFrac) acct.sawFrac = true;
   if (ledger.inflightSec > 0) {
     log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
     ledger.countedSec += ledger.inflightSec;
@@ -1594,26 +1596,36 @@ async function main() {
     if (!L || typeof L !== "object") return 0;
     const fly = Math.max(0, L.inflightSec || 0);
     if (fly > 0) { log("ledger", `recovered ${fmtTimer(fly)} from a run that did not shut down cleanly`); stats.totalHours = (stats.totalHours || 0) + fly / 3600; }
-    const left = Math.max(0, (L.countedSec || 0) + fly - (L.carrySec || 0));
-    L.countedSec = 0; L.inflightSec = 0; L.carrySec = 0;
+    const left = Math.max(0, (L.countedSec || 0) + fly - (L.carrySec || 0) - (L.shownSec || 0));
+    L.countedSec = 0; L.inflightSec = 0; L.carrySec = 0; L.shownSec = 0;
     acct.cutSec = (acct.cutSec || 0) + left;
     return left;
   };
   const otherLedgerKey = `${quickMode ? "ledger" : "ledgerQuick"}_${client.user.id}`;
+  const other = stats[otherLedgerKey];
+  // the other mode's window keeps its own round while it streams, folding it here would count those hours twice
+  const otherBusy = !!other && other.inflightSec > 0 && Date.now() - (other.inflightAt || 0) < staleMs && running(other.inflightPid);
+  if (otherBusy) log("ledger", "a streamer window in the other mode is streaming this account, its round stays there");
   const movedHere = foldLedger(ledger);
-  const movedOther = foldLedger(stats[otherLedgerKey]);
+  const movedOther = otherBusy ? 0 : foldLedger(other);
   if (movedHere + movedOther > 0) {
     log("cap", `from the last run: ${hrs(movedHere + movedOther)}h moved to cut (the badge has not shown them yet), the round starts at 0 · cut ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
   }
+  if (other && !otherBusy) statBase.own.add(otherLedgerKey);
   saveStats(stats);
-  let badgeBusy = false, badgeLogged = null, lastPollAt = 0, dropShown = null, seedApplied = false;
+  statBase.own.delete(otherLedgerKey);
+  let badgeBusy = false, badgeLogged = null, dropShown = null, seedApplied = false;
   let capLive = () => 0;
   const applyBadge = cur => {
     if (ARGS.badgeBase !== null && !seedApplied) {
       seedApplied = true;
-      acct.badgeBase = ARGS.badgeBase;
-      acct.badgeLow = null;
-      log("badge", `baseline forced to ${ARGS.badgeBase}h by --badge-base`);
+      if (acct.forcedBase === ARGS.badgeBase) log("badge", `--badge-base ${ARGS.badgeBase} was already applied before, ignored · pass another number to set the baseline again`);
+      else {
+        acct.forcedBase = ARGS.badgeBase;
+        acct.badgeBase = ARGS.badgeBase;
+        acct.badgeLow = null;
+        log("badge", `baseline forced to ${ARGS.badgeBase}h by --badge-base`);
+      }
     }
     if (!Number.isFinite(acct.badgeBase)) {
       acct.badgeBase = cur;
@@ -1637,24 +1649,41 @@ async function main() {
     acct.badgeLow = null;
     dropShown = null;
     const prev = acct.badgeBase;
-    const rise = (cur - prev) * 3600;
+    let rest = (cur - prev) * 3600;
     acct.badgeBase = cur;
-    const fin0 = acct.finishedSec || 0, cut0 = acct.cutSec || 0;
-    if (fin0 + cut0 <= 0) {
+    const fin0 = acct.finishedSec || 0, cut0 = acct.cutSec || 0, live = capLive();
+    const round0 = Math.max(0, (ledger.countedSec || 0) + live - (ledger.carrySec || 0) - (ledger.shownSec || 0));
+    if (fin0 + cut0 + round0 <= 0) {
       log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · nothing was waiting, new baseline`);
       return;
     }
-    const fromFin = Math.min(fin0, rise);
+    const fromFin = Math.min(fin0, rest);
     acct.finishedSec = fin0 - fromFin;
-    const fromCut = Math.min(cut0, rise - fromFin);
+    rest -= fromFin;
+    const fromCut = Math.min(cut0, rest);
     acct.cutSec = cut0 - fromCut;
+    rest -= fromCut;
     if (acct.finishedSec + acct.cutSec < (acct.sawFrac ? 300 : 3600)) { acct.finishedSec = 0; acct.cutSec = 0; }
-    log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · still waiting to show: ${hrs(acct.finishedSec)}h from finished rounds, ${hrs(acct.cutSec)}h from cuts · cap: ${hrs(acct.cutSec + ledger.countedSec + capLive())}h of ${CONFIG.maxSessionHours}h`);
+    let fromRound = 0;
+    if (rest > 0 && round0 > 0) {
+      if (quickMode) {
+        // a fixed rhythm keeps its round length, the shown part is taken off when the round ends
+        fromRound = Math.min(rest, round0);
+        ledger.shownSec = (ledger.shownSec || 0) + fromRound;
+      } else {
+        const take = Math.min(ledger.countedSec || 0, rest);
+        ledger.countedSec -= take;
+        const carry = Math.min(rest - take, Math.max(0, live - (ledger.carrySec || 0)));
+        ledger.carrySec = (ledger.carrySec || 0) + carry;
+        fromRound = take + carry;
+        if (take > 0 && ledger.countedSec < (acct.sawFrac ? 300 : 3600)) ledger.countedSec = 0;
+      }
+    }
+    log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · still waiting to show: ${hrs(acct.finishedSec)}h from finished rounds, ${hrs(acct.cutSec)}h from cuts${fromRound > 0 ? `, ${hrs(fromRound)}h of this round already show` : ""} · cap: ${hrs(acct.cutSec + ledger.countedSec + capLive() - (ledger.carrySec || 0))}h of ${CONFIG.maxSessionHours}h`);
   };
   const pollBadge = async () => {
     if (badgeBusy) return false;
     badgeBusy = true;
-    lastPollAt = Date.now();
     try {
       const b = await readBadge(token, ident);
       badgeSeen(ledger, b.current);
@@ -2050,7 +2079,7 @@ async function main() {
         log("stream", `duration now ${durationMin ? durationMin + " min" : "unlimited"} · counted ${(state.runCounted / 60).toFixed(1)} min so far`);
       }
     }
-    else if (w === "release") { commitCounted(); releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
+    else if (w === "release") { commitCounted(); releaseHold(ledger); acct.cutSec = 0; ledger.shownSec = 0; saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
   });
   if (typing) log("stream", quickMode
     ? `${rhythm(fixedMode)} · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works`
@@ -2358,10 +2387,11 @@ async function main() {
 
   const startBreak = () => {
     const total = (acct.cutSec || 0) + Math.max(0, ledger.countedSec || 0);
-    acct.finishedSec = (acct.finishedSec || 0) + total;
+    acct.finishedSec = (acct.finishedSec || 0) + Math.max(0, total - (ledger.shownSec || 0));
     acct.cutSec = 0;
     ledger.countedSec = 0;
     ledger.carrySec = 0;
+    ledger.shownSec = 0;
     ledger.breakUntil = Date.now() + CONFIG.capBreakMin * 60000;
     saveStats(stats);
     log("cap", `${hrs(total)}h counted, leaving voice. those hours now wait for the badge and do not count toward the next ${CONFIG.maxSessionHours}h. back at ${new Date(ledger.breakUntil).toTimeString().slice(0, 8)} (${CONFIG.capBreakMin} min break), the round starts at 0`);
@@ -2371,11 +2401,13 @@ async function main() {
     if (!DROP_REASONS.includes(reason)) return;
     const r = Math.max(0, ledger.countedSec || 0);
     if (r <= 0) return;
-    acct.cutSec = (acct.cutSec || 0) + r;
+    const moved = Math.max(0, r - (ledger.shownSec || 0));
+    acct.cutSec = (acct.cutSec || 0) + moved;
     ledger.countedSec = 0;
     ledger.carrySec = 0;
+    ledger.shownSec = 0;
     saveStats(stats);
-    log("cap", `disconnected (${reason}): the round's ${hrs(r)}h move to cut, the round restarts at 0 · cap: ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
+    log("cap", `disconnected (${reason}): the round's ${hrs(moved)}h move to cut, the round restarts at 0 · cap: ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
   };
   const onBreak = () => Number(ledger.breakUntil) > Date.now();
   const budgetGate = async () => {
