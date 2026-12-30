@@ -309,12 +309,14 @@ Installed:
 | `lib/tray.py`, `lib/icon.png` | Linux only: the tray icon of the main menu and of the server mode |
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
+| `GameTime/standins_login.py` | Discord login and multi-account manager for Stand-ins (`GameTime/accounts/<id>.json`) |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
 | `GameTime/StandInsTermux.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
 | `Streamer/Streamer.js` | The Go Live streamer that Streaming opens in a new window |
+| `Streamer/streamer_login.py` | Discord login and multi-account manager for the streamer (`Streamer/accounts/<id>.json`) |
 | `Streamer/package.json` | Node packages for the streamer, with exact versions |
 | `Server/server.py` | Linux only: the server mode, installed by `install.sh --server` ([guide](docs/server.md)) |
 | `requirements.txt` | Python packages: `websockets`, `davey`, `truststore`. Only in the repo, the installers install these themselves |
@@ -363,7 +365,7 @@ Everything in this table is in `.gitignore`. Some of these files hold tokens: ne
 
 ## Maintainer notes
 
-- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/package.json`, `GameTime/GameTime.py`, `GameTime/StandIns.py` and `GameTime/StandInsTermux.js` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
+- The Watcher needs all three files in `Watcher/` and `lib/secret_store.py` one folder up. `Streamer/Streamer.js`, `Streamer/streamer_login.py`, `Streamer/package.json`, `GameTime/GameTime.py`, `GameTime/standins_login.py`, `GameTime/StandIns.py` and `GameTime/StandInsTermux.js` must also be in the release. A release must contain every installed file in `SHA256SUMS`, or the installers stop with "no checksum listed".
 - The release workflow checks that `FILES` in install.sh, `$Files` in install.ps1, SHA256SUMS and the repo's `.py`/`.js` files agree, and stops before uploading anything if not. A new `.py`/`.js` file must go into both lists (or be excluded in the `git ls-files` line of that check). A release whose check failed has no installers and no `SHA256SUMS`, and running the job again does not help: fix the lists, then move the tag to the fixed commit or publish a new release.
 
 ## Contributors

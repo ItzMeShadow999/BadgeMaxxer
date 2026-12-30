@@ -55,7 +55,7 @@ try:
 except ImportError:
     auto_install = None
 
-SECRET_FIELDS = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
+SECRET_FIELDS = ("token", "cookie", "analytics_token", "github_token", "github_refresh_token", "fingerprint")
 
 SYSTEM_PYTHON_POSIX = os.name != "nt" and sys.prefix == sys.base_prefix
 STARTUP_PATH = os.environ.get("PATH", "")
@@ -1905,6 +1905,7 @@ class AccountSessionState:
     total_stream_sessions: int = 0
     github_user: str = ""
     github_token: str = ""
+    github_refresh_token: str = ""
     stream_mode: int = 4
     stream_break_min: int = 60
     stream_own_hours: float = 2.0
@@ -3427,7 +3428,25 @@ def autotype_github_code(T: "TerminalInterface", user_code: str) -> bool:
     return True
 
 
+_LAST_GITHUB_REFRESH_TOKEN = ""
+
+
+def github_refresh_access_token(refresh_token: str) -> tuple[str, str, int]:
+    if not refresh_token:
+        return "", "", 0
+    st, r = _github_request(
+        "https://github.com/login/oauth/access_token",
+        data={"client_id": GITHUB_CLIENT_ID, "grant_type": "refresh_token", "refresh_token": refresh_token},
+        accept="application/json",
+    )
+    if st == 200 and isinstance(r, dict) and r.get("access_token"):
+        return str(r["access_token"]), str(r.get("refresh_token") or ""), st
+    return "", "", st
+
+
 def github_device_login(T: "TerminalInterface") -> str:
+    global _LAST_GITHUB_REFRESH_TOKEN
+    _LAST_GITHUB_REFRESH_TOKEN = ""
     st, d = _github_request("https://github.com/login/device/code", data={"client_id": GITHUB_CLIENT_ID, "scope": ""}, accept="application/json")
     if st != 200 or not isinstance(d, dict) or "device_code" not in d:
         reason = (d.get("error_description") if isinstance(d, dict) else "") or STAR_ERROR or st
@@ -3479,6 +3498,7 @@ def github_device_login(T: "TerminalInterface") -> str:
         if st == 0 or st >= 500:
             continue
         if isinstance(r, dict) and r.get("access_token"):
+            _LAST_GITHUB_REFRESH_TOKEN = str(r.get("refresh_token") or "")
             return str(r["access_token"])
         err = r.get("error") if isinstance(r, dict) else None
         if err == "authorization_pending":
@@ -3765,13 +3785,29 @@ class ApplicationController:
                 if not token:
                     return False
                 self.state.github_token = token
+                self.state.github_refresh_token = _LAST_GITHUB_REFRESH_TOKEN
                 self.state.persist()
             elif not quiet:
                 T.log("checking your star...")
             starred, st = check_star(token)
             if st != 401:
                 break
+            if self.state.github_refresh_token:
+                new_tok, new_ref, rst = github_refresh_access_token(self.state.github_refresh_token)
+                if new_tok:
+                    self.state.github_token = new_tok
+                    if new_ref:
+                        self.state.github_refresh_token = new_ref
+                    self.state.persist()
+                    token = new_tok
+                    starred, st = check_star(token)
+                    if st != 401:
+                        break
+                elif rst == 0 or rst >= 500:
+                    st = rst
+                    break
             self.state.github_token = ""
+            self.state.github_refresh_token = ""
             self.state.persist()
             token = ""
         else:
@@ -3884,12 +3920,12 @@ class ApplicationController:
 
     def _activate_slot(self, path: Path) -> None:
         global STATE_STORAGE_PATH
-        gh_user, gh_token = self.state.github_user, self.state.github_token
+        gh_user, gh_token, gh_ref = self.state.github_user, self.state.github_token, self.state.github_refresh_token
         STATE_STORAGE_PATH = path
         self.state = AccountSessionState.restore()
         self.game_time = None
-        if gh_token and (self.state.github_user, self.state.github_token) != (gh_user, gh_token):
-            self.state.github_user, self.state.github_token = gh_user, gh_token
+        if gh_token and (self.state.github_user, self.state.github_token, self.state.github_refresh_token) != (gh_user, gh_token, gh_ref):
+            self.state.github_user, self.state.github_token, self.state.github_refresh_token = gh_user, gh_token, gh_ref
             if path.exists():
                 self.state.persist()
 
@@ -3906,7 +3942,7 @@ class ApplicationController:
             if not acc.cookie:
                 acc.cookie = self.state.cookie
             if self.state.github_token:
-                acc.github_user, acc.github_token = self.state.github_user, self.state.github_token
+                acc.github_user, acc.github_token, acc.github_refresh_token = self.state.github_user, self.state.github_token, self.state.github_refresh_token
             acc.persist()
         finally:
             STATE_STORAGE_PATH = keep
@@ -4071,7 +4107,8 @@ class ApplicationController:
             return
         print()
         sid = acc["id"]
-        gh_user, gh_token = self.state.github_user, self.state.github_token
+        gh_user, gh_token, gh_ref = self.state.github_user, self.state.github_token, self.state.github_refresh_token
+        keyring_failed: list[str] = []
         matching_slots = [p for p in account_slots() if extract_account_snowflake(read_slot_token(p)) == sid]
         if acc["path"] not in matching_slots:
             matching_slots.append(acc["path"])
@@ -4080,12 +4117,10 @@ class ApplicationController:
         for path in matching_slots:
             slot = "" if path == PRIMARY_STATE_PATH else path.stem
             for key in SECRET_FIELDS:
-                if key == "github_token" and was_current and len(accounts) == 1:
+                if key in ("github_token", "github_refresh_token") and was_current and len(accounts) == 1:
                     continue
-                try:
-                    secret_store.discard(key, slot)
-                except Exception:
-                    pass
+                if secret_store.discard(key, slot) is False:
+                    keyring_failed.append(f"{key} ({slot or 'main'})")
             try:
                 path.unlink()
             except OSError:
@@ -4100,7 +4135,8 @@ class ApplicationController:
                     if isinstance(stored, str) and stored:
                         raw = secret_store.reveal("token", stored) if secret_store.is_protected(stored) else stored
                         if extract_account_snowflake(raw) == sid:
-                            secret_store.discard("token", "StandInsTermuxToken")
+                            if secret_store.discard("token", "StandInsTermuxToken") is False:
+                                keyring_failed.append("StandInsTermuxToken")
                             legacy_gt.unlink()
                 except Exception:
                     pass
@@ -4110,28 +4146,28 @@ class ApplicationController:
             except OSError:
                 pass
             for slot_dir, prefix in ((STREAMER_DIR / "accounts", "streamer"), (GAMETIME_DIR / "accounts", "gametime")):
-                try:
-                    secret_store.discard("token", f"{prefix}_{sid}")
-                except Exception:
-                    pass
+                if secret_store.discard("token", f"{prefix}_{sid}") is False:
+                    keyring_failed.append(f"{prefix}_{sid}")
                 for suffix in (".json", ".state.json"):
                     try:
                         (slot_dir / f"{sid}{suffix}").unlink()
                     except OSError:
                         pass
-                    last_file = slot_dir / ".last"
-                    try:
-                        if last_file.is_file() and last_file.read_text(encoding="utf-8").strip() == sid:
-                            last_file.unlink()
-                    except OSError:
-                        pass
+                last_file = slot_dir / ".last"
+                try:
+                    if last_file.is_file() and last_file.read_text(encoding="utf-8").strip() == sid:
+                        last_file.unlink()
+                except OSError:
+                    pass
             if read_last_account() == sid:
                 try:
                     LAST_ACCOUNT_FILE.unlink()
                 except OSError:
                     pass
 
-        T.success("account", f"Forgot {title}")
+        if keyring_failed:
+            T.warning("account", "Could not clear keyring entries (" + ", ".join(keyring_failed) + "); unlock your keyring and remove them if needed.")
+        T.success("account", f"Forgot {title}" + (" (keyring entries left behind)" if keyring_failed else ""))
         if not was_current:
             self._pause()
             return
@@ -4140,7 +4176,7 @@ class ApplicationController:
         if remaining:
             self._activate_slot(remaining[0])
             if gh_token and not self.state.github_token:
-                self.state.github_user, self.state.github_token = gh_user, gh_token
+                self.state.github_user, self.state.github_token, self.state.github_refresh_token = gh_user, gh_token, gh_ref
                 self.state.persist()
             self._connect_account()
             self._remember_account()
@@ -4149,7 +4185,7 @@ class ApplicationController:
             return
 
         STATE_STORAGE_PATH = PRIMARY_STATE_PATH
-        self.state = AccountSessionState(github_user=gh_user, github_token=gh_token)
+        self.state = AccountSessionState(github_user=gh_user, github_token=gh_token, github_refresh_token=gh_ref)
         self.game_time = None
         self.account_name = ""
         if gh_token:

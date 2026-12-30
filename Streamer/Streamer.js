@@ -1159,6 +1159,15 @@ const forgetAccountByToken = tok => {
   try {
     const id = Buffer.from(String(tok || "").split(".")[0], "base64").toString("utf8");
     if (!/^\d+$/.test(id)) return;
+    const py = findPython();
+    if (py) {
+      try {
+        const repoRoot = path.dirname(__dirname);
+        const code = "import sys; sys.path.insert(0, sys.argv[1]); from lib import secret_store; ok = secret_store.discard('token', sys.argv[2]); sys.exit(0 if ok else 1)";
+        const res = require("child_process").spawnSync(py[0], [...py[1], "-c", code, repoRoot, "streamer_" + id], { stdio: "ignore", timeout: 5000 });
+        if (res.status !== 0) console.log("  warning: could not clear keyring entry for streamer_" + id + " (keyring locked?)");
+      } catch {}
+    }
     const accDir = path.join(__dirname, "accounts"), f = path.join(accDir, id + ".json"), last = path.join(accDir, ".last");
     try { fs.unlinkSync(f); } catch {}
     try { if (fs.readFileSync(last, "utf8").trim() === id) fs.unlinkSync(last); } catch {}
