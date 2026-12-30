@@ -233,6 +233,9 @@ def _stamp():
 
 def _width():
     """Room left for text after the timestamp and the section indent."""
+    if not sys.stdout.isatty():
+        # the journal and log files keep whole lines, badgemaxxer errors reads them line by line
+        return 100000
     return max(20, shutil.get_terminal_size((80, 24)).columns - 12 - LOG_INDENT)
 
 
@@ -567,7 +570,7 @@ def get_token(fresh=False):
                 choice = input(paint("Choice [1/2]: ", "cyan")).strip() or "1"
             except (EOFError, KeyboardInterrupt):
                 print()
-                break
+                sys.exit("No token provided.")
             if choice == "1":
                 candidate = email_password_login()
                 if candidate and " " not in candidate and len(candidate) >= 30:
@@ -580,7 +583,11 @@ def get_token(fresh=False):
             log("Please enter 1 or 2.", color="yellow")
         if not token:
             for _ in range(3):
-                token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
+                try:
+                    token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
+                except (EOFError, KeyboardInterrupt):
+                    print()
+                    sys.exit("No token provided.")
                 if not token or (" " not in token and len(token) >= 30):
                     break
                 print("That does not look like a user token (too short or contains spaces), paste it again.")
