@@ -971,8 +971,6 @@ def _forget_account_everywhere(sid: str) -> list[str]:
         slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
         if ss:
             for k in secret_fields:
-                if k in ("github_token", "github_refresh_token") and main_path == MAIN_SESSION_FILE:
-                    continue
                 if ss.discard(k, slot) is False:
                     warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
         _unlink_if_exists(main_path)
@@ -1011,8 +1009,6 @@ def forget_all_accounts_everywhere() -> list[str]:
         slot = "" if p == MAIN_SESSION_FILE else p.stem
         if ss:
             for k in secret_fields:
-                if k in ("github_token", "github_refresh_token") and p == MAIN_SESSION_FILE:
-                    continue
                 if ss.discard(k, slot) is False:
                     warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
         _unlink_if_exists(p)

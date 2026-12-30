@@ -143,7 +143,11 @@ def reveal(name: str, stored: str) -> str:
 def discard(name: str, slot: str = "") -> bool:
     if not _keyring_tool_present():
         return True
-    return _secret_tool(["clear", "service", SERVICE, "name", _item(name, slot)]) is not None
+    attrs = ["service", SERVICE, "name", _item(name, slot)]
+    if _secret_tool(["clear", *attrs]) is not None:
+        return True
+    # clear also fails when nothing matched; search still lists locked items
+    return _secret_tool(["search", *attrs]) == b""
 
 
 def read_clipboard() -> str | None:
