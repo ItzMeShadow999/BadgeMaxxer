@@ -941,7 +941,10 @@ def _forget_account_everywhere(sid: str) -> list[str]:
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "fingerprint")
     # 1. Streamer slot + keyring
     if ss:
-        ss.discard("token", f"streamer_{sid}")
+        try:
+            ss.discard("token", f"streamer_{sid}")
+        except Exception:
+            pass
     _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
     _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
     # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
@@ -973,20 +976,29 @@ def _forget_account_everywhere(sid: str) -> list[str]:
             for k in secret_fields:
                 if k == "github_token" and main_path == MAIN_SESSION_FILE and len(main_slots) == 1:
                     continue
-                ss.discard(k, slot)
+                try:
+                    ss.discard(k, slot)
+                except Exception:
+                    pass
         _unlink_if_exists(main_path)
     _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
     # 3. GameTime slots + state files + keyring
     gt_dir = REPO_ROOT / "GameTime"
     gt_accounts = gt_dir / "accounts"
     if ss:
-        ss.discard("token", f"gametime_{sid}")
+        try:
+            ss.discard("token", f"gametime_{sid}")
+        except Exception:
+            pass
     legacy_gt = gt_dir / "StandInsTermuxToken.json"
     if legacy_gt.is_file():
         ltok = read_slot_token(legacy_gt)
         if extract_account_snowflake(ltok) == sid:
             if ss:
-                ss.discard("token", "StandInsTermuxToken")
+                try:
+                    ss.discard("token", "StandInsTermuxToken")
+                except Exception:
+                    pass
             _unlink_if_exists(legacy_gt)
     _unlink_if_exists(gt_accounts / f"{sid}.json")
     _unlink_if_exists(gt_accounts / f"{sid}.state.json")
@@ -1001,7 +1013,10 @@ def forget_all_accounts_everywhere() -> None:
     # Streamer
     for p in account_slots():
         if ss:
-            ss.discard("token", f"streamer_{p.stem}")
+            try:
+                ss.discard("token", f"streamer_{p.stem}")
+            except Exception:
+                pass
         _unlink_if_exists(p)
     _unlink_if_exists(LAST_ACCOUNT_FILE)
     # BadgeMaxxer main
@@ -1009,7 +1024,10 @@ def forget_all_accounts_everywhere() -> None:
         slot = "" if p == MAIN_SESSION_FILE else p.stem
         if ss:
             for k in secret_fields:
-                ss.discard(k, slot)
+                try:
+                    ss.discard(k, slot)
+                except Exception:
+                    pass
         _unlink_if_exists(p)
     _unlink_if_exists(MAIN_ACCOUNTS_DIR / ".last")
     # GameTime
@@ -1018,12 +1036,18 @@ def forget_all_accounts_everywhere() -> None:
     try:
         for p in gt_accounts.glob("*.json"):
             if ss and not p.name.endswith(".state.json"):
-                ss.discard("token", f"gametime_{p.stem}")
+                try:
+                    ss.discard("token", f"gametime_{p.stem}")
+                except Exception:
+                    pass
             _unlink_if_exists(p)
     except OSError:
         pass
     if ss:
-        ss.discard("token", "StandInsTermuxToken")
+        try:
+            ss.discard("token", "StandInsTermuxToken")
+        except Exception:
+            pass
     _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
     try:
         for p in gt_dir.glob("gametime_mobile_*.json"):
@@ -1044,6 +1068,10 @@ def forget_account_flow(props_b64: str, T: _Terminal) -> None:
     if pick is None:
         return
     if pick == len(accounts):
+        srv = server_mode_accounts()
+        if srv:
+            T.warning("account", f"the server mode streams with {', '.join(sorted(srv))}, remove them there first: badgemaxxer remove-account <id>")
+            return
         if arrow_menu("Wipe ALL saved accounts & tokens across BadgeMaxxer, Streamer, and GameTime?", ["No, keep them", "Yes, wipe ALL tokens"]) != 1:
             return
         forget_all_accounts_everywhere()
