@@ -4082,7 +4082,10 @@ class ApplicationController:
             for key in SECRET_FIELDS:
                 if key == "github_token" and was_current and len(accounts) == 1:
                     continue
-                secret_store.discard(key, slot)
+                try:
+                    secret_store.discard(key, slot)
+                except Exception:
+                    pass
             try:
                 path.unlink()
             except OSError:

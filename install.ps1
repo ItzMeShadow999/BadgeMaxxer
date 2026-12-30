@@ -3,7 +3,9 @@ $Repo   = "badgemaxxer"
 $Tag    = $env:BADGEMAXXER_TAG
 $Releases = "https://github.com/$Owner/$Repo/releases"
 $Dir    = Join-Path $env:USERPROFILE "BadgeMaxxer"
-$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "lib/tray.py", "lib/icon.png", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js", "Streamer/package.json", "GameTime/GameTime.py", "GameTime/StandIns.py", "GameTime/StandInsTermux.js", "Server/server.py")
+$Files  = @("BadgeMaxxer.py", "lib/secret_store.py", "lib/auto_install.py", "lib/tray.py", "lib/icon.png", "Watcher/stream_watcher.py", "Watcher/watcher_voice.py", "Watcher/watcher_common.py", "Streamer/Streamer.js",
+    "Streamer/streamer_login.py", "Streamer/package.json", "GameTime/GameTime.py",
+    "GameTime/standins_login.py", "GameTime/StandIns.py", "GameTime/StandInsTermux.js", "Server/server.py")
 $Packages = @("websockets", "davey")
 $TotalSteps = 4
 $script:Pending = $false
