@@ -935,30 +935,56 @@ def server_mode_accounts() -> set[str]:
     return {str(a["id"]) for a in accounts if isinstance(a, dict) and a.get("id")}
 
 
+GITHUB_FIELDS = ("github_user", "github_token", "github_refresh_token")
+STREAMER_TOKEN_FILE = STREAMER_DIR / "streamertoken2.json"
+
+
+def _discard(ss, name: str, slot: str, stored: str, label: str, warnings: list[str]) -> None:
+    if ss and ss.discard(name, slot) is False and ss.is_protected(stored):
+        warnings.append(f"could not clear keyring entry {label} (keyring locked?)")
+
+
+def _keep_github_only(path: Path) -> None:
+    data = read_slot(path)
+    kept = {k: data[k] for k in GITHUB_FIELDS if isinstance(data.get(k), str) and data[k]}
+    if not kept.get("github_token"):
+        _unlink_if_exists(path)
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(kept, indent=2))
+        os.replace(tmp, path)
+    except OSError:
+        _unlink_if_exists(tmp)
+        _unlink_if_exists(path)
+
+
+def _drop_streamer_token(sid: str = "") -> None:
+    if not sid or extract_account_snowflake(str(read_slot(STREAMER_TOKEN_FILE).get("token") or "")) == sid:
+        _unlink_if_exists(STREAMER_TOKEN_FILE)
+
+
 def _forget_account_everywhere(sid: str) -> list[str]:
     warnings: list[str] = []
     ss = _load_secret_store()
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "github_refresh_token", "fingerprint")
     # 1. Streamer slot + keyring
-    if ss and ss.discard("token", f"streamer_{sid}") is False:
-        warnings.append(f"could not clear keyring entry streamer_{sid} (keyring locked?)")
-    _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
+    own = ACCOUNTS_DIR / f"{sid}.json"
+    _discard(ss, "token", f"streamer_{sid}", str(read_slot(own).get("token") or ""), f"streamer_{sid}", warnings)
+    _unlink_if_exists(own)
     _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
+    _drop_streamer_token(sid)
     # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
     main_slots = shared_main_slots()
     for main_path in main_slots:
         tok = read_slot_token(main_path)
         msid = extract_account_snowflake(tok)
+        stored = read_slot(main_path)
         if not tok:
-            raw_id = ""
-            stored_tok = ""
-            try:
-                raw_data = json.loads(main_path.read_text(encoding="utf-8"))
-                if isinstance(raw_data, dict):
-                    raw_id = str(raw_data.get("id") or raw_data.get("user_id") or "")
-                    stored_tok = str(raw_data.get("token") or "")
-            except (OSError, ValueError):
-                pass
+            raw_id = str(stored.get("id") or stored.get("user_id") or "")
+            stored_tok = str(stored.get("token") or "")
             if raw_id:
                 msid = raw_id
             elif main_path == MAIN_SESSION_FILE and ss and stored_tok and ss.is_protected(stored_tok):
@@ -969,23 +995,24 @@ def _forget_account_everywhere(sid: str) -> list[str]:
         if msid != sid:
             continue
         slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
-        if ss:
-            for k in secret_fields:
-                if ss.discard(k, slot) is False:
-                    warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
-        _unlink_if_exists(main_path)
+        for k in secret_fields:
+            if main_path == MAIN_SESSION_FILE and k in GITHUB_FIELDS:
+                continue
+            _discard(ss, k, slot, str(stored.get(k) or ""), k, warnings)
+        if main_path == MAIN_SESSION_FILE:
+            _keep_github_only(main_path)
+        else:
+            _unlink_if_exists(main_path)
     _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
     # 3. GameTime slots + state files + keyring
     gt_dir = REPO_ROOT / "GameTime"
     gt_accounts = gt_dir / "accounts"
-    if ss and ss.discard("token", f"gametime_{sid}") is False:
-        warnings.append(f"could not clear keyring entry gametime_{sid} (keyring locked?)")
+    _discard(ss, "token", f"gametime_{sid}", str(read_slot(gt_accounts / f"{sid}.json").get("token") or ""), f"gametime_{sid}", warnings)
     legacy_gt = gt_dir / "StandInsTermuxToken.json"
     if legacy_gt.is_file():
         ltok = read_slot_token(legacy_gt)
         if extract_account_snowflake(ltok) == sid:
-            if ss and ss.discard("token", "StandInsTermuxToken") is False:
-                warnings.append("could not clear keyring entry StandInsTermuxToken (keyring locked?)")
+            _discard(ss, "token", "StandInsTermuxToken", str(read_slot(legacy_gt).get("token") or ""), "StandInsTermuxToken", warnings)
             _unlink_if_exists(legacy_gt)
     _unlink_if_exists(gt_accounts / f"{sid}.json")
     _unlink_if_exists(gt_accounts / f"{sid}.state.json")
@@ -1000,17 +1027,16 @@ def forget_all_accounts_everywhere() -> list[str]:
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "github_refresh_token", "fingerprint")
     # Streamer
     for p in account_slots():
-        if ss and ss.discard("token", f"streamer_{p.stem}") is False:
-            warnings.append(f"could not clear keyring entry streamer_{p.stem} (keyring locked?)")
+        _discard(ss, "token", f"streamer_{p.stem}", str(read_slot(p).get("token") or ""), f"streamer_{p.stem}", warnings)
         _unlink_if_exists(p)
     _unlink_if_exists(LAST_ACCOUNT_FILE)
+    _drop_streamer_token()
     # BadgeMaxxer main
     for p in shared_main_slots():
         slot = "" if p == MAIN_SESSION_FILE else p.stem
-        if ss:
-            for k in secret_fields:
-                if ss.discard(k, slot) is False:
-                    warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
+        stored = read_slot(p)
+        for k in secret_fields:
+            _discard(ss, k, slot, str(stored.get(k) or ""), k, warnings)
         _unlink_if_exists(p)
     _unlink_if_exists(MAIN_ACCOUNTS_DIR / ".last")
     # GameTime
@@ -1018,14 +1044,14 @@ def forget_all_accounts_everywhere() -> list[str]:
     gt_accounts = gt_dir / "accounts"
     try:
         for p in gt_accounts.glob("*.json"):
-            if ss and not p.name.endswith(".state.json") and ss.discard("token", f"gametime_{p.stem}") is False:
-                warnings.append(f"could not clear keyring entry gametime_{p.stem} (keyring locked?)")
+            if not p.name.endswith(".state.json"):
+                _discard(ss, "token", f"gametime_{p.stem}", str(read_slot(p).get("token") or ""), f"gametime_{p.stem}", warnings)
             _unlink_if_exists(p)
     except OSError:
         pass
-    if ss and ss.discard("token", "StandInsTermuxToken") is False:
-        warnings.append("could not clear keyring entry StandInsTermuxToken (keyring locked?)")
-    _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
+    legacy_gt = gt_dir / "StandInsTermuxToken.json"
+    _discard(ss, "token", "StandInsTermuxToken", str(read_slot(legacy_gt).get("token") or ""), "StandInsTermuxToken", warnings)
+    _unlink_if_exists(legacy_gt)
     try:
         for p in gt_dir.glob("gametime_mobile_*.json"):
             _unlink_if_exists(p)

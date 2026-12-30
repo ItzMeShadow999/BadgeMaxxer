@@ -3675,6 +3675,14 @@ def account_slots() -> list[Path]:
     return slots
 
 
+def _stored_fields(path: Path) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+
+
 def read_slot_token(path: Path) -> str:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -3803,7 +3811,7 @@ class ApplicationController:
                     starred, st = check_star(token)
                     if st != 401:
                         break
-                elif rst == 0 or rst >= 500:
+                elif rst in (0, 403, 429) or rst >= 500:
                     st = rst
                     break
             self.state.github_token = ""
@@ -4083,7 +4091,7 @@ class ApplicationController:
         T = self.terminal
         T.display_header()
         T.log(f"{T.COLOR_PRIMARY}{FORGET_ACCOUNT_MENU}{T.COLOR_RESET}")
-        T.log(f"{T.COLOR_MUTED}Removes the chosen saved account, its stored token/secrets, and its mobile Stand-in state.{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress.{T.COLOR_RESET}")
         T.log("checking your accounts...")
         accounts = list_accounts(self._account_props())
         if not accounts:
@@ -4103,7 +4111,7 @@ class ApplicationController:
             T.warning("account", f"the server mode streams with {title}, remove it there first: badgemaxxer remove-account {acc['id']}")
             self._pause()
             return
-        if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+        if arrow_menu(f"Forget {title} everywhere (BadgeMaxxer, Streamer, Game Time)?", ["No, keep it", f"Yes, forget {title}"]) != 1:
             return
         print()
         sid = acc["id"]
@@ -4116,10 +4124,11 @@ class ApplicationController:
 
         for path in matching_slots:
             slot = "" if path == PRIMARY_STATE_PATH else path.stem
+            stored = _stored_fields(path)
             for key in SECRET_FIELDS:
-                if key in ("github_token", "github_refresh_token") and was_current and len(accounts) == 1:
+                if key in ("github_token", "github_refresh_token") and was_current and len(accounts) == 1 and not slot:
                     continue
-                if secret_store.discard(key, slot) is False:
+                if secret_store.discard(key, slot) is False and secret_store.is_protected(stored.get(key, "")):
                     keyring_failed.append(f"{key} ({slot or 'main'})")
             try:
                 path.unlink()
@@ -4135,7 +4144,7 @@ class ApplicationController:
                     if isinstance(stored, str) and stored:
                         raw = secret_store.reveal("token", stored) if secret_store.is_protected(stored) else stored
                         if extract_account_snowflake(raw) == sid:
-                            if secret_store.discard("token", "StandInsTermuxToken") is False:
+                            if secret_store.discard("token", "StandInsTermuxToken") is False and secret_store.is_protected(stored):
                                 keyring_failed.append("StandInsTermuxToken")
                             legacy_gt.unlink()
                 except Exception:
@@ -4145,8 +4154,14 @@ class ApplicationController:
                 mobile_state.unlink()
             except OSError:
                 pass
+            if extract_account_snowflake(str(_stored_fields(STREAMER_DIR / "streamertoken2.json").get("token", ""))) == sid:
+                try:
+                    (STREAMER_DIR / "streamertoken2.json").unlink()
+                except OSError:
+                    pass
             for slot_dir, prefix in ((STREAMER_DIR / "accounts", "streamer"), (GAMETIME_DIR / "accounts", "gametime")):
-                if secret_store.discard("token", f"{prefix}_{sid}") is False:
+                stored_tok = _stored_fields(slot_dir / f"{sid}.json").get("token", "")
+                if secret_store.discard("token", f"{prefix}_{sid}") is False and secret_store.is_protected(stored_tok):
                     keyring_failed.append(f"{prefix}_{sid}")
                 for suffix in (".json", ".state.json"):
                     try:

@@ -1404,6 +1404,11 @@ def delete_workspace() -> str:
             if slot != bm.PRIMARY_STATE_PATH:
                 for name in bm.SECRET_FIELDS:
                     bm.secret_store.discard(name, slot.stem)
+        for sub, prefix in (("Streamer", "streamer"), ("GameTime", "gametime")):
+            for path in (folder / sub / "accounts").glob("*.json"):
+                if path.stem.isdigit():
+                    bm.secret_store.discard("token", f"{prefix}_{path.stem}")
+        bm.secret_store.discard("token", "StandInsTermuxToken")
     except Exception:
         pass
     try:
