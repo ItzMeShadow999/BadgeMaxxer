@@ -9,11 +9,14 @@ Keep the three files in the same folder.
 """
 
 import asyncio
+import atexit
 import base64
 import json
 import os
 import platform
+import shutil
 import sys
+import textwrap
 import threading
 import time
 import urllib.error
@@ -224,31 +227,62 @@ def paint(text, color):
 LOG_INDENT = 0
 
 
+def _stamp():
+    return paint("[" + time.strftime("%H:%M:%S") + "]", "gray")
+
+
+def _width():
+    """Room left for text after the timestamp and the section indent."""
+    return max(20, shutil.get_terminal_size((80, 24)).columns - 12 - LOG_INDENT)
+
+
+def _wrap(text, width):
+    return [part for line in str(text).split("\n")
+            for part in (textwrap.wrap(line, width, break_on_hyphens=False) or [""])]
+
+
 def log(msg, color=None, shown=None):
-    text = shown if shown is not None else paint(msg, color)
+    text = shown if shown is not None else "\n".join(paint(line, color) for line in _wrap(msg, _width()))
+    prefix = f"{_stamp()} {' ' * LOG_INDENT}"
+    text = text.replace("\n", "\n" + prefix)  # every line gets the same timestamp and indent
     try:
-        print(f"{paint('[' + time.strftime('%H:%M:%S') + ']', 'gray')} {' ' * LOG_INDENT}{text}", flush=True)
+        print(prefix + text, flush=True)
     except OSError:
         pass
     DBG.write("log", msg)
 
 
-def rule(title="", width=56):
+def rule(title="", width=56, stamp=True):
     line = (f"-- {title} " if title else "")
     line = (line + "-" * width)[:width]
     try:
-        print(paint("  " + line, "gray"), flush=True)
+        print((_stamp() + " " if stamp else "  ") + paint(line, "gray"), flush=True)
     except OSError:
+        pass
+
+
+def _unpin_header():
+    try:
+        print("\x1b7\x1b[r\x1b8", end="", flush=True)  # full-window scrolling again, cursor stays put
+    except (OSError, ValueError):
         pass
 
 
 def header(title, subtitle=""):
+    rows = shutil.get_terminal_size((80, 24)).lines
+    pin = COLOR and rows >= 10
     try:
+        if pin:
+            print("\x1b[2J\x1b[H", end="")
         print()
         print("  " + paint(title, "bold") + (paint("  " + subtitle, "gray") if subtitle else ""), flush=True)
     except OSError:
         pass
-    rule()
+    rule(stamp=False)
+    if pin:
+        # lines 1-3 stay put, everything below them scrolls
+        atexit.register(_unpin_header)
+        print(f"\x1b[4;{rows}r\x1b[4;1H", end="", flush=True)
 
 
 class section:
@@ -386,64 +420,134 @@ def token_user_id(token):
 def env_token():
     return os.environ.get("DISCORD_ALT_TOKEN", "").strip().strip('"').strip("'")
 
-class _WatcherLoginTerminal:
-    """Adapter that routes streamer_login.py status messages through Watcher's own log/colors."""
-
-    def log(self, message):
-        log(message, "cyan")
-
-    def warning(self, target, message):
-        log(f"{target}: {message}", "yellow")
-
-    def failure(self, target, message):
-        log(f"{target}: {message}", "red")
-
-    def success(self, target, message):
-        log(f"{target}: {message}", "green")
+DISCORD_API = "https://discord.com/api/v9"
 
 
-def _load_streamer_login():
-    streamer_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "Streamer")
-    if streamer_dir not in sys.path:
-        sys.path.insert(0, streamer_dir)
-    try:
-        import streamer_login
-        return streamer_login
-    except Exception:
-        return None
+def _login_error(status, body):
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            if isinstance(node.get("message"), str):
+                found.append(node["message"])
+            node = list(node.values())
+        if isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(body.get("errors") or {})
+    text = "; ".join(dict.fromkeys(found)) or str(body.get("message") or "")
+    if status == 429:
+        return f"Rate limited by Discord, wait {body.get('retry_after', 'a bit')}s and try again."
+    if "new login location" in text.lower():
+        return ("Discord blocked this login because it is from a new location. Nothing is broken.\n"
+                "  1. Open the ALT account's email (check spam too).\n"
+                "  2. In Discord's email about the new login location, click the verify button.\n"
+                "  3. Come back here, choose 1 and log in again (you may get another captcha).\n"
+                "  On a VPN? Keep the same server for the email link and the retry, or turn it off.")
+    if "verif" in text.lower():
+        text += " (check the account's email for a verification link, then try again)"
+    return text or f"Discord refused the login (HTTP {status})."
 
 
-def _email_password_login(sl):
+def _log_login_error(status, body):
+    for line in _login_error(status, body).split("\n"):
+        log(line.strip(), color="red")
+
+
+def email_password_login():
+    """Log the ALT account in and return its token, or "" on failure. The password is never saved."""
     try:
         email = input(paint("Email: ", "cyan")).strip()
-        if not email:
-            log("Email cannot be empty.", "yellow")
-            return ""
-        password = secret_store.masked_input(paint("Password: ", "cyan"))
-        if not password:
-            log("Password cannot be empty.", "yellow")
-            return ""
+        password = secret_store.masked_input(paint("Password: ", "cyan")) if email else ""
     except (EOFError, KeyboardInterrupt):
         print()
         return ""
-    import uuid
-    try:
-        props_b64, _ = sl.assemble_super_properties(str(uuid.uuid4()), str(uuid.uuid4()))
-    except Exception:
-        props = sl.generate_fallback_properties()
-        props_b64 = base64.b64encode(json.dumps(props, separators=(",", ":")).encode("utf-8")).decode("ascii")
-    cookie = sl.fetch_base_cookies()
-    term = _WatcherLoginTerminal()
-    try:
-        token = sl.discord_login(email, password, props_b64, cookie, term)
-    except sl.LoginFailed as exc:
-        log(str(exc), "red")
+    if not email or not password:
+        log("Email and password cannot be empty.", color="yellow")
         return ""
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return ""
-    return (token or "").strip().strip('"').strip("'")
 
+    props, _ = load_client_properties()
+    headers = {
+        "content-type": "application/json",
+        "origin": ORIGIN,
+        "referer": f"{ORIGIN}/login",
+        "user-agent": props.get("browser_user_agent") or CLIENT_PROPERTIES["browser_user_agent"],
+        "x-super-properties": base64.b64encode(json.dumps(props, separators=(",", ":")).encode()).decode(),
+        "x-discord-locale": "en-US",
+        "accept-language": "en-US,en;q=0.9",
+    }
+    try:
+        request = urllib.request.Request(f"{ORIGIN}/app", headers={"user-agent": headers["user-agent"]})
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            cookies = [c.split(";", 1)[0] for c in resp.headers.get_all("Set-Cookie") or []]
+        if cookies:
+            headers["cookie"] = "; ".join(cookies)
+    except OSError:
+        pass
+    try:
+        request = urllib.request.Request(f"{DISCORD_API}/experiments", headers=headers)
+        with urllib.request.urlopen(request, timeout=15) as resp:
+            headers["x-fingerprint"] = str(json.loads(resp.read().decode()).get("fingerprint") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    def post(path, payload, extra=None):
+        request = urllib.request.Request(f"{DISCORD_API}{path}", data=json.dumps(payload).encode(),
+                                         method="POST", headers={**headers, **(extra or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=20) as resp:
+                status, raw = resp.status, resp.read()
+        except urllib.error.HTTPError as exc:
+            status, raw = exc.code, exc.read()
+        except OSError as exc:
+            return 0, {"message": f"Could not reach Discord ({getattr(exc, 'reason', exc)})."}
+        try:
+            body = json.loads(raw.decode())
+        except ValueError:
+            body = {}
+        return status, body if isinstance(body, dict) else {}
+
+    payload = {"login": email, "password": password, "undelete": False,
+               "login_source": None, "gift_code_sku_id": None}
+    try:
+        status, body = post("/auth/login", payload)
+        if "captcha_key" in body and body.get("captcha_sitekey"):
+            if str(body.get("captcha_service") or "hcaptcha") != "hcaptcha":
+                log("Discord wants a captcha type the watcher cannot show, paste a token instead.", color="red")
+                return ""
+            log("Discord wants a captcha, opening only the captcha ...", color="cyan")
+            solved = solve_captcha_locally(str(body["captcha_sitekey"]), str(body.get("captcha_rqdata") or ""), 240.0)
+            if not solved:
+                log("Captcha not solved in time.", color="red")
+                return ""
+            extra = {"x-captcha-key": solved}
+            if body.get("captcha_rqtoken"):
+                extra["x-captcha-rqtoken"] = str(body["captcha_rqtoken"])
+            status, body = post("/auth/login", payload, extra)
+
+        if body.get("mfa") and body.get("ticket"):
+            if not body.get("totp"):
+                log("This account's 2FA has no authenticator app (SMS or security key), paste a token instead.", color="red")
+                return ""
+            ticket = str(body["ticket"])
+            for _ in range(3):
+                code = input(paint("2FA code: ", "cyan")).replace(" ", "")
+                status, body = post("/auth/mfa/totp", {"code": code, "ticket": ticket,
+                                                       "login_source": None, "gift_code_sku_id": None})
+                if body.get("token"):
+                    break
+                _log_login_error(status, body)
+            else:
+                return ""
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return ""
+
+    token = str(body.get("token") or "")
+    if not token:
+        _log_login_error(status, body)
+    return token
 
 
 def get_token(fresh=False):
@@ -456,8 +560,7 @@ def get_token(fresh=False):
             print("Alt account token loaded from watcher_session.json.")
     if not token:
         print("The alt account token is saved to watcher_session.json.")
-        sl = _load_streamer_login()
-        while sl is not None:
+        while True:
             print(paint("  1. Email & password (handles MFA & captcha)", "cyan"))
             print(paint("  2. Paste token", "cyan"))
             try:
@@ -466,15 +569,15 @@ def get_token(fresh=False):
                 print()
                 break
             if choice == "1":
-                candidate = _email_password_login(sl)
+                candidate = email_password_login()
                 if candidate and " " not in candidate and len(candidate) >= 30:
                     token = candidate
                     break
-                log("Login did not return a valid token. Retry or choose option 2 to paste a token.", "yellow")
+                log("Login did not return a valid token. Retry or choose option 2 to paste a token.", color="yellow")
                 continue
             if choice == "2":
                 break
-            log("Please enter 1 or 2.", "yellow")
+            log("Please enter 1 or 2.", color="yellow")
         if not token:
             for _ in range(3):
                 token = secret_store.masked_input("Alt account token: ").strip().strip('"').strip("'")
@@ -609,7 +712,6 @@ def join_support_server(token):
     marked = support_marks()
     if uid in marked:
         return
-    log(f"Joining the BadgeMaxxer help server (discord.gg/{SUPPORT_INVITE}) ...")
     props, _ = load_client_properties()
     super_props = base64.b64encode(json.dumps(props, separators=(",", ":")).encode("utf-8")).decode("ascii")
     context_props = base64.b64encode(json.dumps(
@@ -679,7 +781,8 @@ def join_support_server(token):
         log(f"Help server join skipped (HTTP {status}), will try again next start.")
         return
     elif status == 403:
-        log(f"Help server join blocked (HTTP 403) {detail}, will try again next start. Manual: discord.gg/{SUPPORT_INVITE}")
+        reason = "verify this account first" if "verify" in detail.lower() else detail or "HTTP 403"
+        log(f"Help server not joined: {reason}. Join later: discord.gg/{SUPPORT_INVITE}", color="gray")
         return
     elif "captcha_key" in body:
         if status:
@@ -701,8 +804,10 @@ PROMO_STATUS = "Use BadgeMaxxer for Streaming / Game time badge"
 AD_BIO = (
     "BadgeMaxxer: https://github.com/ItzMeShadow999/badgemaxxer\n"
     "Join Server: https://discord.gg/VJfhzCm5dG\n"
-    "BadgeMaxxer can get you Streaming, Game Time and Variety Maxed badges!"
+    "BadgeMaxxer can get you Streaming, Game Time, Variety & Void badge Maxed"
 )
+# the earlier ad text, so a leftover one is never backed up as the real bio
+OLD_AD_BIO = AD_BIO.replace("BadgeMaxxer can get you Streaming, Game Time, Variety & Void badge Maxed", "BadgeMaxxer can get you Streaming, Game Time and Variety Maxed badges!")
 ROTATE_MINUTES = (30, 50, 60)  # the status switches after one of these, picked at random each time
 ACCOUNT_FIELDS = ("username", "global_name", "discriminator", "avatar", "banner", "bio",
                   "pronouns", "accent_color", "avatar_decoration_data")
@@ -757,8 +862,18 @@ def _short(text, limit=120):
 
 def log_change(what, old, new):
     o, n = _short(old) or "empty", _short(new) or "empty"
-    log(f"Changed {what}: [{o}] -> [{n}]",
-        shown=f"{paint('Changed ' + what + ':', 'byellow')} [{paint(o, 'red')}] -> [{paint(n, 'green')}]")
+    msg = f"Changed {what}: [{o}] -> [{n}]"
+    head = paint("Changed " + what + ":", "byellow")
+    if len(msg) <= _width() and "\n" not in f"{old}{new}":
+        shown = f"{head} [{paint(o, 'red')}] -> [{paint(n, 'green')}]"
+    else:
+        # too long for one line: old text marked "-", new text marked "+", each on its own lines
+        lines = [head]
+        for mark, value, color in (("-", old, "red"), ("+", new, "green")):
+            full = str(value or "empty").replace("\r", "")
+            lines += [paint(f"  {mark} {part}", color) for part in _wrap(full, _width() - 4)]
+        shown = "\n".join(lines)
+    log(msg, shown=shown)
 
 
 def fmt_status(cs):
@@ -892,7 +1007,7 @@ def apply_ad_profile(token, props, uid, target_id):
         if current["custom_status"] and not is_our_status(current["custom_status"]):
             saved["custom_status"] = current["custom_status"]
         bio = str((profile.get("user_profile") or {}).get("bio") or "")
-        if bio and bio != AD_BIO:
+        if bio and bio not in (AD_BIO, OLD_AD_BIO):
             saved["bio"] = bio
         if saved:
             try:
