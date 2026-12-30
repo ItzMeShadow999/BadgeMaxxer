@@ -140,9 +140,10 @@ def reveal(name: str, stored: str) -> str:
     return stored
 
 
-def discard(name: str, slot: str = "") -> None:
-    if _keyring_tool_present():
-        _secret_tool(["clear", "service", SERVICE, "name", _item(name, slot)])
+def discard(name: str, slot: str = "") -> bool:
+    if not _keyring_tool_present():
+        return True
+    return _secret_tool(["clear", "service", SERVICE, "name", _item(name, slot)]) is not None
 
 
 def read_clipboard() -> str | None:
