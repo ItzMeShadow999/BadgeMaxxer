@@ -5192,7 +5192,7 @@ class ApplicationController:
         terminal = None
         ffmpeg = os.environ.get("FFMPEG_PATH")
         env = f"env FFMPEG_PATH={shlex.quote(ffmpeg)} " if ffmpeg else ""
-        manual = f"run it in another terminal, it asks for this account's token once: cd \"{STREAMER_DIR}\" && {env}{shlex.quote(node)} Streamer.js {' '.join(cmd[2:])}".rstrip()
+        manual = f"run it in another terminal, pick this account there once: cd \"{STREAMER_DIR}\" && {env}{shlex.quote(node)} Streamer.js {' '.join(cmd[2:])}".rstrip()
         if os.name != "nt":
             terminal = find_terminal_posix()
             if not terminal:
