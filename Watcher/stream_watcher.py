@@ -355,7 +355,7 @@ class StreamWatcher:
         offline_since = None
         loop = asyncio.get_running_loop()
         self.properties, source = await loop.run_in_executor(None, load_client_properties)
-        log(f"Client properties: {source}, build {self.properties.get('client_build_number')}.", color="gray")
+        DBG.write("env", f"client properties: {source}, build {self.properties.get('client_build_number')}")
         try:
             while not self.fatal:
                 try:
@@ -599,14 +599,14 @@ class StreamWatcher:
         await asyncio.sleep(LOCATE_WAIT_SECONDS)
         if self.target_loc:
             return
-        log("The target is not in a voice channel the alt account can see (maybe a break between rounds).")
-        print("Press Enter to keep waiting, or enter the server ID and voice channel ID (Discord: turn on Developer Mode, then right-click > Copy ID).")
+        log("Stream not found yet. Is the ALT in the same server?", color="yellow")
+        log("Press Enter to keep waiting, or paste the IDs (Developer Mode, right-click, Copy ID).", color="gray")
         try:
-            guild_id = (await async_input("Server ID: ")).strip()
+            guild_id = (await async_input("           Server ID: ")).strip()
             if not guild_id:
                 log("Waiting for the target to appear in voice.")
                 return
-            channel_id = (await async_input("Voice channel ID: ")).strip()
+            channel_id = (await async_input("           Voice channel ID: ")).strip()
         except EOFError:
             return
         if not (guild_id.isdigit() and channel_id.isdigit()):
