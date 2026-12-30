@@ -278,17 +278,16 @@ const logLine = (tag, msg) => {
   if (!pretty) {
     const head = `  ${time} ${tag} · `;
     if (!cols) return head + msg;
-    return wrapText(msg, Math.max(20, cols - 1 - head.length)).map((l, i) => (i ? " ".repeat(head.length) : head) + l).join("\n");
+    return wrapText(msg, Math.max(20, cols - 1 - head.length)).map(l => head + l).join("\n");
   }
   const c = tag === "hint" ? 33 : tag === "error" || (tag === "watchdog" && !/^(cap|stopping)\b/.test(msg)) || BAD.test(msg) ? 31 : GOOD.test(msg) ? 32 : 0;
   const width = Math.max(8, tag.length);
   const head = `  ${paint(90, time)}  ${paint(c || (TAG_COLOR[tag] && "38;5;" + TAG_COLOR[tag]), tag.padEnd(8))} ${paint(90, "│")} `;
-  const cont = `  ${" ".repeat(8)}  ${" ".repeat(width)} ${paint(90, "│")} `;
   const hang = 2 + 8 + 2 + width + 3;
   const lines = cols ? wrapText(msg, Math.max(20, cols - 1 - hang)) : [String(msg)];
   return lines.map((l, n) => {
     const body = l.split(" · ").map((part, i) => paint(i === 0 && n === 0 && c === 32 ? "1;32" : c, part)).join(paint(90, " · "));
-    return (n ? cont : head) + body;
+    return head + body;
   }).join("\n");
 };
 const log = (tag, msg) => show(logLine(tag, msg), `${tag.padEnd(8)} · ${msg}`);
@@ -2397,7 +2396,6 @@ async function main() {
       continue;
     }
     const head = `  ── stream ${++rounds} · ${new Date().toTimeString().slice(0, 8)} `;
-    console.log();
     say(90, head + "─".repeat(Math.max(3, Math.min(60, (process.stdout.columns || 61) - 1) - head.length)));
     if (!state.inVoice || !streamer.voiceConnection || streamer.voiceConnection._closed) {
       if (streamer.voiceConnection) leaveNow();
