@@ -95,7 +95,7 @@ STREAMER_NODE_MIN = (22, 18)
 STREAMER_GLIBC_MIN = (2, 38)
 GAMETIME_DIR = WORKSPACE_DIR / "GameTime"
 GAMETIME_SCRIPT = GAMETIME_DIR / "GameTime.py"
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 GITHUB_AUTOFILL_OFF = os.environ.get("BADGEMAXXER_NO_AUTOFILL", "").strip().lower() in ("1", "true", "yes")
 try:
     GITHUB_AUTOFILL_DELAY = max(2.0, float(os.environ.get("BADGEMAXXER_AUTOFILL_DELAY", "6")))
@@ -354,10 +354,20 @@ GOLD = "\x1b[38;2;237;203;64m"
 GOLD_BOLD = "\x1b[1;38;2;237;203;64m"
 
 INSPECT_MENU = "Inspect Discord Profile & Badges"
-ORB_VOID_MENU = "Throw Orbs into the Void"
+ORB_VOID_MENU = "Void Badge"
 ORB_VOID_URL = "https://discord.com/api/v9/users/@me/virtual-currency/orb-void"
-ORB_VOID_BALANCE_URL = "https://discord.com/api/v9/users/@me/virtual-currency/balance"
 ORB_VOID_SINK_ID = "1586948886608478208"
+ORB_BALANCE_URL = "https://discord.com/api/v9/users/@me/virtual-currency/balance"
+ORB_VOID_BADGE_ID = 23
+ORB_VOID_TIERS = (
+    ("Eclipse", 1), ("Meteorite", 500), ("Comet", 1_000), ("Aurora", 5_000), ("Protostar", 10_000),
+    ("Supergiant", 30_000), ("Nebula", 100_000), ("Magnetar", 200_000), ("Supernova", 350_000), ("Quasar", 500_000),
+)
+ORB_VOID_TIER_COLORS = (
+    ("809aa8",), ("5e93ac",), ("2e82a8",), ("0886dc",), ("10c0af",), ("42b534",),
+    ("926ef5", "3fbe39"), ("f225fe", "4e3ffd"), ("fc378e", "2c9bac", "821fc3"), ("fd7022", "feb702", "fc08d5"),
+)
+ORB_VOID_ROLLOUT_NOTE = "The Void badge is only being tested on select people right now and will be released to everyone soon."
 FINGERPRINT_MENU = "Configure Executable Fingerprint"
 EXIT_MENU = "Exit"
 SWITCH_ACCOUNT_MENU = "Switch Account"
@@ -411,7 +421,7 @@ def gold_text(text: str) -> str:
 
 class Banner:
 
-    SUBTITLE = "Discord badge leveling  ·  Game Time  ·  Game Variety  ·  Streaming"
+    SUBTITLE = "Discord badge leveling  ·  Game Time  ·  Game Variety  ·  Streaming  ·  Orbs Void"
     MIN_ROWS_FULL = 28
     MIN_ROWS_BODY = 10
 
@@ -926,10 +936,10 @@ def streamers_elsewhere(account: str) -> list[tuple[int, bool]]:
     return found
 
 
-def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
+def badge_progress(badges: list, wanted: tuple = ()) -> list[tuple[int, str, float | None]]:
     by_id = {b.get("badge_id"): b for b in badges if isinstance(b, dict)}
     rows = []
-    for badge_id in (i for i in LEVEL_BADGE_IDS if i in by_id):
+    for badge_id in (i for i in (wanted or LEVEL_BADGE_IDS) if i in by_id):
         badge = by_id[badge_id]
         tiers = {t.get("key"): t for t in badge.get("tiers") or [] if isinstance(t, dict)}
         current = (tiers.get(badge.get("current_tier")) or {}).get("name") or "none"
@@ -949,6 +959,66 @@ def badge_progress(badges: list) -> list[tuple[int, str, float | None]]:
             value = None
         rows.append((badge_id, line, value if value is not None and math.isfinite(value) else None))
     return rows
+
+
+def orb_void_advice(balance: int, thrown: int) -> list[str]:
+    total = balance + thrown
+    current = next((n for n, c in reversed(ORB_VOID_TIERS) if thrown >= c), "none")
+    lines = [f"Orbs: {balance:,} · Thrown: {thrown:,} · Level: {current}"]
+    best = next(((n, c) for n, c in reversed(ORB_VOID_TIERS) if thrown < c <= total), None)
+    upcoming = next(((n, c) for n, c in ORB_VOID_TIERS if c > total), None)
+    advice = []
+    if best:
+        advice.append(f"Recommended: {best[0]} (throw {best[1] - thrown:,})")
+    if upcoming:
+        advice.append(f"{upcoming[0]} needs {upcoming[1] - total:,} more")
+    lines.append(" · ".join(advice) or "Highest level reached")
+    return lines
+
+
+def orb_void_gradient(text: str, stops: tuple) -> str:
+    rgb = [tuple(bytes.fromhex(stop)) for stop in stops]
+    out = []
+    for i, char in enumerate(text):
+        pos = i / max(len(text) - 1, 1) * (len(rgb) - 1)
+        low = min(int(pos), max(len(rgb) - 2, 0))
+        high = min(low + 1, len(rgb) - 1)
+        r, g, b = (round(x + (y - x) * (pos - low)) for x, y in zip(rgb[low], rgb[high]))
+        out.append(f"\x1b[38;2;{r};{g};{b}m{char}")
+    return "".join(out)
+
+
+def orb_void_paint(line: str, text: str, number: str) -> str:
+    colors = {name: stops for (name, _), stops in zip(ORB_VOID_TIERS, ORB_VOID_TIER_COLORS)}
+
+    def paint(match: re.Match) -> str:
+        word = match.group()
+        if word in colors:
+            return orb_void_gradient(word, colors[word]) + text
+        if word[0].isdigit():
+            return number + word + text
+        return number + word + text
+
+    pattern = "|".join(colors) + r"|Recommended:|\d+(?:,\d{3})*"
+    return text + re.sub(pattern, paint, line)
+
+
+def orb_void_bar(balance: int, thrown: int, width: int) -> list[str]:
+    colors = {name: stops for (name, _), stops in zip(ORB_VOID_TIERS, ORB_VOID_TIER_COLORS)}
+    total = balance + thrown
+    current = next(((n, c) for n, c in reversed(ORB_VOID_TIERS) if thrown >= c), None)
+    target = (next(((n, c) for n, c in reversed(ORB_VOID_TIERS) if thrown < c <= total), None)
+              or next(((n, c) for n, c in ORB_VOID_TIERS if thrown < c), ORB_VOID_TIERS[-1]))
+    start = current[0] if current else "None"
+    start_stops = colors[current[0]] if current else ("808080",)
+    share = min(thrown / target[1], 1.0)
+    filled = max(int(width * share), 1 if thrown else 0)
+    stops = (colors[current[0]] if current else colors[target[0]][:1]) + colors[target[0]]
+    cells = ["\x1b" + cell for cell in orb_void_gradient("━" * width, stops).split("\x1b")[1:]]
+    left = orb_void_gradient(start, start_stops)
+    right = orb_void_gradient(target[0], colors[target[0]])
+    return [f"{left} {''.join(cells[:i])}\x1b[90m{'─' * (width - i)} {right} \x1b[90m{int(share * 100)}%\x1b[0m"
+            for i in range(filled + 1)]
 
 
 def tray_badges(app: Any, seen: dict) -> list[tuple[str, str]]:
@@ -1668,8 +1738,8 @@ def hang_wrap(head: str, text: str, color: str, reset: str, extra: int = 0) -> s
     room = max(20, cols - 1 - hang)
     pieces: list[str] = []
     for chunk in str(text).split("\n"):
-        pieces.extend(textwrap.wrap(chunk, width=room, break_long_words=False,
-                                    break_on_hyphens=False) or [""])
+        pieces.extend([chunk] if _visible_len(chunk) <= room else textwrap.wrap(
+            chunk, width=room, break_long_words=False, break_on_hyphens=False))
     pad = " " * hang
     for i, piece in enumerate(pieces):
         lead = head if (i == 0 and head) else pad
@@ -2919,11 +2989,11 @@ public class DetectingTagForm : Form
     string label;
     Color back = Color.FromArgb(24, 148, 247);
     int ticks;
-    int alpha;            // 0..255: fades in at start, fades out when the parent closes stdin
-    bool still;           // static label (no bouncing dots)
+    int alpha;
+    bool still;
     float textWidth;
     static volatile bool closeRequested;
-    bool smooth = true;   // per-pixel alpha (anti-aliased edges); falls back to a clipped window if Windows refuses it
+    bool smooth = true;
     Font font;
     System.Windows.Forms.Timer timer;
 
@@ -2963,7 +3033,6 @@ public class DetectingTagForm : Form
         return path;
     }
 
-    // size the pill to its text
     void Fit()
     {
         using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
@@ -2993,7 +3062,6 @@ public class DetectingTagForm : Form
             g.DrawString(label, font, Brushes.White, new RectangleF(16, 0, width - 16, height), sf);
         }
         if (still) { return; }
-        // three dots that hop one after another, like a chat "typing" bubble
         double phase = ticks * 0.13;
         float x = 16 + textWidth + 8;
         for (int i = 0; i < 3; i++)
@@ -3007,7 +3075,6 @@ public class DetectingTagForm : Form
         }
     }
 
-    // hand Windows a premultiplied ARGB picture of the pill, so its rounded edge and text blend smoothly
     bool Push()
     {
         int width = ClientSize.Width, height = ClientSize.Height;
@@ -3056,7 +3123,6 @@ public class DetectingTagForm : Form
         if (!smooth) { Opacity = 0.97 * alpha / 255.0; Invalidate(); }
     }
 
-    // "text|rrggbb" from the parent: new label and colour
     void Apply(string command)
     {
         string[] parts = command.Split('|');
@@ -3075,7 +3141,6 @@ public class DetectingTagForm : Form
         get
         {
             CreateParams cp = base.CreateParams;
-            // no-activate, tool window (no taskbar entry), click-through, layered (per-pixel alpha)
             cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000020 | 0x00080000;
             return cp;
         }
@@ -3134,7 +3199,7 @@ public class DetectingTagForm : Form
                 while ((line = Console.In.ReadLine()) != null) { Interlocked.Exchange(ref pending, line); }
             }
             catch (Exception) { }
-            closeRequested = true;      // the form fades out and exits by itself, this is only the safety net
+            closeRequested = true;
             Thread.Sleep(1500);
             Environment.Exit(0);
         }));
@@ -3474,7 +3539,6 @@ class DiscordPresence:
         atexit.register(self.close)
 
     def _force_top(self) -> None:
-        # ForceTopShow: clear and set again so this is the newest activity, discord lists the newest first
         while True:
             time.sleep(FORCE_TOP_SEC)
             with self.lock:
@@ -5057,8 +5121,8 @@ class ApplicationController:
             return None
         dev = re.match(r"ffmpeg version (N-\S+)", ff_version)
         if dev:
-            C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it. "
-                               "Install a release build of ffmpeg if the stream keeps restarting")
+            C.warn("streamer", f"ffmpeg {dev.group(1)} is a development build, the stream usually fails with it")
+            C.info("Install a release build of ffmpeg if the stream keeps restarting")
         return node
 
     def _open_streamer(self, args: Sequence[str] = ()):
@@ -5207,7 +5271,8 @@ class ApplicationController:
             if terminal:
                 C.warn("watcher", manual)
             return None
-        C.ok("watcher", f"opened in {where}, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)")
+        C.ok("watcher", f"opened in {where}")
+        C.info("Asks for the ALT token once (hidden, saved to Watcher/watcher_session.json)")
         return proc
 
     def start_watcher(self) -> None:
@@ -5219,10 +5284,12 @@ class ApplicationController:
             T.warning("watcher", "The watcher is already running in another window.")
             self._pause()
             return
-        T.log("Opens the watcher on an ALT account. It joins the voice channel of this account and watches its stream.")
-        T.log("The alt must be in the server the stream runs in, the streamer window shows it. The watcher asks for the alt's token in its own window.")
-        T.log("Start streaming on this account (Streaming in the main menu, or Go Live in the Discord app), the watcher then finds the stream by itself.")
-        T.log("If it cannot find it within 15s it asks for the server and voice channel IDs.")
+        G, W = T.COLOR_PRIMARY, T.COLOR_TEXT
+        T.log("An ALT account joins your voice channel and watches your stream.")
+        T.log(f"{G}1{W}  Put the ALT in the same server")
+        T.log(f"{G}2{W}  Log it in from the watcher window (email or token)")
+        T.log(f"{G}3{W}  Go Live on this account")
+        T.log(f"{T.COLOR_MUTED}No stream found in 15s? It asks for the server and channel IDs.{T.COLOR_RESET}")
         self.watcher_proc = self._open_watcher()
         self._pause()
 
@@ -5234,6 +5301,39 @@ class ApplicationController:
         uid = f" · ID {sid}" if sid and self.account_name != f"ID {sid}" else ""
         return f"Account: {T.COLOR_PRIMARY}{self.account_name or 'unknown'}{T.COLOR_TEXT}{uid}{more}"
 
+    def _show_orb_advice(self) -> int | None:
+        T = self.terminal
+        props = self._account_props()
+        try:
+            balance = int(self._discord_get(ORB_BALANCE_URL, props)["balance"])
+        except Exception as exc:
+            T.log(f"{T.COLOR_MUTED}Could not read your orb balance ({exc}).{T.COLOR_RESET}")
+            return
+        thrown = None
+        try:
+            for row_id, _, value in badge_progress(self._fetch_badges(props), (ORB_VOID_BADGE_ID,)):
+                if value is not None:
+                    thrown = int(value)
+        except Exception:
+            pass
+        frames = orb_void_bar(balance, thrown or 0, max(10, min(32, shutil.get_terminal_size((120, 30)).columns - 45)))
+        head = f"  {T._render_timestamp()} {T.COLOR_MUTED}·{T.COLOR_RESET} "
+        stats, *advice = orb_void_advice(balance, thrown or 0)
+        T.log(orb_void_paint(stats, T.COLOR_TEXT, T.COLOR_PRIMARY) + T.COLOR_RESET)
+        if sys.stdout.isatty():
+            for frame in frames:
+                print(f"\r{head}{frame}", end="", flush=True)
+                time.sleep(min(0.04, 1.0 / len(frames)))
+            print()
+        else:
+            print(head + frames[-1])
+        for line in advice:
+            T.log(orb_void_paint(line, T.COLOR_TEXT, T.COLOR_PRIMARY) + T.COLOR_RESET)
+        if thrown is None:
+            T.log(f"{T.COLOR_MUTED}Orbs thrown earlier could not be read, so this assumes none.{T.COLOR_RESET}")
+        print()
+        return balance
+
     def throw_orbs_into_void(self) -> None:
         from datetime import datetime, timezone
         T = self.terminal
@@ -5241,55 +5341,24 @@ class ApplicationController:
         T.warning("Orb Void", "Orbs spent here cannot be recovered.")
         T.log(self._account_summary())
         if not self.state.token:
-            print()
             T.failure("Orb Void", "No active account token found.")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
-        raw_props = self._account_props()
-        super_props = raw_props if isinstance(raw_props, str) else base64.b64encode(json.dumps(raw_props).encode("utf-8")).decode("utf-8")
-        headers = {
-            "accept": "*/*",
-            "accept-language": CLIENT_LOCALE,
-            "authorization": self.state.token,
-            "content-type": "application/json",
-            **({"cookie": self.state.cookie} if self.state.cookie else {}),
-            "origin": "https://discord.com",
-            "referer": "https://discord.com/channels/@me",
-            "user-agent": USER_AGENT_IDENTIFIER,
-            "x-debug-options": "bugReporterEnabled",
-            "x-discord-locale": CLIENT_LOCALE,
-            "x-discord-timezone": CLIENT_TIMEZONE,
-            "x-super-properties": super_props,
-        }
-        balance = None
-        try:
-            bal_req = urllib.request.Request(ORB_VOID_BALANCE_URL, method="GET", headers=headers)
-            with urllib.request.urlopen(bal_req, timeout=15) as resp:
-                bal_data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
-            if isinstance(bal_data, dict):
-                raw_bal = bal_data.get("balance")
-                if isinstance(raw_bal, int) and not isinstance(raw_bal, bool):
-                    balance = raw_bal
-                elif isinstance(bal_data.get("data"), dict) and isinstance(bal_data["data"].get("balance"), int):
-                    balance = bal_data["data"]["balance"]
-        except Exception as exc:
-            T.warning("Orb Void", f"Could not check Orb balance ({exc}).")
-        if balance is not None:
-            T.log(f"Current Orbs: {T.COLOR_PRIMARY}{balance:,}{T.COLOR_TEXT}")
-            if balance <= 0:
-                print()
-                T.failure("Orb Void", "You have 0 Orbs to throw.")
-                input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
-                return
-        print()
+        balance = self._show_orb_advice()
         while True:
             try:
-                raw = input(f"  {T.COLOR_MUTED}Amount of orbs to throw (blank to cancel):{T.COLOR_RESET} ").strip()
+                raw = input(f"  {T.COLOR_MUTED}Amount of orbs to throw (number, all, or blank to cancel):{T.COLOR_RESET} ").strip()
             except (EOFError, KeyboardInterrupt):
                 print()
                 return
             if not raw:
                 return
+            if raw.lower() == "all":
+                if balance is not None and balance > 0:
+                    amount = balance
+                    break
+                T.failure("Orb Void", "You have no orbs to throw." if balance == 0 else "Your balance could not be read, enter a number.")
+                continue
             if raw.isascii() and raw.isdigit() and int(raw) > 0:
                 amount = int(raw)
                 if balance is not None and amount > balance:
@@ -5307,6 +5376,20 @@ class ApplicationController:
             "sink_id": ORB_VOID_SINK_ID,
             "quantity": amount,
             "batch_timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        headers = {
+            "accept": "*/*",
+            "accept-language": CLIENT_LOCALE,
+            "authorization": self.state.token,
+            "content-type": "application/json",
+            **({"cookie": self.state.cookie} if self.state.cookie else {}),
+            "origin": "https://discord.com",
+            "referer": "https://discord.com/channels/@me",
+            "user-agent": USER_AGENT_IDENTIFIER,
+            "x-debug-options": "bugReporterEnabled",
+            "x-discord-locale": CLIENT_LOCALE,
+            "x-discord-timezone": CLIENT_TIMEZONE,
+            "x-super-properties": (lambda v: v if isinstance(v, str) else base64.b64encode(json.dumps(v).encode("utf-8")).decode("utf-8"))(self._account_props()),
         }
         req = urllib.request.Request(
             ORB_VOID_URL,
@@ -5336,16 +5419,12 @@ class ApplicationController:
         except ValueError:
             detail = body_text.strip()[:200]
         if 200 <= status < 300:
-            left = f" ({balance - amount:,} remaining)" if balance is not None else ""
-            T.success("Orb Void", f"Sent {amount:,} orbs to the Void.{left}")
-        elif status == 403:
-            msg = f"HTTP 403{f' ({detail})' if detail else ''}: You do not have access to the Void badge yet, please wait."
+            T.success("Orb Void", f"Sent {amount:,} orbs to the Void.")
+        elif status in (403, 404):
+            msg = f"{ORB_VOID_ROLLOUT_NOTE} (HTTP {status}{f': {detail}' if detail else ''})"
             T.failure("Orb Void", msg)
-        elif status in (400, 404):
-            if "enough orbs" in detail.lower():
-                msg = f"HTTP {status} ({detail})"
-            else:
-                msg = f"HTTP {status}{f' ({detail})' if detail else ''} — ORB_VOID_SINK_ID may have changed or expired."
+        elif status == 400:
+            msg = f"HTTP {status}{f' ({detail})' if detail else ''} — ORB_VOID_SINK_ID may have changed or expired."
             T.failure("Orb Void", msg)
         elif status == 429:
             wait = f" Try again in {retry_after}s." if retry_after else ""
@@ -5362,8 +5441,8 @@ class ApplicationController:
             "Game Variety",
             "Streaming",
             "Start Watcher",
-            INSPECT_MENU,
             ORB_VOID_MENU,
+            INSPECT_MENU,
             MANAGE_ACCOUNTS_MENU,
             EXIT_MENU,
         ]
@@ -5403,7 +5482,7 @@ class ApplicationController:
                 self.trigger_streaming()
             elif choice == 4:
                 self.start_watcher()
-            elif choice == 5:
+            elif picked == INSPECT_MENU:
                 self.inspect_profile()
             elif picked == ORB_VOID_MENU:
                 self.throw_orbs_into_void()
@@ -5415,7 +5494,6 @@ BADGEMAXXER_PID = WORKSPACE_DIR / ".badgemaxxer.pid"
 
 
 def mark_running() -> None:
-    # the streamer shows its own Rich Presence only while this file points to no running BadgeMaxxer
     try:
         BADGEMAXXER_PID.write_text(str(os.getpid()))
     except OSError:
