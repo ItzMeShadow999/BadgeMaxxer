@@ -64,7 +64,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
   BadgeMaxxer installer
 
   Streaming needs Node.js 22.18 or newer and ffmpeg. Install with Homebrew (https://brew.sh): brew install node ffmpeg
-  Release v1.4.3, fetching SHA256SUMS ...
+  Release v1.4.4, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -88,10 +88,10 @@ The yellow line `Streaming needs Node.js 22.18 or newer and ffmpeg ...` is a hin
 
 ### A specific version
 
-To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.4.3` is only an example:
+To install or go back to one exact version, put its tag into this line. The tags are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Use the same tag in both places, `v1.4.4` is only an example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.sh | BADGEMAXXER_TAG=v1.4.3 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.4/install.sh | BADGEMAXXER_TAG=v1.4.4 sh
 ```
 
 ## First start
@@ -195,7 +195,7 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Manage Accounts > Switch Account | Use another saved account |
 | Manage Accounts > Add Another Account | Log in with another Discord account and save it |
-| Manage Accounts > Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
+| Manage Accounts > Forget Account | Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
 | Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie |
 | Manage Accounts > Configure Executable Fingerprint | Windows only. On macOS it says `Fingerprint generation requires Windows OS.` You do not need it |
 | Exit | Quit (Esc or q in the main menu does the same) |
@@ -208,7 +208,7 @@ Everything stays in `~/BadgeMaxxer`:
 
 - `session.json` holds the Discord token, the cookie, the analytics token and the GitHub login.
 - `Watcher/watcher_session.json` holds the alt account's token for the Watcher.
-- When Streaming starts, BadgeMaxxer hands its token to the streamer through a short-lived file that the streamer deletes at once. Only if you start the streamer yourself does it save its token in `Streamer/streamertoken2.json`.
+- When Streaming starts, BadgeMaxxer hands its token to the streamer through a short-lived file that the streamer deletes at once. If you start the streamer yourself, accounts you add in its account list are kept in `Streamer/accounts/`. Only when that list cannot open and the streamer asks for the token itself does it save it in `Streamer/streamertoken2.json`.
 
 On macOS all of these are plain text with mode 0600: only your Mac user can open them, but anyone who uses your Mac user or gets a copy of the files (for example from a backup of your home folder) can read the tokens. Never share or upload these files.
 
@@ -480,7 +480,7 @@ and then the command to run by hand (`! streamer · run it in another terminal, 
 2. Find the app you run BadgeMaxxer in and turn on **Terminal** below it.
 3. Pick **Start streaming** again.
 
-Or open a new Terminal window (Cmd+N in Terminal) and paste the printed command there. Started this way, the streamer asks once for the token of the streaming account and saves it in `Streamer/streamertoken2.json`.
+Or open a new Terminal window (Cmd+N in Terminal) and paste the printed command there. Started this way, the streamer shows its account list once (`Who is streaming today?`), pick the account BadgeMaxxer uses.
 
 ### The streamer window
 
@@ -504,7 +504,7 @@ The Watcher runs on a second Discord account (an alt). It joins the voice channe
 2. Main menu > **Start Watcher**.
 3. If a package is missing, BadgeMaxxer installs `websockets` and `davey` 0.2.0 or newer into `~/BadgeMaxxer/.venv` first (`✓ watcher · installed ...`).
 4. A new Terminal window opens. BadgeMaxxer shows `✓ watcher · opened in a new Terminal window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)`.
-5. In the Watcher window, paste the **alt's** token at `Alt account token:` (Cmd+V, you see `*`) and press Return. Not the token of the streaming account. It is saved as plain text with mode 0600, like `session.json`.
+5. In the Watcher window, type `2` at `Choice [1/2]:` (`1` logs in with the alt's email and password instead), then paste the **alt's** token at `Alt account token:` (Cmd+V, you see `*`) and press Return. Not the token of the streaming account. It is saved as plain text with mode 0600, like `session.json`.
 6. The first time for that alt it joins the BadgeMaxxer help server. If Discord wants a captcha, a page opens in your browser and the Watcher waits up to 90 seconds, then goes on.
 7. You should see `Logged in as <alt> (...)`, then `Watching the stream. Press Ctrl+C to stop.`
 

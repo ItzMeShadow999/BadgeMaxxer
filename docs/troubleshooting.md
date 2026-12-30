@@ -141,12 +141,12 @@ Could not load release checksums, nothing was installed: could not find the late
 
 1. Open https://github.com/ItzMeShadow999/BadgeMaxxer/releases in a browser on the same device. If the page does not load, fix the connection first: try another network, or turn a VPN off (or on).
 2. Run the install command again (see [Installer says HTTP 403](#installer-says-http-403) for the commands).
-3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.4.3`. Replace `v1.4.3` below with it.
+3. Still failing although the page loads: name the version yourself. The newest version is at the top of the Releases page, it looks like `v1.4.4`. Replace `v1.4.4` below with it.
 
    Windows (PowerShell), two commands:
 
    ```powershell
-   $env:BADGEMAXXER_TAG = "v1.4.3"
+   $env:BADGEMAXXER_TAG = "v1.4.4"
    ```
 
    ```powershell
@@ -158,13 +158,13 @@ Could not load release checksums, nothing was installed: could not find the late
    Linux, macOS (Terminal):
 
    ```sh
-   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.3 sh
+   curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.4 sh
    ```
 
    Termux: first this line, then the [short lines](#commands-break-on-a-phone):
 
    ```sh
-   export BADGEMAXXER_TAG=v1.4.3
+   export BADGEMAXXER_TAG=v1.4.4
    ```
 
 Name the newest version. An older one can miss files the installer expects, then you get a [checksum error](#installer-checksum-error).
@@ -391,7 +391,7 @@ Windows (rare): `Windows DPAPI failed, secrets are stored in plaintext.`, `could
 
 **Fix:**
 
-- **macOS, Termux, Debian in Termux:** nothing to fix, this is expected. A phone has no desktop keyring, so ignore the `secret-tool` line there. Never share `session.json`, `Watcher/watcher_session.json` or `Streamer/streamertoken2.json`.
+- **macOS, Termux, Debian in Termux:** nothing to fix, this is expected. A phone has no desktop keyring, so ignore the `secret-tool` line there. Never share `session.json`, `Watcher/watcher_session.json`, `Streamer/streamertoken2.json` or the files in `Streamer/accounts/` and `GameTime/accounts/`.
 - **Windows:** nothing to fix. BadgeMaxxer still works.
 - **Linux desktop, secret-tool missing:** install it, then start BadgeMaxxer again. It moves the saved secrets into the keyring by itself. It needs a running keyring, for example GNOME Keyring or KWallet.
 
@@ -1107,7 +1107,7 @@ uname -m
 **You see** after **Start streaming** or **Start Watcher**:
 
 ```text
-! streamer · run it in another terminal, it asks for this account's token once: cd "<BadgeMaxxer folder>/Streamer" && <node> Streamer.js --expect <id> --mode 4 --channel auto
+! streamer · run it in another terminal, pick this account there once: cd "<BadgeMaxxer folder>/Streamer" && <node> Streamer.js --expect <id> --mode 4 --channel auto
 · Tip: start BadgeMaxxer inside tmux and it opens the streamer in a new tmux window by itself.
 ```
 
@@ -1125,7 +1125,7 @@ followed by the same `run it in another terminal` line.
 
 **Why:** BadgeMaxxer opens the streamer and the Watcher in their own window or tab. On Windows that always works. On Linux it needs a desktop and a terminal program it knows, or tmux. On macOS it opens a Terminal window. Over SSH (on Linux and on a Mac), in Termux and in Debian inside Termux there is no desktop, so outside tmux it prints the command. The tip line only shows outside tmux.
 
-**Fix for every system:** open a second terminal and run the whole line after `run it in another terminal, ...:` there. The streamer then asks for the token of the account that streams (`token of the account that streams: `), the Watcher for the alt account's token. Or use one of the ways below so it opens by itself.
+**Fix for every system:** open a second terminal and run the whole line after `run it in another terminal, ...:` there. The streamer then shows its account list once (`Who is streaming today?`), pick the account that streams. The Watcher asks for the alt account. Or use one of the ways below so it opens by itself.
 
 ### Linux desktop window
 
@@ -1274,14 +1274,14 @@ Closing BadgeMaxxer does not stop the streamer. After a restart BadgeMaxxer does
 stream   · break · back in <minutes> min
 ```
 
-The line repeats every 5 minutes. After a round it said `ledger   · <h>h counted, leaving voice. back at <time> (<n> min break), next round starts from 0`.
+The line repeats every 5 minutes. After a round it said `cap      · <h>h counted, leaving voice. those hours now wait for the badge and do not count toward the next <n>h. back at <time> (<m> min break), the round starts at 0`.
 
 **Why:** The streamer keeps a running break when you stop it and start it again, so a restart does not skip the break. Older versions also kept a long break from an earlier run (for example one typed as 1440 minutes), even when you then started a mode with a short break. Now a break left from an earlier run is cut to the break of the mode you start.
 
 **Fix:**
 
 1. Update: run the install command again (see [Game Time says missing](#game-time-says-missing) for the commands).
-2. In the mode `Stream for a set time`, type `release` and press Enter in the streamer window. It ends the break and joins again (`ledger   · released: counter back to zero, new session`).
+2. In the mode `Stream for a set time`, type `release` and press Enter in the streamer window. It ends the break, sets the round and the cut back to zero and joins again (`ledger   · released: counter back to zero, new session`).
 3. In the other modes `release` does not work (`duration and release only work when streaming for a set time, in this mode only end works`). Type `end`, pick a mode with a shorter break, then start again.
 4. Set shorter breaks in BadgeMaxxer, see [Break and voice channel settings](#break-and-voice-channel-settings). Breaks can be 15 to 525600 minutes.
 
@@ -1306,7 +1306,7 @@ With Auto: `voice    · auto join: your account is in a voice channel of <server
 **You see** in the streamer window:
 
 ```text
-stream   · LIVE (0 viewers, hours paused) · 00h:00m:00s counted · round 0.00/10h · waiting for a viewer
+stream   · LIVE (0 viewers, hours paused) · 00h:00m:00s counted · cap 0.00/10h (round 0.00h + cut 0.00h) · waiting for a viewer
 ```
 
 and at the end:

@@ -136,8 +136,7 @@ Pick the **Mode** row. The modes:
 Good to know:
 
 - The hours are counted hours. While nobody else is in the channel the round does not move on.
-- In the repeat modes and in Own rhythm, every start begins a new round.
-- In "Stream for a set time" the 10-hour round counter carries over from one run to the next. It goes back to zero after the break, or when you type `release` in the streamer window.
+- Every start begins a new round at 0. Counted hours of the last run that your badge does not show yet move to the cut, and a lost connection moves the round there too. The cut still counts toward the hours of the round (10, or the hours of the mode), so a restart does not skip the break. It shrinks as the badge shows those hours, and goes back to zero after the break or when you type `release` in the streamer window (only in "Stream for a set time").
 
 The break and hour rows ask for a number, for example:
 
@@ -246,7 +245,7 @@ and then the command to run by hand. To fix it:
 Over SSH (on Linux and on a Mac), on a Linux console or in proot-distro Debian, BadgeMaxxer cannot open a window. Outside tmux it prints the command instead:
 
 ```
-! streamer · run it in another terminal, it asks for this account's token once: cd "/home/you/BadgeMaxxer/Streamer" && /usr/bin/node Streamer.js --expect 123456789012345678 --mode 4 --channel auto
+! streamer · run it in another terminal, pick this account there once: cd "/home/you/BadgeMaxxer/Streamer" && /usr/bin/node Streamer.js --expect 123456789012345678 --mode 4 --channel auto
 · Tip: start BadgeMaxxer inside tmux and it opens the streamer in a new tmux window by itself.
 ```
 
@@ -254,7 +253,7 @@ The Watcher prints its command the same way, without the tip and without `cd`.
 
 1. Open a second terminal: a second SSH session, or on Android a new Termux session followed by `proot-distro login debian`.
 2. Paste the whole command (for the streamer from `cd` to the end) and press Enter.
-3. The streamer asks `token of the account that streams:`. Paste the token of the account BadgeMaxxer uses (not the alt) and press Enter. It saves it in `Streamer/streamertoken2.json` and does not ask again. The Watcher asks `Alt account token:` instead: paste the alt's token there.
+3. The streamer shows `Who is streaming today?` with the account BadgeMaxxer uses in it. Pick that account (not the alt) and press Enter. The next time it streams with that account without asking. The Watcher asks for the alt instead, see [Start the Watcher](#start-the-watcher).
 
 Easier: start `tmux` first and BadgeMaxxer inside it. Then the streamer and the Watcher open as tmux windows by themselves, and they keep running when your SSH connection closes. In tmux, Ctrl+B then N switches to the next window. Install tmux with your package manager, for example inside Debian:
 
@@ -282,7 +281,7 @@ After the start the streamer window looks like this (your names, times and numbe
   14:02:42  voice    │ joining...
 joined <server> / <channel>, going live
   14:02:50  stream   │ live: <server> / <channel> · key …
-  14:03:00  stream   │ LIVE (1 viewer) · 00h:00m:10s counted · round 0.00/10h · science on · watching 1
+  14:03:00  stream   │ LIVE (1 viewer) · 00h:00m:10s counted · cap 0.00/10h (round 0.00h + cut 0.00h) · science on · watching 1
 ```
 
 The `auto join:` line names the server and channel. Your alt or your friend must be in that server.
@@ -292,14 +291,14 @@ The `auto join:` line names the server and channel. Your alt or your friend must
 Every 10 seconds the streamer prints one status line:
 
 ```
-stream   · LIVE (1 viewer) · 00h:12m:30s counted · round 2.21/10h · science on · watching 1
+stream   · LIVE (1 viewer) · 00h:12m:30s counted · cap 3.71/10h (round 2.21h + cut 1.50h) · science on · watching 1
 ```
 
 | Part | Meaning |
 |---|---|
 | `LIVE (1 viewer)` | The stream is live. Viewers are the other people and accounts in the channel or watching the stream |
 | `00h:12m:30s counted` | Time counted since the stream last started |
-| `round 2.21/10h` | Counted hours in this round. At the end of the round the streamer takes its break |
+| `cap 3.71/10h (round 2.21h + cut 1.50h)` | Hours that count toward the round: the counted hours of this round plus the cut, hours of earlier runs that the badge does not show yet. At 10 (or the hours of the mode) the streamer takes its break |
 | `science on` | Discord took the start of the stream, time counts. `sending` or `waiting` means not yet |
 | `watching 1` | Accounts that opened the stream itself, like the Watcher |
 
@@ -324,7 +323,7 @@ Click into the streamer window, type a command and press Enter.
 | `duration 90` | Stream for a set time | Stops after 90 counted minutes in this run |
 | `duration +30` | Stream for a set time | Adds 30 minutes to the set length |
 | `duration 0` | Stream for a set time | No limit, runs until you stop it |
-| `release` | Stream for a set time | Sets the 10-hour round counter back to zero and ends a running break. A new round starts |
+| `release` | Stream for a set time | Sets the round and the cut back to zero and ends a running break. A new round starts |
 
 In the other modes `duration` and `release` only answer `duration and release only work when streaming for a set time, in this mode only end works`.
 
@@ -332,10 +331,10 @@ The window shows the technical lines only when **Debug log** is `on` in the Stre
 
 ### Breaks
 
-At the end of a round (in "Stream for a set time" after 10 counted hours) the streamer leaves the voice channel:
+At the end of a round (in "Stream for a set time" after 10 counted hours, cut included) the streamer leaves the voice channel:
 
 ```
-ledger   · 2h counted, leaving voice. back at 16:20:05 (15 min break), next round starts from 0
+cap      · 2.00h counted, leaving voice. those hours now wait for the badge and do not count toward the next 2h. back at 16:20:05 (15 min break), the round starts at 0
 stream   · break · back in 15 min
 ledger   · break over, rejoining
 ```
@@ -359,6 +358,9 @@ If you stop during a break and start again, the rest of the old break is kept, b
 | `feed · promo stamp skipped: no bold font found (Debian/Ubuntu: apt install fonts-dejavu-core)` | The stream shows a test pattern instead of the BadgeMaxxer card. Install the font for the card |
 | `feed · promo stamp skipped: this ffmpeg has no drawtext filter` | Same result, the card is missing. Install an ffmpeg build that includes the `drawtext` filter (a full build, not a minimal one) |
 | `ledger · another streamer window is streaming this account, its hours are not counted here` | Two streamer windows run for one account. Type `end` in one of them |
+| `ledger · a streamer window in the other mode is streaming this account, its round stays there` | Two streamer windows run for one account, one in "Stream for a set time" and one in another mode. Type `end` in one of them |
+| `cap · from the last run: 1.50h moved to cut (the badge has not shown them yet), the round starts at 0 · cut 1.50h of 10h` | Nothing. The hours of the last run still count toward this round until the badge shows them |
+| `cap · disconnected (net-down): the round's 1.50h move to cut, the round restarts at 0 · cap: 1.50h of 10h` | Nothing. The connection dropped, the hours of the round still count toward the break |
 | `error · the streamer library (…) could not read something Discord sent, Discord probably changed something on their side, the stream goes on …` and `error · the error: …` below it | Nothing at first. The stream goes on and restarts by itself if this broke it. If the line keeps coming back, update BadgeMaxxer, and report it with `Streamer/streamer_debug.log` if that does not help |
 | `error · the streamer ran into an unexpected error, stopping` | Report it with the `the error: …` line below it and `Streamer/streamer_debug.log` |
 | `gateway · discord does not accept the token any more (code 4004), stopping. …` | Discord reset the token. Get a new token, use **Manage Accounts** > **Refresh Credentials & Cookie** in BadgeMaxxer, start streaming again |
@@ -432,7 +434,7 @@ It watches the account BadgeMaxxer is logged in with. It also finds a Go Live yo
    ✓ watcher · opened in a new window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)
    ```
 
-4. In the Watcher window, paste the alt's token at `Alt account token:` and press Enter. It shows one `*` per character. Paste with Ctrl+V, Ctrl+Shift+V or a right click.
+4. In the Watcher window it asks `Choice [1/2]:`. `1` (or Enter alone) logs the alt in with its email and password, also with a 2FA code. `2` asks `Alt account token:`: paste the alt's token and press Enter. It shows one `*` per character. Paste with Ctrl+V, Ctrl+Shift+V or a right click. Ctrl+C at either question stops with `No token provided.`
 5. The Watcher logs in, finds the stream and watches it:
 
    ```
@@ -592,13 +594,13 @@ node Streamer.js
 
 Without options it asks, in this order:
 
-1. `token of the account that streams:`, only when it has no saved token. Paste the token of the account that streams (not the alt) and press Enter. It is saved in `Streamer/streamertoken2.json`. Ctrl+Shift+V or a right click always pastes. Ctrl+V needs a clipboard tool on Linux (`wl-clipboard` or `xclip`) and on Termux (`termux-api` and the Termux:API app).
+1. `Who is streaming today?`, a list of the saved accounts with `Add Another Account` and `Manage Accounts` below. The accounts you logged in with in BadgeMaxxer are in it too, the one used last time is selected. Pick with the arrow keys and Enter. With no saved account it goes straight to `Login`: `Email and password`, or `Paste a token` of the account that streams (not the alt). Ctrl+C quits.
 2. `modes:`, a list. Pick with the arrow keys and Enter, or type the number. Enter alone takes 4 (10 hours on, 30 min break).
 3. For Own rhythm: `hours per round (0.25 to 10):` and `break length in minutes (15 to 525600):`.
 4. A voice channel, only when Auto finds none: `voice channel id or link (blank = pick from your servers):`. In the list the BadgeMaxxer server comes first as `<server> / Streaming (auto join picks the channel nearest to you)`, which is the same as Auto.
 5. For "Stream for a set time": `duration in minutes that count for the badge (blank or 0 = until Ctrl+C):`. When you leave it blank, or it does not fit into what is left of the 10-hour round, it also asks `break length in minutes after 10h counted (15 to 525600):`. A long time is split into rounds, for example `20h will be divided into 10h and 10h sessions, with 45 min breaks in between`.
 
-With `--mode` it asks nothing, only the token when it has none and runs in a terminal. A missing or wrong value stops it with a message.
+With `--mode` it asks nothing and streams with the account used last time. Only when there is none and it runs in a terminal it shows `Who is streaming today?`. A missing or wrong value stops it with a message.
 
 | Option | What it does |
 |---|---|
@@ -607,7 +609,9 @@ With `--mode` it asks nothing, only the token when it has none and runs in a ter
 | `--break M` | Mode 1: break after 10 counted hours (default 60). Mode 5: break after each round. 15 to 525600 minutes |
 | `--hours H` | Mode 5: hours per round, 0.25 to 10. Mode 5 needs `--hours` and `--break` |
 | `--channel auto`, `--channel ID`, `--channel link` | The voice channel. `auto` is the default, see [Auto join](#auto-join) |
-| `--reset` | Forget the token in `Streamer/streamertoken2.json` and ask again |
+| `--accounts` | Opens `Manage Accounts` first: switch to, add, refresh or forget a saved account. `Back` goes on to `Who is streaming today?` |
+| `--badge-base N` | Sets the badge reading the streamer counts from to N hours. Only needed when the first reading came while Discord showed a dropped number (the window then says `if the badge is dropped right now, restart with --badge-base=<number before the drop>`). Each number counts once: starting again with the same number says `--badge-base N was already applied before, ignored` |
+| `--reset` | Deletes `Streamer/streamertoken2.json` and shows `Who is streaming today?`, also with `--mode` |
 | `--debug` | Also show the technical lines in the window |
 | `--expect ID` | BadgeMaxxer adds this to its command. The streamer then only accepts the token of that account. You do not need it when you start the streamer yourself |
 
@@ -625,7 +629,7 @@ A wrong option stops it with a message and the usage line, for example:
 
 ```
 --break: enter a number from 15 to 525600
-usage: node Streamer.js [--mode 1-5] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--reset] [--debug]
+usage: node Streamer.js [--mode 1-5] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--badge-base N] [--accounts] [--expect ID] [--reset] [--debug]
 ```
 
 There is no help option. `node Streamer.js --help` answers `unknown option --help` and prints the usage line.
@@ -635,10 +639,14 @@ Environment variables: `FFMPEG_PATH` points to the ffmpeg to use, `NO_COLOR` tur
 Where the token comes from:
 
 1. When BadgeMaxxer opened the window, it passes its token through `Streamer/streamertoken_handoff.json`. The streamer reads that file and deletes it at once.
-2. Otherwise the saved `Streamer/streamertoken2.json`.
-3. Otherwise it asks. With `--mode` and no terminal to ask in, it stops with `no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode`.
+2. In a terminal without `--mode`, the account you pick in `Who is streaming today?`.
+3. With `--mode`, or without a terminal, `Streamer/streamertoken2.json` if it exists, otherwise the account used last time. With `--mode` and no terminal to ask in, and neither of them, it stops with `no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode`.
 
-If the saved token belongs to another account than BadgeMaxxer's (`--expect`), the streamer says `this saved token belongs to @<name>, BadgeMaxxer uses another account` and asks for the right one. If Discord does not accept a saved token, the streamer deletes it and asks again.
+Accounts you add in the list are kept in `Streamer/accounts/`, protected like BadgeMaxxer's own login. `Streamer/streamertoken2.json` holds a token in plain text and only comes from the token question below. The next time the list opens, that token becomes a saved account and the file is deleted.
+
+When the list cannot open, the streamer says why, for example `Python 3.9 or newer was not found, asking for the token here instead`, and asks `token of the account that streams:`. Paste the token of the account that streams (not the alt) and press Enter. Ctrl+Shift+V or a right click always pastes. Ctrl+V needs a clipboard tool on Linux (`wl-clipboard` or `xclip`) and on Termux (`termux-api` and the Termux:API app).
+
+If the token belongs to another account than BadgeMaxxer's (`--expect`), the streamer says `this token belongs to @<name>, BadgeMaxxer uses another account` and asks for the right one. If Discord does not accept the token of an account saved for the streamer, it forgets that account (or deletes `Streamer/streamertoken2.json`) and asks again. BadgeMaxxer's own logins are not touched.
 
 ## Auto join
 
@@ -683,7 +691,8 @@ All in the BadgeMaxxer folder (`%USERPROFILE%\BadgeMaxxer` on Windows, `~/BadgeM
 |---|---|---|
 | `Streamer/streamer_stats.json` | Hours and sessions counted on this computer (Total Stream Hours in the main menu, and the Streaming menu when Discord's number cannot be read). Per account also the round counter and a running break | Only while no streamer runs. It clears these totals, the round counter and the break. Your badge at Discord stays as it is |
 | `Streamer/streamer_stats.json.bad` | Copy of a stats file the streamer could not read | Yes |
-| `Streamer/streamertoken2.json` | Token of the account that streams, as plain text that only your user can read. Only there when the streamer asked for the token | Yes. The streamer asks again (same as `--reset`) |
+| `Streamer/accounts/<account ID>.json` | An account added in the streamer's account list, its token protected like BadgeMaxxer's login. `Streamer/accounts/.last` names the account used last time | Better use **Manage Accounts** > **Forget Account** in the list, on Linux it also removes the token from the desktop keyring |
+| `Streamer/streamertoken2.json` | Token of the account that streams, as plain text that only your user can read. Only there when the account list could not open and the streamer asked for the token. The next time the list opens it becomes a saved account and the file is deleted | Yes. The streamer asks again (same as `--reset`) |
 | `Streamer/streamertoken_handoff.json` | BadgeMaxxer's token for a streamer window that is starting. The streamer deletes it when it starts, BadgeMaxxer after 2 minutes or when it exits | Yes, when no streamer is starting |
 | `Streamer/streamer_debug.log` | Every line of the streamer window plus the technical lines, tokens hidden. At 5 MB it moves to `streamer_debug.log.1` and starts a new file | Yes |
 | `Streamer/node_modules/`, `Streamer/package-lock.json` | The streamer's npm packages | Yes. Start streaming installs them again (needs the internet) |

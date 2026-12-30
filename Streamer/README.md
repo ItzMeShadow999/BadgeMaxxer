@@ -10,9 +10,9 @@ Files, keep them in one folder:
 
 Created while it runs (all git-ignored):
 
-- `streamertoken2.json` the account token, only when the streamer had to ask for it
+- `streamertoken2.json` the account token in plain text, only when the account list could not open and the streamer asked for it. The next time the list opens it becomes a saved account and the file is deleted
 - `streamertoken_handoff.json` the token BadgeMaxxer hands over, read and deleted on start
-- `Streamer/accounts/<id>.json` and `.last` per-account saved slots and last-used account
+- `accounts/<account ID>.json` the accounts added in the account list, `accounts/.last` the one used last time
 - `streamer_stats.json` hours and sessions streamed
 - `streamer_debug.log` every line the window shows plus the technical ones, without tokens. It rolls over to `.1` at 5 MB
 - `node_modules/` and `package-lock.json`
@@ -32,7 +32,7 @@ To run it yourself, from the `Streamer` folder:
 node Streamer.js
 ```
 
-It asks for the token if none is saved, the mode and what that mode needs. Enter alone takes 10 hours on and a 30 minute break. Type `end` or press Ctrl+C to stop. When it stops, also after an error, the window waits for Enter before it closes. For account selection, `streamer_login.py` shares BadgeMaxxer's saved accounts and provides an account picker and `--accounts` menu (plus universal Forget Account and Forget ALL accounts options everywhere). All options: [Run the streamer by hand](../docs/streaming.md#run-the-streamer-by-hand).
+It asks which account streams (`streamer_login.py` lists the saved accounts, BadgeMaxxer's included, and logs new ones in), then the mode and what that mode needs. Enter alone takes 10 hours on and a 30 minute break. With `--mode` it asks nothing and streams with the account used last time. `--accounts` opens **Manage Accounts** first, with Forget Account and Forget ALL accounts everywhere. Type `end` or press Ctrl+C to stop. When it stops, also after an error, the window waits for Enter before it closes. All options: [Run the streamer by hand](../docs/streaming.md#run-the-streamer-by-hand).
 
 ## What it streams
 
@@ -42,6 +42,6 @@ More: [Streaming and the Watcher](../docs/streaming.md), [Stream keeps restartin
 
 ## Notes
 
-- `streamertoken2.json` holds the token in plaintext (mode 0600 on Linux and macOS, locked to your user on Windows). Never share or commit it. `Streamer/accounts/<id>.json` stores per-account slots protected by `secret_store` keyring protection. Never share or commit them either.
+- `streamertoken2.json` holds the token in plaintext (mode 0600 on Linux and macOS, locked to your user on Windows). `accounts/<account ID>.json` keeps each token protected like BadgeMaxxer's login (`lib/secret_store.py`). Never share or commit any of them.
 - Badge progress usually syncs within 24 to 48 hours.
 - Streaming with a user token violates Discord's Terms of Service, use a throwaway account. See the [disclaimer](../README.md#disclaimer) in the main README.

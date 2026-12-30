@@ -160,7 +160,7 @@ Your token, cookie and GitHub login are saved as plain text in `~/BadgeMaxxer/se
 - Manage Accounts
   - Switch Account
   - Add Another Account
-  - Forget Account (removes a saved account, its stored token and its Mobile Stand-ins progress)
+  - Forget Account (removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress)
   - Refresh Credentials & Cookie (one menu: keep the token and cookie, enter a new token, fetch the cookies again or paste a cookie)
   - Configure Executable Fingerprint (Windows only)
 - Exit
@@ -442,7 +442,7 @@ You can also run the streamer in a second Termux session.
    node Streamer.js
    ```
 
-4. The first time it asks `token of the account that streams:`. Paste the token of the same account as in BadgeMaxxer (not the alt) and press Enter. It is saved in `Streamer/streamertoken2.json` and not asked again.
+4. It shows `Who is streaming today?`. Pick the same account as in BadgeMaxxer (not the alt) and press Enter.
 5. Pick a mode with ↑ ↓ and Enter (preselected: `10 hours on, 30 min break, repeat`). It joins a voice channel by itself.
 
 Swipe in from the left to switch between sessions.
@@ -486,7 +486,7 @@ Inside Debian and tmux, with the stream running:
 1. Go to BadgeMaxxer's window (CTRL, b, 0) and press Enter to get to the main menu.
 2. Pick **Start Watcher**.
 3. It opens a new tmux window: `opened in a new tmux window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)`.
-4. In that window, at `Alt account token:`, paste the alt's token and press Enter.
+4. In that window, at `Choice [1/2]:`, type `1` to log the alt in with its email and password, or `2` and paste the alt's token at `Alt account token:`. Press Enter.
 5. It finds the stream by itself. If it does not within 15 seconds, it says so: press Enter to keep waiting, or type the server ID and the voice channel ID.
 
 To stop the Watcher, press CTRL, then c in its window. A second **Start Watcher** while one runs says `The watcher is already running in another window.`
@@ -515,7 +515,7 @@ P=.venv/bin/python
 $P Watcher/stream_watcher.py
 ```
 
-At `User ID of the account to watch:` type that number, then paste the alt's token at `Alt account token:`.
+At `User ID of the account to watch:` type that number, then pick `1` or `2` at `Choice [1/2]:` as in [Start the Watcher](#start-the-watcher).
 
 ## Uninstall
 
@@ -664,5 +664,5 @@ More error messages for all systems: [Troubleshooting](troubleshooting.md).
 - Fix: check the internet connection and try again. Or name the version yourself: look up the newest tag on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases), type it like this (with that tag), then the five install lines again:
 
   ```
-  export BADGEMAXXER_TAG=v1.4.3
+  export BADGEMAXXER_TAG=v1.4.4
   ```

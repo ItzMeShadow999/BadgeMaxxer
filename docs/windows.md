@@ -41,7 +41,7 @@ irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/insta
 ```text
   BadgeMaxxer installer
 
-  Release v1.4.3, fetching SHA256SUMS ...
+  Release v1.4.4, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -165,7 +165,7 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Manage Accounts > Switch Account | Use another saved account |
 | Manage Accounts > Add Another Account | Log in with another Discord account and save it |
-| Manage Accounts > Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
+| Manage Accounts > Forget Account | Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
 | Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie |
 | Manage Accounts > Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit (Esc or q in the main menu does the same) |
@@ -178,7 +178,7 @@ Everything stays in `%USERPROFILE%\BadgeMaxxer`:
 
 - `session.json` holds the Discord token, the cookie, the analytics token, the GitHub login and the fingerprint. These are encrypted with Windows DPAPI, which ties them to your Windows user, and the file is locked to your user. Another Windows user or another PC cannot read them, so copying `session.json` to another PC does not take your login with it: you log in again there.
 - `Watcher\watcher_session.json` holds the alt account's token for the Watcher, protected the same way.
-- When Streaming starts, BadgeMaxxer hands its token to the streamer through a short-lived file that the streamer deletes at once. Only if you start the streamer yourself does it save its token in `Streamer\streamertoken2.json` (plain text, locked to your user).
+- When Streaming starts, BadgeMaxxer hands its token to the streamer through a short-lived file that the streamer deletes at once. If you start the streamer yourself, accounts you add in its account list are kept in `Streamer\accounts\`, protected the same way. Only when that list cannot open and the streamer asks for the token itself does it save it in `Streamer\streamertoken2.json` (plain text, locked to your user).
 
 Never share or upload these files. If DPAPI fails, BadgeMaxxer warns `Windows DPAPI failed, secrets are stored in plaintext.`
 
@@ -228,14 +228,14 @@ The update replaces only the program files. It keeps your logins (`session.json`
 
 ### A specific version
 
-To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.3` is only an example:
+To install or go back to one exact version, run these two lines in the same PowerShell window. The versions (tags) are on the [Releases page](https://github.com/ItzMeShadow999/BadgeMaxxer/releases). Put the same tag into both lines, `v1.4.4` is only an example:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.3"
+$env:BADGEMAXXER_TAG = "v1.4.4"
 ```
 
 ```powershell
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.ps1 | iex
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.4/install.ps1 | iex
 ```
 
 The setting stays until you close this PowerShell window. To go back to the newest version in the same window:
@@ -400,7 +400,7 @@ The fix is the same, with the 64-bit x86 (x64) Python, see [Watcher needs Python
 2. Main menu > **Start Watcher**.
 3. If they are missing, BadgeMaxxer installs `websockets` and `davey` 0.2.0 or newer into its Python (`✓ watcher · installed davey`).
 4. A new window opens. BadgeMaxxer shows `✓ watcher · opened in a new window, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)`.
-5. In the Watcher window, paste the **alt's** token at `Alt account token:` (Ctrl+V or a right click, you see `*`) and press Enter. Not the token of the streaming account.
+5. In the Watcher window, type `2` at `Choice [1/2]:` (`1` logs in with the alt's email and password instead), then paste the **alt's** token at `Alt account token:` (Ctrl+V or a right click, you see `*`) and press Enter. Not the token of the streaming account.
 6. If the alt is not in the BadgeMaxxer help server yet, the Watcher joins it (`Joined the BadgeMaxxer help server.`). If Discord wants a captcha, a captcha page opens in your browser and the Watcher waits up to 90 seconds, then goes on.
 7. You should see `Logged in as <alt> (...)`, then `Watching the stream. Press Ctrl+C to stop.`
 
