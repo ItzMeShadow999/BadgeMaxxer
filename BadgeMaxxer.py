@@ -3804,6 +3804,7 @@ class ApplicationController:
                     if st != 401:
                         break
                 elif rst == 0 or rst >= 500:
+                    st = rst
                     break
             self.state.github_token = ""
             self.state.github_refresh_token = ""

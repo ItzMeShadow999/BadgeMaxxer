@@ -1022,19 +1022,13 @@ def forget_all_accounts_everywhere() -> list[str]:
     gt_accounts = gt_dir / "accounts"
     try:
         for p in gt_accounts.glob("*.json"):
-            if ss and not p.name.endswith(".state.json"):
-                try:
-                    ss.discard("token", f"gametime_{p.stem}")
-                except Exception:
-                    pass
+            if ss and not p.name.endswith(".state.json") and ss.discard("token", f"gametime_{p.stem}") is False:
+                warnings.append(f"could not clear keyring entry gametime_{p.stem} (keyring locked?)")
             _unlink_if_exists(p)
     except OSError:
         pass
-    if ss:
-        try:
-            ss.discard("token", "StandInsTermuxToken")
-        except Exception:
-            pass
+    if ss and ss.discard("token", "StandInsTermuxToken") is False:
+        warnings.append("could not clear keyring entry StandInsTermuxToken (keyring locked?)")
     _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
     try:
         for p in gt_dir.glob("gametime_mobile_*.json"):
