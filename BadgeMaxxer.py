@@ -5350,7 +5350,7 @@ class ApplicationController:
             return
         thrown = None
         try:
-            for row_id, _, value in badge_progress(self._fetch_badges(props), (ORB_VOID_BADGE_ID,)):
+            for _, _, value in badge_progress(self._fetch_badges(props), (ORB_VOID_BADGE_ID,)):
                 if value is not None:
                     thrown = int(value)
         except Exception:
@@ -5406,7 +5406,7 @@ class ApplicationController:
                 break
             T.failure("Orb Void", "Enter a positive whole number.")
         print()
-        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Yes, send", "Cancel"]) != 0:
+        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Cancel", "Yes, send"]) != 1:
             T.log("Cancelled.")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
@@ -5446,6 +5446,7 @@ class ApplicationController:
             body_text = exc.read().decode("utf-8", errors="replace")
         except Exception as exc:
             T.failure("Orb Void", f"Request failed: {exc}")
+            T.log(f"{T.COLOR_MUTED}The orbs may have been sent anyway, check your balance before you try again.{T.COLOR_RESET}")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
         detail = ""
