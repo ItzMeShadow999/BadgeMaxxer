@@ -123,7 +123,7 @@ secret store: could not read from the desktop keyring (locked, no session or sec
 
 A warning that comes up while BadgeMaxxer loads your saved logins is shown again under the banner as `! startup · ...`. On a server without a desktop, plain text with mode 0600 is normal.
 
-The streamer saves a token of its own only when it had to ask you for one (see [Over SSH](#over-ssh)): `~/BadgeMaxxer/Streamer/streamertoken2.json`, always plain text with mode 0600.
+Accounts you add in the streamer's own account list are kept in `~/BadgeMaxxer/Streamer/accounts/`, the same way as BadgeMaxxer's login. Only when that list cannot open and the streamer asks for the token itself, it saves it in `~/BadgeMaxxer/Streamer/streamertoken2.json`, always plain text with mode 0600.
 
 ### Clipboard
 
@@ -156,7 +156,7 @@ curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/downloa
 
   Installing system packages: python3-venv ffmpeg ...
   System packages installed: python3-venv ffmpeg
-  Release v1.4.3, fetching SHA256SUMS ...
+  Release v1.4.4, fetching SHA256SUMS ...
   Fetching BadgeMaxxer.py ....
   Verified BadgeMaxxer.py (sha256 897e316b6811d531...)
   ...
@@ -200,7 +200,7 @@ less install.sh
 sh install.sh
 ```
 
-To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.4.3 sh install.sh`.
+To install one exact version, put `BADGEMAXXER_TAG=` and a tag from the Releases page in front, for example `BADGEMAXXER_TAG=v1.4.4 sh install.sh`.
 
 ## First start
 
@@ -291,7 +291,7 @@ If Discord rejects the token here (`Discord rejected the account token (HTTP 401
 | Inspect Discord Profile & Badges | Shows the account's name, ID and badges |
 | Manage Accounts > Switch Account | Use another saved account |
 | Manage Accounts > Add Another Account | Log in with another Discord account and save it |
-| Manage Accounts > Forget Account | Remove a saved account with its stored token and its Mobile Stand-ins progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
+| Manage Accounts > Forget Account | Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress (`No, keep it` is preselected). An account the [server mode](server.md#several-accounts) streams with has to be removed there first |
 | Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie |
 | Manage Accounts > Configure Executable Fingerprint | Windows only, on Linux it says `Fingerprint generation requires Windows OS.` |
 | Exit | Quit (Esc or q in the main menu does the same) |
@@ -710,11 +710,11 @@ tmux attach
 Without tmux, BadgeMaxxer prints the command instead:
 
 ```text
-! streamer · run it in another terminal, it asks for this account's token once: cd "/home/you/BadgeMaxxer/Streamer" && /usr/bin/node Streamer.js --expect 123456789012345678 --mode 4 --channel auto
+! streamer · run it in another terminal, pick this account there once: cd "/home/you/BadgeMaxxer/Streamer" && /usr/bin/node Streamer.js --expect 123456789012345678 --mode 4 --channel auto
 · Tip: start BadgeMaxxer inside tmux and it opens the streamer in a new tmux window by itself.
 ```
 
-Open a second SSH session and paste that line. The streamer asks `token of the account that streams: ` once, paste the token of the account BadgeMaxxer uses (it is saved in `Streamer/streamertoken2.json`). It stops when that SSH session closes, so tmux is the better way.
+Open a second SSH session and paste that line. The streamer shows `Who is streaming today?` once, pick the account BadgeMaxxer uses. It stops when that SSH session closes, so tmux is the better way.
 
 Also over SSH: the GitHub login page and the help server captcha do not open, see [First start](#first-start). The keyring is usually not reachable, so the secrets are saved in plain text with mode 0600 ([Keyring](#keyring)).
 
@@ -730,7 +730,7 @@ The Watcher sits on an alt account in the voice channel and watches your stream,
 ✓ watcher · opened in a new Konsole tab, it asks for an ALT account token there once, the alt is the one that watches (hidden, saved to Watcher/watcher_session.json)
 ```
 
-4. In the Watcher window, paste the **alt** account's token at `Alt account token: `. It is saved (see [Keyring](#keyring)) and not asked again.
+4. In the Watcher window, type `2` at `Choice [1/2]:` (`1` logs in with the alt's email and password instead), then paste the **alt** account's token at `Alt account token: `. It is saved (see [Keyring](#keyring)) and not asked again.
 5. To stop it, press Ctrl+C in its window, then Enter. On Linux, closing the window does the same and leaves the voice channel cleanly.
 
 A second **Start Watcher** while one runs says `The watcher is already running in another window.`
@@ -819,7 +819,7 @@ More problems and fixes for all systems: [Troubleshooting](troubleshooting.md).
 `Could not load release checksums, nothing was installed: could not find the latest release on github.com. ...`: the installer could not reach GitHub. Check your internet connection and run the install command again. If it keeps failing, name the version yourself. Take the newest tag from https://github.com/ItzMeShadow999/BadgeMaxxer/releases, for example:
 
 ```sh
-curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.3 sh
+curl -fsSL https://github.com/ItzMeShadow999/BadgeMaxxer/releases/latest/download/install.sh | BADGEMAXXER_TAG=v1.4.4 sh
 ```
 
 `Could not install <file> : download failed` or `... checksum mismatch ...` means a file did not arrive or arrived broken. Nothing was changed, run the install command again.

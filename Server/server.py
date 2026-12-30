@@ -1404,6 +1404,11 @@ def delete_workspace() -> str:
             if slot != bm.PRIMARY_STATE_PATH:
                 for name in bm.SECRET_FIELDS:
                     bm.secret_store.discard(name, slot.stem)
+        for sub, prefix in (("Streamer", "streamer"), ("GameTime", "gametime")):
+            for path in (folder / sub / "accounts").glob("*.json"):
+                if path.stem.isdigit():
+                    bm.secret_store.discard("token", f"{prefix}_{path.stem}")
+        bm.secret_store.discard("token", "StandInsTermuxToken")
     except Exception:
         pass
     try:
@@ -2337,11 +2342,14 @@ def streamer_status(started: float, unit: str) -> tuple[str, list[str]]:
         if not found:
             continue
         counted = re.search(r"(\d+h?:\d\dm?:\d\ds?) counted", msg)
-        rnd = re.search(r"round ([\d.]+)/(\d+)h", msg)
-        extra = []
-        if counted or rnd:
-            extra.append("Counted: " + " · ".join(
-                ([f"{counted.group(1)} this run"] if counted else []) + ([f"round {rnd.group(1)} of {rnd.group(2)}h"] if rnd else [])))
+        cap = re.search(r"cap ([\d.]+)/([\d.]+)h \(round ([\d.]+)h \+ cut ([\d.]+)h\)", msg)
+        rnd = None if cap else re.search(r"round ([\d.]+)/([\d.]+)h", msg)
+        parts = [f"{counted.group(1)} this run"] if counted else []
+        if cap:
+            parts.append(f"cap {cap.group(1)} of {cap.group(2)}h (round {cap.group(3)}h + cut {cap.group(4)}h)")
+        elif rnd:
+            parts.append(f"round {rnd.group(1)} of {rnd.group(2)}h")
+        extra = ["Counted: " + " · ".join(parts)] if parts else []
         viewers, back_in, back_at = found.group(1), found.group(2), found.group(3)
         if viewers is not None and int(viewers) > 0:
             return "live", [f"Streamer: LIVE, {viewers} viewer{'' if viewers == '1' else 's'}", *extra]

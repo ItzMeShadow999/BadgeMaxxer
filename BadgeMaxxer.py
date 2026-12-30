@@ -379,10 +379,10 @@ MENU_ITEM_COLORS = {
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
     FORGET_ACCOUNT_MENU: "38;2;255;107;107",
     INSPECT_MENU: "38;2;88;101;242",
-    ORB_VOID_MENU: "38;2;186;104;255",      
-    CREDENTIALS_MENU: "38;2;255;159;67",  
-    FINGERPRINT_MENU: "38;2;46;196;182",  
-    EXIT_MENU: "91",                      
+    ORB_VOID_MENU: "38;2;186;104;255",
+    CREDENTIALS_MENU: "38;2;255;159;67",
+    FINGERPRINT_MENU: "38;2;46;196;182",
+    EXIT_MENU: "91",
 }
 GOLD_DIM = "\x1b[38;2;201;164;14m"
 GOLD_STOPS = ((237, 203, 64), (201, 164, 14))
@@ -995,8 +995,6 @@ def orb_void_paint(line: str, text: str, number: str) -> str:
         word = match.group()
         if word in colors:
             return orb_void_gradient(word, colors[word]) + text
-        if word[0].isdigit():
-            return number + word + text
         return number + word + text
 
     pattern = "|".join(colors) + r"|Recommended:|\d+(?:,\d{3})*"
@@ -3675,6 +3673,14 @@ def account_slots() -> list[Path]:
     return slots
 
 
+def _stored_fields(path: Path) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items() if isinstance(v, str)} if isinstance(data, dict) else {}
+
+
 def read_slot_token(path: Path) -> str:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -3803,7 +3809,7 @@ class ApplicationController:
                     starred, st = check_star(token)
                     if st != 401:
                         break
-                elif rst == 0 or rst >= 500:
+                elif rst in (0, 403, 429) or rst >= 500:
                     st = rst
                     break
             self.state.github_token = ""
@@ -4083,7 +4089,7 @@ class ApplicationController:
         T = self.terminal
         T.display_header()
         T.log(f"{T.COLOR_PRIMARY}{FORGET_ACCOUNT_MENU}{T.COLOR_RESET}")
-        T.log(f"{T.COLOR_MUTED}Removes the chosen saved account, its stored token/secrets, and its mobile Stand-in state.{T.COLOR_RESET}")
+        T.log(f"{T.COLOR_MUTED}Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress.{T.COLOR_RESET}")
         T.log("checking your accounts...")
         accounts = list_accounts(self._account_props())
         if not accounts:
@@ -4103,7 +4109,7 @@ class ApplicationController:
             T.warning("account", f"the server mode streams with {title}, remove it there first: badgemaxxer remove-account {acc['id']}")
             self._pause()
             return
-        if arrow_menu(f"Forget {title}?", ["No, keep it", f"Yes, forget {title}"]) != 1:
+        if arrow_menu(f"Forget {title} everywhere (BadgeMaxxer, Streamer, Game Time)?", ["No, keep it", f"Yes, forget {title}"]) != 1:
             return
         print()
         sid = acc["id"]
@@ -4116,10 +4122,11 @@ class ApplicationController:
 
         for path in matching_slots:
             slot = "" if path == PRIMARY_STATE_PATH else path.stem
+            stored = _stored_fields(path)
             for key in SECRET_FIELDS:
-                if key in ("github_token", "github_refresh_token") and was_current and len(accounts) == 1:
+                if key in ("github_token", "github_refresh_token") and was_current and len(accounts) == 1 and not slot:
                     continue
-                if secret_store.discard(key, slot) is False:
+                if secret_store.discard(key, slot) is False and secret_store.is_protected(stored.get(key, "")):
                     keyring_failed.append(f"{key} ({slot or 'main'})")
             try:
                 path.unlink()
@@ -4135,7 +4142,7 @@ class ApplicationController:
                     if isinstance(stored, str) and stored:
                         raw = secret_store.reveal("token", stored) if secret_store.is_protected(stored) else stored
                         if extract_account_snowflake(raw) == sid:
-                            if secret_store.discard("token", "StandInsTermuxToken") is False:
+                            if secret_store.discard("token", "StandInsTermuxToken") is False and secret_store.is_protected(stored):
                                 keyring_failed.append("StandInsTermuxToken")
                             legacy_gt.unlink()
                 except Exception:
@@ -4145,8 +4152,14 @@ class ApplicationController:
                 mobile_state.unlink()
             except OSError:
                 pass
+            if extract_account_snowflake(str(_stored_fields(STREAMER_DIR / "streamertoken2.json").get("token", ""))) == sid:
+                try:
+                    (STREAMER_DIR / "streamertoken2.json").unlink()
+                except OSError:
+                    pass
             for slot_dir, prefix in ((STREAMER_DIR / "accounts", "streamer"), (GAMETIME_DIR / "accounts", "gametime")):
-                if secret_store.discard("token", f"{prefix}_{sid}") is False:
+                stored_tok = _stored_fields(slot_dir / f"{sid}.json").get("token", "")
+                if secret_store.discard("token", f"{prefix}_{sid}") is False and secret_store.is_protected(stored_tok):
                     keyring_failed.append(f"{prefix}_{sid}")
                 for suffix in (".json", ".state.json"):
                     try:
@@ -5177,7 +5190,7 @@ class ApplicationController:
         terminal = None
         ffmpeg = os.environ.get("FFMPEG_PATH")
         env = f"env FFMPEG_PATH={shlex.quote(ffmpeg)} " if ffmpeg else ""
-        manual = f"run it in another terminal, it asks for this account's token once: cd \"{STREAMER_DIR}\" && {env}{shlex.quote(node)} Streamer.js {' '.join(cmd[2:])}".rstrip()
+        manual = f"run it in another terminal, pick this account there once: cd \"{STREAMER_DIR}\" && {env}{shlex.quote(node)} Streamer.js {' '.join(cmd[2:])}".rstrip()
         if os.name != "nt":
             terminal = find_terminal_posix()
             if not terminal:
@@ -5350,7 +5363,7 @@ class ApplicationController:
             return
         thrown = None
         try:
-            for row_id, _, value in badge_progress(self._fetch_badges(props), (ORB_VOID_BADGE_ID,)):
+            for _, _, value in badge_progress(self._fetch_badges(props), (ORB_VOID_BADGE_ID,)):
                 if value is not None:
                     thrown = int(value)
         except Exception:
@@ -5406,7 +5419,7 @@ class ApplicationController:
                 break
             T.failure("Orb Void", "Enter a positive whole number.")
         print()
-        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Yes, send", "Cancel"]) != 0:
+        if arrow_menu(f"Throw {amount:,} orbs into the Void?", ["Cancel", "Yes, send"]) != 1:
             T.log("Cancelled.")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
@@ -5446,6 +5459,7 @@ class ApplicationController:
             body_text = exc.read().decode("utf-8", errors="replace")
         except Exception as exc:
             T.failure("Orb Void", f"Request failed: {exc}")
+            T.log(f"{T.COLOR_MUTED}The orbs may have been sent anyway, check your balance before you try again.{T.COLOR_RESET}")
             input(f"\n  {T.COLOR_PRIMARY}›{T.COLOR_RESET} Press enter to return")
             return
         detail = ""

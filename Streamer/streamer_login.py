@@ -152,7 +152,7 @@ def masked_input(prompt: str) -> str:
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd)
+        tty.setraw(fd, termios.TCSANOW)
         while True:
             raw = os.read(fd, 1)
             if not raw:
@@ -218,7 +218,7 @@ def read_key() -> str:
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     try:
-        tty.setraw(fd)
+        tty.setraw(fd, termios.TCSANOW)
         raw = os.read(fd, 1)
         if raw and raw[0] >= 0xC0:
             need = 1 if raw[0] < 0xE0 else 2 if raw[0] < 0xF0 else 3
@@ -267,6 +267,9 @@ def _fit_line(text: str, width: int) -> str:
     return "".join(out)
 
 
+_HEADER_DRAWN = False
+
+
 def draw_header(subtitle: str = "") -> None:
     if not sys.stdout.isatty():
         print("BadgeMaxxer · Streamer")
@@ -279,7 +282,10 @@ def draw_header(subtitle: str = "") -> None:
         room = max(0, w - 26)
         if room > 3:
             title += f"  \x1b[90m·  {_fit_line(subtitle, room)}{ANSI_RESET}"
-    sys.stdout.write(f"\x1b[r\x1b[2J\x1b[3J\x1b[H{bar}\n  {title}\n{bar}\n\n")
+    global _HEADER_DRAWN
+    clear = "" if _HEADER_DRAWN else "\x1b[r\x1b[2J\x1b[3J\x1b[H"
+    _HEADER_DRAWN = True
+    sys.stdout.write(f"{clear}{'' if clear else chr(10)}{bar}\n  {title}\n{bar}\n\n")
     sys.stdout.flush()
 
 
@@ -491,13 +497,19 @@ def solve_captcha_locally(sitekey: str, rqdata: str, terminal, timeout: float = 
     except Exception:
         opened = False
     where = "opened in your browser" if opened else "open it in a browser on this device"
-    terminal.log(f"Captcha page: {url} ({where}, waiting up to {int(timeout)}s)")
+    terminal.log(f"Captcha page: {url} ({where}, waiting up to {int(timeout)}s, Ctrl+C stops waiting)")
+    if not opened:
+        terminal.log(f"Over SSH, forward the port first (ssh -L {port}:127.0.0.1:{port} ...) and open the page on your computer, or stop waiting and paste a token.")
     deadline = time.time() + timeout
-    while time.time() < deadline and not result.get("token"):
+    try:
+        while time.time() < deadline and not result.get("token"):
+            time.sleep(0.3)
         time.sleep(0.3)
-    time.sleep(0.3)
-    server.shutdown()
-    server.server_close()
+    except KeyboardInterrupt:
+        terminal.log("Stopped waiting for the captcha.")
+    finally:
+        server.shutdown()
+        server.server_close()
     return result.get("token", "")
 
 
@@ -782,7 +794,7 @@ def account_title(acc: dict[str, Any]) -> str:
 
 
 def _write_token_out(out_path: Path, token: str) -> None:
-    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    fd = os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         fh.write(token)
 
@@ -822,7 +834,7 @@ def ask_email_login(props_b64: str, T: _Terminal) -> str:
             password = masked_input(f"  {T.COLOR_MUTED}password:{T.COLOR_RESET} ")
             if not password:
                 return ""
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return ""
         cookie = fetch_base_cookies()
         T.log("logging in...")
@@ -835,7 +847,7 @@ def ask_email_login(props_b64: str, T: _Terminal) -> str:
             if exc.captcha:
                 raise
             return ""
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return ""
         finally:
             password = ""
@@ -871,7 +883,7 @@ def ask_token_value(props_b64: str, T: _Terminal, token_first: bool = False) -> 
     for _ in range(3):
         try:
             raw = masked_input(f"  {T.COLOR_MUTED}token:{T.COLOR_RESET} ")
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return ""
         if not raw.strip():
             return ""
@@ -896,6 +908,9 @@ def add_and_save_account(props_b64: str, T: _Terminal, current_id: str = "") -> 
         T.failure("token", "No token entered, nothing was added.")
         return None
     sid = extract_account_snowflake(token)
+    if current_id and sid != current_id:
+        T.failure("token", f"That token belongs to another account (ID {sid}), nothing was changed.")
+        return None
     T.log("checking the token...")
     name, problem = fetch_account_name(token, props_b64)
     if problem == "token rejected":
@@ -935,30 +950,56 @@ def server_mode_accounts() -> set[str]:
     return {str(a["id"]) for a in accounts if isinstance(a, dict) and a.get("id")}
 
 
+GITHUB_FIELDS = ("github_user", "github_token", "github_refresh_token")
+STREAMER_TOKEN_FILE = STREAMER_DIR / "streamertoken2.json"
+
+
+def _discard(ss, name: str, slot: str, stored: str, label: str, warnings: list[str]) -> None:
+    if ss and ss.discard(name, slot) is False and ss.is_protected(stored):
+        warnings.append(f"could not clear keyring entry {label} (keyring locked?)")
+
+
+def _keep_github_only(path: Path) -> None:
+    data = read_slot(path)
+    kept = {k: data[k] for k in GITHUB_FIELDS if isinstance(data.get(k), str) and data[k]}
+    if not kept.get("github_token"):
+        _unlink_if_exists(path)
+        return
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(kept, indent=2))
+        os.replace(tmp, path)
+    except OSError:
+        _unlink_if_exists(tmp)
+        _unlink_if_exists(path)
+
+
+def _drop_streamer_token(sid: str = "") -> None:
+    if not sid or extract_account_snowflake(str(read_slot(STREAMER_TOKEN_FILE).get("token") or "")) == sid:
+        _unlink_if_exists(STREAMER_TOKEN_FILE)
+
+
 def _forget_account_everywhere(sid: str) -> list[str]:
     warnings: list[str] = []
     ss = _load_secret_store()
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "github_refresh_token", "fingerprint")
     # 1. Streamer slot + keyring
-    if ss and ss.discard("token", f"streamer_{sid}") is False:
-        warnings.append(f"could not clear keyring entry streamer_{sid} (keyring locked?)")
-    _unlink_if_exists(ACCOUNTS_DIR / f"{sid}.json")
+    own = ACCOUNTS_DIR / f"{sid}.json"
+    _discard(ss, "token", f"streamer_{sid}", str(read_slot(own).get("token") or ""), f"streamer_{sid}", warnings)
+    _unlink_if_exists(own)
     _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
+    _drop_streamer_token(sid)
     # 2. BadgeMaxxer main session.json / accounts/<sid>.json + keyring
     main_slots = shared_main_slots()
     for main_path in main_slots:
         tok = read_slot_token(main_path)
         msid = extract_account_snowflake(tok)
+        stored = read_slot(main_path)
         if not tok:
-            raw_id = ""
-            stored_tok = ""
-            try:
-                raw_data = json.loads(main_path.read_text(encoding="utf-8"))
-                if isinstance(raw_data, dict):
-                    raw_id = str(raw_data.get("id") or raw_data.get("user_id") or "")
-                    stored_tok = str(raw_data.get("token") or "")
-            except (OSError, ValueError):
-                pass
+            raw_id = str(stored.get("id") or stored.get("user_id") or "")
+            stored_tok = str(stored.get("token") or "")
             if raw_id:
                 msid = raw_id
             elif main_path == MAIN_SESSION_FILE and ss and stored_tok and ss.is_protected(stored_tok):
@@ -969,23 +1010,24 @@ def _forget_account_everywhere(sid: str) -> list[str]:
         if msid != sid:
             continue
         slot = "" if main_path == MAIN_SESSION_FILE else main_path.stem
-        if ss:
-            for k in secret_fields:
-                if ss.discard(k, slot) is False:
-                    warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
-        _unlink_if_exists(main_path)
+        for k in secret_fields:
+            if main_path == MAIN_SESSION_FILE and k in GITHUB_FIELDS:
+                continue
+            _discard(ss, k, slot, str(stored.get(k) or ""), k, warnings)
+        if main_path == MAIN_SESSION_FILE:
+            _keep_github_only(main_path)
+        else:
+            _unlink_if_exists(main_path)
     _clear_last_if_matches(MAIN_ACCOUNTS_DIR / ".last", sid)
     # 3. GameTime slots + state files + keyring
     gt_dir = REPO_ROOT / "GameTime"
     gt_accounts = gt_dir / "accounts"
-    if ss and ss.discard("token", f"gametime_{sid}") is False:
-        warnings.append(f"could not clear keyring entry gametime_{sid} (keyring locked?)")
+    _discard(ss, "token", f"gametime_{sid}", str(read_slot(gt_accounts / f"{sid}.json").get("token") or ""), f"gametime_{sid}", warnings)
     legacy_gt = gt_dir / "StandInsTermuxToken.json"
     if legacy_gt.is_file():
         ltok = read_slot_token(legacy_gt)
         if extract_account_snowflake(ltok) == sid:
-            if ss and ss.discard("token", "StandInsTermuxToken") is False:
-                warnings.append("could not clear keyring entry StandInsTermuxToken (keyring locked?)")
+            _discard(ss, "token", "StandInsTermuxToken", str(read_slot(legacy_gt).get("token") or ""), "StandInsTermuxToken", warnings)
             _unlink_if_exists(legacy_gt)
     _unlink_if_exists(gt_accounts / f"{sid}.json")
     _unlink_if_exists(gt_accounts / f"{sid}.state.json")
@@ -1000,17 +1042,16 @@ def forget_all_accounts_everywhere() -> list[str]:
     secret_fields = ("token", "cookie", "analytics_token", "github_token", "github_refresh_token", "fingerprint")
     # Streamer
     for p in account_slots():
-        if ss and ss.discard("token", f"streamer_{p.stem}") is False:
-            warnings.append(f"could not clear keyring entry streamer_{p.stem} (keyring locked?)")
+        _discard(ss, "token", f"streamer_{p.stem}", str(read_slot(p).get("token") or ""), f"streamer_{p.stem}", warnings)
         _unlink_if_exists(p)
     _unlink_if_exists(LAST_ACCOUNT_FILE)
+    _drop_streamer_token()
     # BadgeMaxxer main
     for p in shared_main_slots():
         slot = "" if p == MAIN_SESSION_FILE else p.stem
-        if ss:
-            for k in secret_fields:
-                if ss.discard(k, slot) is False:
-                    warnings.append(f"could not clear keyring entry {k} (keyring locked?)")
+        stored = read_slot(p)
+        for k in secret_fields:
+            _discard(ss, k, slot, str(stored.get(k) or ""), k, warnings)
         _unlink_if_exists(p)
     _unlink_if_exists(MAIN_ACCOUNTS_DIR / ".last")
     # GameTime
@@ -1018,14 +1059,14 @@ def forget_all_accounts_everywhere() -> list[str]:
     gt_accounts = gt_dir / "accounts"
     try:
         for p in gt_accounts.glob("*.json"):
-            if ss and not p.name.endswith(".state.json") and ss.discard("token", f"gametime_{p.stem}") is False:
-                warnings.append(f"could not clear keyring entry gametime_{p.stem} (keyring locked?)")
+            if not p.name.endswith(".state.json"):
+                _discard(ss, "token", f"gametime_{p.stem}", str(read_slot(p).get("token") or ""), f"gametime_{p.stem}", warnings)
             _unlink_if_exists(p)
     except OSError:
         pass
-    if ss and ss.discard("token", "StandInsTermuxToken") is False:
-        warnings.append("could not clear keyring entry StandInsTermuxToken (keyring locked?)")
-    _unlink_if_exists(gt_dir / "StandInsTermuxToken.json")
+    legacy_gt = gt_dir / "StandInsTermuxToken.json"
+    _discard(ss, "token", "StandInsTermuxToken", str(read_slot(legacy_gt).get("token") or ""), "StandInsTermuxToken", warnings)
+    _unlink_if_exists(legacy_gt)
     try:
         for p in gt_dir.glob("gametime_mobile_*.json"):
             _unlink_if_exists(p)
@@ -1145,25 +1186,95 @@ def select_account_flow(props_b64: str, T: _Terminal) -> dict[str, Any] | None:
                 return chosen
 
 
+def import_legacy_token() -> None:
+    # a token typed at the old token question becomes a saved account
+    tok, _ = clean_token(str(read_slot(STREAMER_TOKEN_FILE).get("token") or ""))
+    sid = extract_account_snowflake(tok)
+    if not tok or not sid.isdigit():
+        return
+    target = ACCOUNTS_DIR / f"{sid}.json"
+    if read_slot_token(target) != tok:
+        try:
+            write_slot(sid, tok, str(read_slot(target).get("name") or ""))
+        except OSError:
+            return
+    if not read_last_account():
+        write_last_account(sid)
+    _unlink_if_exists(STREAMER_TOKEN_FILE)
+
+
+def drop_rejected(token: str, T: _Terminal) -> None:
+    sid = extract_account_snowflake(token)
+    path = ACCOUNTS_DIR / f"{sid}.json"
+    # a slot that was refreshed in the meantime holds another token and stays
+    if not sid.isdigit() or not token or read_slot_token(path) != token:
+        return
+    warnings: list[str] = []
+    _discard(_load_secret_store(), "token", f"streamer_{sid}", str(read_slot(path).get("token") or ""), f"streamer_{sid}", warnings)
+    for msg in warnings:
+        T.warning("account", msg)
+    _unlink_if_exists(path)
+    _clear_last_if_matches(LAST_ACCOUNT_FILE, sid)
+
+
+def last_account() -> dict[str, Any] | None:
+    sid = read_last_account()
+    if not sid:
+        return None
+    for path in [ACCOUNTS_DIR / f"{sid}.json", *shared_main_slots()]:
+        tok = read_slot_token(path)
+        if tok and extract_account_snowflake(tok) == sid:
+            return {"id": sid, "token": tok}
+    return None
+
+
+EXIT_CANCELLED, EXIT_FAILED, EXIT_NO_LAST = 4, 3, 5
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Discord login & multi-account helper for Streamer.js")
     parser.add_argument("--out", help="File path to write the selected token to")
     parser.add_argument("--manage", action="store_true", help="Open Manage Accounts directly")
+    parser.add_argument("--last", action="store_true", help="Write the token of the last used account without asking")
+    parser.add_argument("--drop", action="store_true", help="Forget the saved account whose token (read from stdin) Discord rejected")
+    parser.add_argument("--keep-screen", action="store_true", help="Do not clear the screen, the messages above it still matter")
     args = parser.parse_args()
+    global _HEADER_DRAWN
+    _HEADER_DRAWN = _HEADER_DRAWN or args.keep_screen
 
     T = _Terminal()
-    props_b64, _ = assemble_super_properties(str(uuid.uuid4()), str(uuid.uuid4()))
+    if args.drop:
+        drop_rejected(sys.stdin.readline().strip(), T)
+        return 0
+    try:
+        import_legacy_token()
+    except Exception:
+        pass
+    if args.last:
+        chosen = last_account()
+        if not chosen:
+            return EXIT_NO_LAST
+        if args.out:
+            _write_token_out(Path(args.out), chosen["token"])
+        return 0
 
+    props_b64, _ = assemble_super_properties(str(uuid.uuid4()), str(uuid.uuid4()))
     try:
         if args.manage and not args.out:
             manage_accounts_flow(props_b64, T)
             return 0
-        chosen = manage_accounts_flow(props_b64, T) if args.manage else select_account_flow(props_b64, T)
+        chosen = manage_accounts_flow(props_b64, T) if args.manage else None
+        if not chosen:
+            chosen = select_account_flow(props_b64, T)
     except (EOFError, KeyboardInterrupt):
-        return 1
+        print()
+        return EXIT_CANCELLED
+    except Exception as exc:
+        T.failure("accounts", f"the account helper stopped: {exc}")
+        return EXIT_FAILED
 
     if not chosen or not chosen.get("token"):
-        return 1
+        return EXIT_CANCELLED
 
     write_last_account(chosen["id"])
     T.success("account", f"Using {account_title(chosen)}")

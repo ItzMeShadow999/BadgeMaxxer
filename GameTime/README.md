@@ -15,7 +15,7 @@ Created while it runs:
 - `gametime_auto.lock` keeps two Endpoint runs from overlapping
 - `gametime_mobile_<account ID>.json` progress of Mobile Stand-ins for each account, with the caches `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json`
 - `gametime_run.cmd` Windows only: a small starter that the daily task calls. Made when you set the task up, deleted by `--remove`
-- `GameTime/accounts/<id>.json`, `<id>.state.json`, and `.last` per-account Mobile Stand-ins slots, state, and last-used account
+- `accounts/<account ID>.json`, `accounts/<account ID>.state.json` and `accounts/.last` the accounts saved for Mobile Stand-ins started on their own, their progress, and the account used last time
 
 ## Endpoint run
 
@@ -35,7 +35,7 @@ Runs real stand-in games on the Discord desktop app of the same computer, so Dis
 
 ## Mobile Stand-ins
 
-Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Standalone multi-account support is available via `standins_login.py --pick` and `GameTime/accounts/`. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Started on its own with `node StandInsTermux.js`, it asks which saved account to use or lets you add one, the accounts are kept in `GameTime/accounts/`. A token an older version kept in `~/.toker-token-2` becomes a saved account at the next start and the file is deleted, its progress moves from `~/.toker-gametime2-state.json` to `accounts/<account ID>.state.json`. Started on its own it exits with 2 when Discord does not accept the token, 3 when no account was picked, 4 when Discord closed the connection for good (the reason is in the log), and 130 after Ctrl+C before it started playing. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
 
 ## Guides
 

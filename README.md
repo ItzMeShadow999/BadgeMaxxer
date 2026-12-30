@@ -147,6 +147,7 @@ Close BadgeMaxxer, the Watcher and the streamer, then run the install command ag
 - **Streaming**: real Go Live run by `Streamer/Streamer.js` (Node.js) in its own window. The stream shows a BadgeMaxxer card, or `Streamer/assets/video.mp4` with the card on top if you put a video there. The Streaming menu shows your Streaming tier and keeps the stream settings for the account: stream for a set time (to the next tier, until you stop it, or a number of minutes), or in rounds of hours on and a break (three fixed ones, or your own). The default is 10 hours on, 30 min break. The voice channel is Auto unless you enter a channel ID or link there or pick one of your servers. Start streaming opens the streamer with them. For a set time it first asks how long, the streamer itself asks nothing.
 - **Level up all**: asks for Game Variety and Streaming up front, then runs them in order. Streaming goes to the next tier with the break and the voice channel from the Streaming menu. Game Time is not part of it, run it from its own menu.
 - **Start Watcher**: opens the Watcher on a second account (an alt). It joins your stream's voice channel and watches the stream, so the hours count. While it watches, the alt shows the BadgeMaxxer bio and status, its own come back when the Watcher stops ([details](docs/streaming.md#the-alts-bio-and-status)).
+- **Void Badge**: throws Orbs into Discord's Void, for the Void badge. It shows your Orb balance first and sends only after a second question, where `Cancel` is preselected. Thrown Orbs cannot be recovered. If the request fails on the way, check your balance before you try again, the Orbs may have been sent anyway.
 - **Inspect Discord Profile & Badges**: lists the badges on your profile and your progress on the level badges.
 - **Tray icon (Linux desktops)**: while the main menu runs, an icon shows the account, whether its streamer runs and your badge progress, with **Stop stream** and **Quit BadgeMaxxer** in its menu. Set `BADGEMAXXER_NO_TRAY=1` to turn it off ([details](docs/linux.md#tray-icon)).
 - **Server mode (Linux)**: the streamer runs 24/7 on a server or VPS, see [Server mode](#server-mode-linux).
@@ -162,10 +163,11 @@ Move with the arrow keys (or k and j), Enter selects, Esc or q goes back (in the
 | Game Variety | Short sessions across many games |
 | Streaming | Settings and start for a headless Go Live in a voice channel |
 | Start Watcher | Opens the Watcher on an alt account in a new window or tab |
+| Void Badge | Throws Orbs into the Void for the Void badge. It shows your Orb balance, asks how many (a number or `all`), then asks again with `Cancel` preselected. Thrown Orbs cannot be recovered |
 | Inspect Discord Profile & Badges | Shows the badges on your profile |
 | Manage Accounts > Switch Account | Use another saved account |
 | Manage Accounts > Add Another Account | Log in with another Discord account and save it |
-| Manage Accounts > Forget Account | Removes a saved account with its stored token, its Mobile Stand-ins progress, and matching Streamer and GameTime slots/tokens (and guards legacy `StandInsTermuxToken.json`) |
+| Manage Accounts > Forget Account | Removes the chosen account everywhere: its BadgeMaxxer, Streamer and Game Time logins, their stored tokens and its Game Time progress. The GitHub login stays |
 | Manage Accounts > Refresh Credentials & Cookie | One menu: refresh with the current token and cookie, enter a new token, fetch the cookies again or paste a cookie, then it refreshes the analytics token |
 | Manage Accounts > Configure Executable Fingerprint | Optional, Windows only |
 | Exit | Quit, after a short closing animation ([skip it](docs/troubleshooting.md#closing-animation)) |
@@ -278,8 +280,8 @@ The installer pins to a release tag, downloads that release's `SHA256SUMS`, and 
 To pin an exact version, or to read the installer before running it:
 
 ```powershell
-$env:BADGEMAXXER_TAG = "v1.4.3"
-irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.ps1 -OutFile install.ps1
+$env:BADGEMAXXER_TAG = "v1.4.4"
+irm https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.4/install.ps1 -OutFile install.ps1
 notepad install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
@@ -291,9 +293,9 @@ Four more variables change how BadgeMaxxer behaves: `BADGEMAXXER_NO_AUTOFILL` an
 On Linux, macOS and Android:
 
 ```sh
-curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.3/install.sh
+curl -fsSLO https://github.com/ItzMeShadow999/BadgeMaxxer/releases/download/v1.4.4/install.sh
 less install.sh
-BADGEMAXXER_TAG=v1.4.3 sh install.sh
+BADGEMAXXER_TAG=v1.4.4 sh install.sh
 ```
 
 `install.sh` takes two options: `--server` sets up the [server mode](docs/server.md#install) instead of starting the main menu, `--no-start` only installs.
@@ -309,14 +311,14 @@ Installed:
 | `lib/tray.py`, `lib/icon.png` | Linux only: the tray icon of the main menu and of the server mode |
 | `lib/auto_install.py` | Installs Node.js and ffmpeg for Streaming when they are missing |
 | `GameTime/GameTime.py` | Game Time menu, Endpoint run and daily task. Also runs on its own with `--run`, `--install`, `--remove` and `--status` |
-| `GameTime/standins_login.py` | Discord login and multi-account manager for Stand-ins (`GameTime/accounts/<id>.json`) |
+| `GameTime/standins_login.py` | Discord login and account picker for Mobile Stand-ins started on their own (`GameTime/accounts/`) |
 | `GameTime/StandIns.py` | Game Time Stand-ins: real games on the Discord desktop app |
-| `GameTime/StandInsTermux.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu |
+| `GameTime/StandInsTermux.js` | Game Time Mobile Stand-ins (Node.js 22 or newer), started from the Game Time menu or on its own ([details](GameTime/README.md#mobile-stand-ins)) |
 | `Watcher/stream_watcher.py` | Watcher entry point, for an alt account |
 | `Watcher/watcher_voice.py` | Watcher voice websocket with UDP discovery and DAVE |
 | `Watcher/watcher_common.py` | Watcher constants, redacted debug log, token storage |
 | `Streamer/Streamer.js` | The Go Live streamer that Streaming opens in a new window |
-| `Streamer/streamer_login.py` | Discord login and multi-account manager for the streamer (`Streamer/accounts/<id>.json`) |
+| `Streamer/streamer_login.py` | Discord login and account picker for a streamer started by hand (`Streamer/accounts/`) |
 | `Streamer/package.json` | Node packages for the streamer, with exact versions |
 | `Server/server.py` | Linux only: the server mode, installed by `install.sh --server` ([guide](docs/server.md)) |
 | `requirements.txt` | Python packages: `websockets`, `davey`, `truststore`. Only in the repo, the installers install these themselves |
@@ -333,7 +335,8 @@ Created while it runs:
 | `.venv/` | Linux, macOS and Android: the virtual environment with the Python packages (made by `install.sh`) |
 | `GameTime/gametime_auto.json` | Progress of the Endpoint run for this install, created on its first run |
 | `GameTime/gametime_auto.lock` | Keeps two Endpoint runs from overlapping while one is active |
-| `GameTime/gametime_mobile_<account ID>.json` | Progress of Mobile Stand-ins for each account. `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json` next to it are caches of the games catalog and of Discord's client version. Per-account slots/state are also kept in `GameTime/accounts/<id>.json`, `<id>.state.json`, and `Streamer/accounts/<id>.json` |
+| `GameTime/gametime_mobile_<account ID>.json` | Progress of Mobile Stand-ins for each account. `gametime_mobile_catalog.json` and `gametime_mobile_desktop.json` next to it are caches of the games catalog and of Discord's client version |
+| `GameTime/accounts/<account ID>.json`, `<account ID>.state.json`, `.last` | Accounts saved for Mobile Stand-ins started on their own (`node StandInsTermux.js`), their progress, and the account used last time |
 | `GameTime/gametime_run.cmd` | Windows only: the small starter that the daily task calls. Made when you set the task up, deleted by `--remove` |
 | `lib/stubs/` | Temporary folders for Game Time stand-ins (in `~/Downloads` if `lib/` cannot be written) |
 | `lib/badgemaxxer_stub_<hash>.exe` | Windows only: the small stand-in program that Stand-ins builds on first use with .NET's `csc.exe` |
@@ -344,7 +347,8 @@ Created while it runs:
 | `Watcher/Restore-profile.py` | Puts a saved bio and status back by hand after a crash. Deletes itself when no backup is left |
 | `Streamer/node_modules/`, `Streamer/package-lock.json` | The streamer's npm packages, installed on the first Streaming start |
 | `Streamer/streamertoken_handoff.json` | BadgeMaxxer's token for the streamer, for two minutes at most (see Notes) |
-| `Streamer/streamertoken2.json` | Account token for the streamer, only when the streamer asked for it (see Notes) |
+| `Streamer/accounts/<account ID>.json`, `.last` | Accounts added in the streamer's own account list, and the account used last time (see Notes) |
+| `Streamer/streamertoken2.json` | Account token for the streamer, only when its account list could not open and it asked for the token (see Notes) |
 | `Streamer/streamer_stats.json` | Hours and sessions streamed, shown in the main menu and used by Streaming when Discord's badge progress cannot be read |
 | `Streamer/streamer_debug.log` | Everything the streamer logs, also the technical lines, without tokens (`.1` holds the previous 5 MB) |
 | `Streamer/assets/video.mp4` | Optional, you put it there: a video that loops under the BadgeMaxxer card |
@@ -355,7 +359,7 @@ Everything in this table is in `.gitignore`. Some of these files hold tokens: ne
 
 - `session.json` and `Watcher/watcher_session.json` keep the Discord tokens, cookie, analytics token, GitHub token and fingerprint encrypted with Windows DPAPI (tied to your Windows user) or in the Linux desktop keyring (needs `secret-tool` from libsecret). On Windows the files are also locked to your user with an ACL. Without `secret-tool` on Linux, and always on macOS and Android, they are stored in plaintext with mode 0600 and a warning. Old plaintext files are migrated on the next start. This does not stop a program already running as you from asking for the secrets.
 - The GitHub login is only used to check your star and follow, and requests no scopes (public read only). To revoke it, remove the app under GitHub Settings > Applications.
-- `Streamer/streamertoken2.json` holds the streamer's token in plaintext (mode 0600 on Linux and macOS, locked to your user on Windows). Streaming from BadgeMaxxer normally does not create it: BadgeMaxxer leaves its token in `Streamer/streamertoken_handoff.json`, which `Streamer.js` reads and deletes on start (BadgeMaxxer removes it after two minutes, or when it exits, if the streamer never started). If that hand-off is missing or its token is rejected, or you run the printed command yourself, the streamer asks for the token and saves it there.
+- `Streamer/streamertoken2.json` holds the streamer's token in plaintext (mode 0600 on Linux and macOS, locked to your user on Windows). Streaming from BadgeMaxxer normally does not create it: BadgeMaxxer leaves its token in `Streamer/streamertoken_handoff.json`, which `Streamer.js` reads and deletes on start (BadgeMaxxer removes it after two minutes, or when it exits, if the streamer never started). If that hand-off is missing or its token is rejected, or you run the printed command yourself, the streamer shows its account list instead. Accounts added there are kept in `Streamer/accounts/`, protected like `session.json`. Only when that list cannot open does the streamer ask for the token itself and save it in `Streamer/streamertoken2.json`, the next time the list opens it becomes a saved account and the file is deleted.
 - While BadgeMaxxer runs, the Discord desktop app on the same computer shows what it is doing in your Discord status (Rich Presence), but only when that app is logged into the same account as BadgeMaxxer. Otherwise BadgeMaxxer leaves your status alone.
 - On every start BadgeMaxxer checks your server list and joins the BadgeMaxxer help server if the account is not in it, the Watcher tries it once per account. Discord may want a captcha, which opens in your browser. Where no browser can open (SSH, Termux, proot-distro), they print the invite to join by hand and go on. BadgeMaxxer, the Watcher and the streamer fetch current Discord client properties from `cordapi.dolfi.es`.
 - `CERTIFICATE_VERIFY_FAILED` on Windows: open https://github.com once in your browser so Windows downloads the missing root certificate, run the installer again to get `truststore`, or turn off HTTPS scanning in your antivirus.

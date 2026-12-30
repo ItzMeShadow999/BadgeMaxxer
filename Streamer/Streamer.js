@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");                                
+const crypto = require("crypto");
 const readline = require("readline");
 const { spawn, execFile, execFileSync } = require("child_process");
 const { format } = require("util");
@@ -974,7 +974,6 @@ async function readBadge(token, ident) {
 
 const newLedger = saved => ({ countedSec: 0, inflightSec: 0, lastBadge: null, ...(saved || {}) });
 const commitLive = (L, sec) => { if (sec > 0) { const c = Math.min(sec, L.carrySec || 0); L.carrySec = (L.carrySec || 0) - c; L.countedSec += sec - c; } L.inflightSec = 0; };
-const budgetSec = L => capSec() - L.countedSec;
 function badgeSeen(L, cur) {
   if (!Number.isFinite(cur)) return false;
   const changed = L.lastBadge !== null && cur !== L.lastBadge;
@@ -1084,6 +1083,7 @@ const loadStats = () => {
   }
 };
 let statBase = null;
+const sharedKey = k => /^(ledger|badge_)/.test(k);
 const saveStats = s => {
   const out = { ...s }, tmp = CONFIG.statsFile + "." + process.pid + ".tmp";
   try {
@@ -1093,8 +1093,8 @@ const saveStats = s => {
       if (cur) {
         out.totalHours = (cur.totalHours || 0) + ((s.totalHours || 0) - statBase.hours);
         out.sessions = (cur.sessions || 0) + ((s.sessions || 0) - statBase.sessions);
-        for (const k of Object.keys(out)) if (/^ledger/.test(k) && k !== statBase.key) delete out[k];
-        for (const k of Object.keys(cur)) if (/^ledger/.test(k) && k !== statBase.key && k !== statBase.took) out[k] = cur[k];
+        for (const k of Object.keys(out)) if (sharedKey(k) && !statBase.own.has(k)) delete out[k];
+        for (const k of Object.keys(cur)) if (sharedKey(k) && !statBase.own.has(k) && k !== statBase.took) out[k] = cur[k];
       }
     }
     fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
@@ -1129,50 +1129,54 @@ const findPython = () => {
     ? [["py", ["-3"]], ["python", []], ["python3", []]]
     : [["python3", []], ["python", []]];
   for (const [bin, pre] of tries) {
-    try { execFileSync(bin, [...pre, "--version"], { stdio: "ignore", timeout: 5000 }); return [bin, pre]; } catch {}
+    try { execFileSync(bin, [...pre, "-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"], { stdio: "ignore", timeout: 5000 }); return [bin, pre]; } catch {}
   }
   return null;
 };
-const runPythonLogin = (extraArgs = [], rlRef = null) => {
+// streamer_login.py exit codes: 0 token written, 4 cancelled, 5 no last account, anything else failed
+const runHelper = (extraArgs, opts = {}) => {
   const helper = path.join(__dirname, "streamer_login.py");
-  if (!fs.existsSync(helper)) { console.log("  streamer_login.py is missing next to Streamer.js"); return undefined; }
+  if (!fs.existsSync(helper)) return { failed: "streamer_login.py is missing next to Streamer.js" };
   const py = findPython();
-  if (!py) { console.log("  Python 3 not found"); return undefined; }
-  const tmp = path.join(require("os").tmpdir(), "streamer-login-" + crypto.randomBytes(6).toString("hex") + ".tok");
+  if (!py) return { failed: "Python 3.9 or newer was not found" };
+  const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "streamer-login-")), out = path.join(dir, "token");
+  // Ctrl+C reaches the helper too, the streamer has to outlive it to clean up and go on
+  const hold = () => {};
+  process.on("SIGINT", hold);
+  try {
+    const res = require("child_process").spawnSync(py[0], [...py[1], helper, "--out", out, ...extraArgs], { stdio: opts.stdio || "inherit", input: opts.input });
+    if (res.status === 4) return { cancelled: true };
+    if (res.status === 5) return {};
+    let tok = "";
+    try { tok = fs.readFileSync(out, "utf8").trim(); } catch {}
+    if (res.status === 0) return tok ? { token: tok } : {};
+    return { failed: `the account helper stopped (${res.signal || "exit code " + res.status})` };
+  } finally {
+    process.off("SIGINT", hold);
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
+  }
+};
+let helperBroken = false;
+// returns the token, null when cancelled, undefined when the helper could not help
+const runPythonLogin = (extraArgs = [], rlRef = null) => {
+  if (helperBroken) return undefined;
   const inp = process.stdin, keep = inp.listeners("keypress"), prevRaw = inp.isRaw;
   if (rlRef) rlRef.pause();
   for (const fn of keep) inp.off("keypress", fn);
   if (inp.isTTY) inp.setRawMode(false);
   try {
-    const res = require("child_process").spawnSync(py[0], [...py[1], helper, "--out", tmp, ...extraArgs], { stdio: "inherit" });
-    if (res.status !== 0 || !fs.existsSync(tmp)) return null;
-    const tok = fs.readFileSync(tmp, "utf8").trim();
-    return tok || null;
+    const r = runHelper(extraArgs);
+    if (r.cancelled) return null;
+    if (r.failed) { helperBroken = true; console.log(`  ${r.failed}, asking for the token here instead`); }
+    return r.token;
   } finally {
-    try { fs.unlinkSync(tmp); } catch {}
     for (const fn of keep) inp.on("keypress", fn);
     if (inp.isTTY) inp.setRawMode(!!prevRaw);
     if (rlRef) rlRef.resume();
   }
 };
-const forgetAccountByToken = tok => {
-  try {
-    const id = Buffer.from(String(tok || "").split(".")[0], "base64").toString("utf8");
-    if (!/^\d+$/.test(id)) return;
-    const py = findPython();
-    if (py) {
-      try {
-        const repoRoot = path.dirname(__dirname);
-        const code = "import sys; sys.path.insert(0, sys.argv[1]); from lib import secret_store; ok = secret_store.discard('token', sys.argv[2]); sys.exit(0 if ok else 1)";
-        const res = require("child_process").spawnSync(py[0], [...py[1], "-c", code, repoRoot, "streamer_" + id], { stdio: "ignore", timeout: 5000 });
-        if (res.status !== 0) console.log("  warning: could not clear keyring entry for streamer_" + id + " (keyring locked?)");
-      } catch {}
-    }
-    const accDir = path.join(__dirname, "accounts"), f = path.join(accDir, id + ".json"), last = path.join(accDir, ".last");
-    try { fs.unlinkSync(f); } catch {}
-    try { if (fs.readFileSync(last, "utf8").trim() === id) fs.unlinkSync(last); } catch {}
-  } catch {}
-};
+const lastAccountToken = () => runHelper(["--last"], { stdio: ["ignore", "ignore", "inherit"] }).token || null;
+const forgetAccountByToken = tok => { runHelper(["--drop"], { input: String(tok || "") + "\n", stdio: ["pipe", "inherit", "inherit"] }); };
 const takeHandoff = () => {
   try { return JSON.parse(fs.readFileSync(CONFIG.handoffFile, "utf8")).token || null; } catch { return null; }
   finally { try { fs.unlinkSync(CONFIG.handoffFile); } catch {} }
@@ -1251,7 +1255,7 @@ const asHours = a => { const n = Number(a.replace(/\s*h(ours?)?$/i, "")); return
 const asBreak = a => { const n = Number(a.replace(/\s*(mins?|m)$/i, "")); return a !== "" && Number.isFinite(n) && n >= 15 && n <= 525600 ? n : null; };
 const asMinutes = a => { a = a.replace(/[\s,_]/g, ""); const n = Number(a); return a !== "" && Number.isFinite(n) && n >= 0 && n <= 525600 ? n : null; };
 const OWN = CONFIG.modes.length + 2;
-const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--badge-base N] [--reset] [--debug]`;
+const USAGE = `usage: node Streamer.js [--mode 1-${OWN}] [--minutes N] [--break M] [--hours H] [--channel auto|id|link] [--badge-base N] [--accounts] [--expect ID] [--reset] [--debug]`;
 function readArgs() {
   const o = {}, a = process.argv.slice(2), takes = { mode: 1, minutes: 1, break: 1, hours: 1, channel: 1, expect: 1, "badge-base": 1, reset: 0, debug: 0, accounts: 0 };
   for (let i = 0; i < a.length; i++) {
@@ -1261,7 +1265,7 @@ function readArgs() {
     if (v === "" || /^--/.test(v)) return { error: `--${m[1]} needs a value` };
     o[m[1]] = v;
   }
-  const r = { reset: !!o.reset, debug: !!o.debug, expect: o.expect || "", badgeBase: null, mode: 0, minutes: null, brk: null, hours: null, channel: null };
+  const r = { reset: !!o.reset, debug: !!o.debug, accounts: !!o.accounts, expect: o.expect || "", badgeBase: null, mode: 0, minutes: null, brk: null, hours: null, channel: null };
   const bad = error => ({ error });
   if (r.expect && !/^\d+$/.test(r.expect)) return bad("--expect: use the numeric id of the account");
   if (o["badge-base"] !== undefined) { const nb = Number(o["badge-base"]); if (!Number.isFinite(nb) || nb < 0) return bad("--badge-base: enter a non-negative number"); r.badgeBase = nb; }
@@ -1429,9 +1433,11 @@ async function main() {
   const sendGw = payload => { try { client.ws.broadcast(payload); return true; } catch { return false; } };
 
   let handed = takeHandoff();
-  let token = handed || loadToken(), saved = !handed && !!token, loginFails = 0;
-  let pyArgs = process.argv.includes("--accounts") ? ["--manage"] : [];
-  if (process.stdin.isTTY && !handed && !ARGS.reset) {
+  let token = handed || loadToken(), saved = !handed && !!token, typed = false, loginFails = 0;
+  // started with --mode or without a terminal nobody may be there to pick, the last used account streams
+  if (!token && (ARGS.mode || !process.stdin.isTTY) && !ARGS.reset && !ARGS.accounts) token = lastAccountToken();
+  let pyArgs = ARGS.accounts ? ["--manage"] : [];
+  if (process.stdin.isTTY && !handed && !ARGS.reset && (!ARGS.mode || ARGS.accounts || !token)) {
     const got = runPythonLogin(pyArgs, rl);
     pyArgs = [];
     if (got === null) process.exit(0);
@@ -1441,13 +1447,14 @@ async function main() {
     while (!token) {
       if (ARGS.mode && !askToken) await quit("no working token, and with --mode the streamer does not ask for one. log in again in BadgeMaxxer and start Streaming there, or run node Streamer.js without --mode");
       if (process.stdin.isTTY) {
-        const got = runPythonLogin(pyArgs, rl);
+        const got = runPythonLogin([...pyArgs, "--keep-screen"], rl);
         pyArgs = [];
         if (got === null) process.exit(0);
         if (got) { token = got; saved = false; continue; }
       }
       token = (await ask(TOKEN_Q, true)).replace(/^["'`]+|["'`]+$/g, "");
       saved = false;
+      typed = true;
     }
     // the library retries an unreachable gateway forever, and a slow READY gives no sign of life, so only an opened socket tells them apart
     let slow, stuck, reached = false;
@@ -1464,23 +1471,26 @@ async function main() {
       if (handed) { handed = null; break; }
       if (expectId && client.user.id !== expectId) {
         console.log(`this ${saved ? "saved " : ""}token belongs to @${client.user.username}, BadgeMaxxer uses another account`);
-        if (!ARGS.mode || askToken) console.log("enter the token of the account BadgeMaxxer is logged in with");
+        if (!ARGS.mode || askToken) console.log("use the account BadgeMaxxer is logged in with");
         try { fs.unlinkSync(CONFIG.tokenFile); } catch {}
         try { client.destroy(); } catch {}
         client = new Client();
         token = null;
+        typed = false;
         continue;
       }
-      saveToken(token);
+      // only a token typed here is kept in streamertoken2.json, saved accounts stay in their protected slots
+      if (typed) saveToken(token);
       break;
     } catch (e) {
       say(31, "login failed:", e.message || e);
       if (/invalid|unauthor|401/i.test(String(e.message || e))) {
         if (handed) console.log(ARGS.mode && !askToken ? "BadgeMaxxer's token was rejected" : "BadgeMaxxer's token was rejected, enter the token here");
-        if (!handed) forgetAccountByToken(token);
+        if (!handed && !typed) forgetAccountByToken(token);
         if (saved) { try { fs.unlinkSync(CONFIG.tokenFile); } catch {} }
         handed = null;
         token = null;
+        typed = false;
         // a failed login destroys the client for good in the library
         client = new Client();
       } else if (e.code === "LOGIN_TIMEOUT" || ++loginFails >= 5) {
@@ -1543,7 +1553,7 @@ async function main() {
 
   const stats = loadStats();
   const oldKey = quickMode ? "ledgerQuick" : "ledger", ledgerKey = `${oldKey}_${client.user.id}`;
-  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, key: ledgerKey };
+  statBase = { hours: stats.totalHours || 0, sessions: stats.sessions || 0, own: new Set([ledgerKey]) };
   if (stats[oldKey] && !stats[ledgerKey]) {
     // the ledger had no account id before, the lock keeps two windows from both taking it over
     const lock = CONFIG.statsFile + ".lock", takeLock = () => fs.writeFileSync(lock, String(process.pid), { flag: "wx" });
@@ -1584,6 +1594,8 @@ async function main() {
   }
   const acctKey = `badge_${client.user.id}`;
   const acct = stats[acctKey] = { cutSec: 0, finishedSec: 0, badgeBase: null, badgeLow: null, sawFrac: false, ...(stats[acctKey] || {}) };
+  statBase.own.add(acctKey);
+  if (ledger.sawFrac) acct.sawFrac = true;
   if (ledger.inflightSec > 0) {
     log("ledger", `recovered ${fmtTimer(ledger.inflightSec)} from a run that did not shut down cleanly`);
     ledger.countedSec += ledger.inflightSec;
@@ -1594,26 +1606,36 @@ async function main() {
     if (!L || typeof L !== "object") return 0;
     const fly = Math.max(0, L.inflightSec || 0);
     if (fly > 0) { log("ledger", `recovered ${fmtTimer(fly)} from a run that did not shut down cleanly`); stats.totalHours = (stats.totalHours || 0) + fly / 3600; }
-    const left = Math.max(0, (L.countedSec || 0) + fly - (L.carrySec || 0));
-    L.countedSec = 0; L.inflightSec = 0; L.carrySec = 0;
+    const left = Math.max(0, (L.countedSec || 0) + fly - (L.carrySec || 0) - (L.shownSec || 0));
+    L.countedSec = 0; L.inflightSec = 0; L.carrySec = 0; L.shownSec = 0;
     acct.cutSec = (acct.cutSec || 0) + left;
     return left;
   };
   const otherLedgerKey = `${quickMode ? "ledger" : "ledgerQuick"}_${client.user.id}`;
+  const other = stats[otherLedgerKey];
+  // the other mode's window keeps its own round while it streams, folding it here would count those hours twice
+  const otherBusy = !!other && other.inflightSec > 0 && Date.now() - (other.inflightAt || 0) < staleMs && running(other.inflightPid);
+  if (otherBusy) log("ledger", "a streamer window in the other mode is streaming this account, its round stays there");
   const movedHere = foldLedger(ledger);
-  const movedOther = foldLedger(stats[otherLedgerKey]);
+  const movedOther = otherBusy ? 0 : foldLedger(other);
   if (movedHere + movedOther > 0) {
     log("cap", `from the last run: ${hrs(movedHere + movedOther)}h moved to cut (the badge has not shown them yet), the round starts at 0 · cut ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
   }
+  if (other && !otherBusy) statBase.own.add(otherLedgerKey);
   saveStats(stats);
-  let badgeBusy = false, badgeLogged = null, lastPollAt = 0, dropShown = null, seedApplied = false;
+  statBase.own.delete(otherLedgerKey);
+  let badgeBusy = false, badgeLogged = null, dropShown = null, seedApplied = false;
   let capLive = () => 0;
   const applyBadge = cur => {
     if (ARGS.badgeBase !== null && !seedApplied) {
       seedApplied = true;
-      acct.badgeBase = ARGS.badgeBase;
-      acct.badgeLow = null;
-      log("badge", `baseline forced to ${ARGS.badgeBase}h by --badge-base`);
+      if (acct.forcedBase === ARGS.badgeBase) log("badge", `--badge-base ${ARGS.badgeBase} was already applied before, ignored · pass another number to set the baseline again`);
+      else {
+        acct.forcedBase = ARGS.badgeBase;
+        acct.badgeBase = ARGS.badgeBase;
+        acct.badgeLow = null;
+        log("badge", `baseline forced to ${ARGS.badgeBase}h by --badge-base`);
+      }
     }
     if (!Number.isFinite(acct.badgeBase)) {
       acct.badgeBase = cur;
@@ -1637,24 +1659,41 @@ async function main() {
     acct.badgeLow = null;
     dropShown = null;
     const prev = acct.badgeBase;
-    const rise = (cur - prev) * 3600;
+    let rest = (cur - prev) * 3600;
     acct.badgeBase = cur;
-    const fin0 = acct.finishedSec || 0, cut0 = acct.cutSec || 0;
-    if (fin0 + cut0 <= 0) {
+    const fin0 = acct.finishedSec || 0, cut0 = acct.cutSec || 0, live = capLive();
+    const round0 = Math.max(0, (ledger.countedSec || 0) + live - (ledger.carrySec || 0) - (ledger.shownSec || 0));
+    if (fin0 + cut0 + round0 <= 0) {
       log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · nothing was waiting, new baseline`);
       return;
     }
-    const fromFin = Math.min(fin0, rise);
+    const fromFin = Math.min(fin0, rest);
     acct.finishedSec = fin0 - fromFin;
-    const fromCut = Math.min(cut0, rise - fromFin);
+    rest -= fromFin;
+    const fromCut = Math.min(cut0, rest);
     acct.cutSec = cut0 - fromCut;
+    rest -= fromCut;
     if (acct.finishedSec + acct.cutSec < (acct.sawFrac ? 300 : 3600)) { acct.finishedSec = 0; acct.cutSec = 0; }
-    log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · still waiting to show: ${hrs(acct.finishedSec)}h from finished rounds, ${hrs(acct.cutSec)}h from cuts · cap: ${hrs(acct.cutSec + ledger.countedSec + capLive())}h of ${CONFIG.maxSessionHours}h`);
+    let fromRound = 0;
+    if (rest > 0 && round0 > 0) {
+      if (quickMode) {
+        // a fixed rhythm keeps its round length, the shown part is taken off when the round ends
+        fromRound = Math.min(rest, round0);
+        ledger.shownSec = (ledger.shownSec || 0) + fromRound;
+      } else {
+        const take = Math.min(ledger.countedSec || 0, rest);
+        ledger.countedSec -= take;
+        const carry = Math.min(rest - take, Math.max(0, live - (ledger.carrySec || 0)));
+        ledger.carrySec = (ledger.carrySec || 0) + carry;
+        fromRound = take + carry;
+        if (take > 0 && ledger.countedSec < (acct.sawFrac ? 300 : 3600)) ledger.countedSec = 0;
+      }
+    }
+    log("badge", `${prev} -> ${cur} (+${+(cur - prev).toFixed(2)}h) · still waiting to show: ${hrs(acct.finishedSec)}h from finished rounds, ${hrs(acct.cutSec)}h from cuts${fromRound > 0 ? `, ${hrs(fromRound)}h of this round already show` : ""} · cap: ${hrs(acct.cutSec + ledger.countedSec + capLive() - (ledger.carrySec || 0))}h of ${CONFIG.maxSessionHours}h`);
   };
   const pollBadge = async () => {
     if (badgeBusy) return false;
     badgeBusy = true;
-    lastPollAt = Date.now();
     try {
       const b = await readBadge(token, ident);
       badgeSeen(ledger, b.current);
@@ -2050,7 +2089,7 @@ async function main() {
         log("stream", `duration now ${durationMin ? durationMin + " min" : "unlimited"} · counted ${(state.runCounted / 60).toFixed(1)} min so far`);
       }
     }
-    else if (w === "release") { commitCounted(); releaseHold(ledger); saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
+    else if (w === "release") { commitCounted(); releaseHold(ledger); acct.cutSec = 0; ledger.shownSec = 0; saveStats(stats); log("ledger", "released: counter back to zero, new session"); }
   });
   if (typing) log("stream", quickMode
     ? `${rhythm(fixedMode)} · type end to stop (the other commands only work when streaming for a set time) · ctrl+c also works`
@@ -2358,10 +2397,11 @@ async function main() {
 
   const startBreak = () => {
     const total = (acct.cutSec || 0) + Math.max(0, ledger.countedSec || 0);
-    acct.finishedSec = (acct.finishedSec || 0) + total;
+    acct.finishedSec = (acct.finishedSec || 0) + Math.max(0, total - (ledger.shownSec || 0));
     acct.cutSec = 0;
     ledger.countedSec = 0;
     ledger.carrySec = 0;
+    ledger.shownSec = 0;
     ledger.breakUntil = Date.now() + CONFIG.capBreakMin * 60000;
     saveStats(stats);
     log("cap", `${hrs(total)}h counted, leaving voice. those hours now wait for the badge and do not count toward the next ${CONFIG.maxSessionHours}h. back at ${new Date(ledger.breakUntil).toTimeString().slice(0, 8)} (${CONFIG.capBreakMin} min break), the round starts at 0`);
@@ -2371,11 +2411,13 @@ async function main() {
     if (!DROP_REASONS.includes(reason)) return;
     const r = Math.max(0, ledger.countedSec || 0);
     if (r <= 0) return;
-    acct.cutSec = (acct.cutSec || 0) + r;
+    const moved = Math.max(0, r - (ledger.shownSec || 0));
+    acct.cutSec = (acct.cutSec || 0) + moved;
     ledger.countedSec = 0;
     ledger.carrySec = 0;
+    ledger.shownSec = 0;
     saveStats(stats);
-    log("cap", `disconnected (${reason}): the round's ${hrs(r)}h move to cut, the round restarts at 0 · cap: ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
+    log("cap", `disconnected (${reason}): the round's ${hrs(moved)}h move to cut, the round restarts at 0 · cap: ${hrs(acct.cutSec)}h of ${CONFIG.maxSessionHours}h`);
   };
   const onBreak = () => Number(ledger.breakUntil) > Date.now();
   const budgetGate = async () => {
