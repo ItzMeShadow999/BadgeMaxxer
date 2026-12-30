@@ -14,8 +14,6 @@ const STATE_DIR = process.env.GAMETIME_STATE_FILE ? path.dirname(process.env.GAM
 const CONFIG = {
   TOKEN: process.env.DISCORD_TOKEN || "",
   BADGEMAXXER_MODE: process.env.BADGEMAXXER_MODE === "1",
-  SESSION_FILE: path.join(__dirname, "..", "session.json"),
-  STANDINS_TOKEN_FILE: path.join(__dirname, "StandInsTermuxToken.json"),
   LOGIN_SCRIPT: path.join(__dirname, "standins_login.py"),
   CATALOG_CACHE_FILE: STATE_DIR ? path.join(STATE_DIR, "gametime_mobile_catalog.json") : path.join(os.homedir(), ".toker-catalog.json"),
   STATE_FILE: process.env.GAMETIME_STATE_FILE || path.join(os.homedir(), ".toker-gametime2-state.json"),
@@ -180,7 +178,7 @@ function saveState(st) {
 
 function createGateway(token) {
   let ws = null, hbTimer = null, hbFirst = null, retry = null;
-  let seq = null, sid = null, resumeUrl = null, acked = true, missedAcks = 0, want = true, tries = 0, fatalCode = 0;
+  let seq = null, sid = null, resumeUrl = null, acked = true, missedAcks = 0, want = true, tries = 0, fatalCode = 0, resumeFails = 0;
   let isReady = false, waiters = [];
   const activities = new Map();
   const send = (op, d) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({ op, d })); };
@@ -190,7 +188,7 @@ function createGateway(token) {
 
   function beat(sock) {
     if (sock !== ws) return;
-    if (!acked) { missedAcks++; if (missedAcks >= 2) { try { sock.close(4000); } catch {} return; } }
+    if (!acked) { missedAcks++; if (missedAcks >= 2) { drop(sock, 4000); return; } }
     acked = false;
     send(1, seq);
   }
@@ -199,6 +197,7 @@ function createGateway(token) {
     if (ws) { try { ws.close(1000); } catch {} ws = null; }
     const resuming = Boolean(sid && seq !== null && resumeUrl);
     const sock = new WebSocket(resuming ? `${resumeUrl}/?v=9&encoding=json` : "wss://gateway.discord.gg/?v=9&encoding=json");
+    sock.resuming = resuming;
     ws = sock;
     sock.onmessage = (ev) => {
       if (sock !== ws) return;
@@ -212,27 +211,36 @@ function createGateway(token) {
         else send(2, { token, capabilities: 16381, properties: superPropsObj(), presence: presence(), compress: false, client_state: { guild_versions: {} } });
       } else if (m.op === 11) { acked = true; missedAcks = 0; }
       else if (m.op === 1) send(1, seq);
-      else if (m.op === 7) { try { sock.close(4000); } catch {} }
-      else if (m.op === 9) { if (!m.d) { sid = null; seq = null; resumeUrl = null; } try { sock.close(4000); } catch {} }
+      else if (m.op === 7) drop(sock, 4000);
+      else if (m.op === 9) { if (!m.d) { sid = null; seq = null; resumeUrl = null; } drop(sock, 4000); }
       else if (m.op === 0 && (m.t === "READY" || m.t === "RESUMED")) {
         if (m.t === "READY") { sid = m.d.session_id; resumeUrl = m.d.resume_gateway_url; }
-        tries = 0; isReady = true; settle(true);
+        tries = 0; resumeFails = 0; sock.ready = true; isReady = true; settle(true);
         if (activities.size) send(3, presence());
         log("gateway", m.t === "READY" ? "connected" : "resumed", C.grn);
       }
     };
     sock.onerror = () => {};
-    sock.onclose = (ev) => {
-      if (sock !== ws) return;
-      ws = null; stopBeat(); isReady = false;
-      if (!want) return;
-      if ([4004, 4010, 4011, 4012, 4013, 4014].includes(ev.code)) { want = false; fatalCode = ev.code; settle(false); log("gateway", `closed ${ev.code}, not retrying`, C.red); return; }
-      activities.size && log('gateway', `disconnected (code ${ev.code}), will ${sid && seq !== null && resumeUrl ? 'resume' : 'reconnect'}`, C.yel);
-      tries++;
-      const waitMs = Math.min(30000, 2000 * tries) + Math.random() * 2000;
-      if (tries === 1 || tries % 5 === 0) log("gateway", `reconnecting (attempt ${tries})...`, C.yel);
-      retry = setTimeout(connect, waitMs);
-    };
+    sock.onclose = (ev) => closed(sock, ev.code);
+  }
+  // a dead connection may never fire close, so the socket is given up right away
+  function drop(sock, code) {
+    try { sock.close(code); } catch {}
+    closed(sock, code);
+  }
+  function closed(sock, code) {
+    if (sock !== ws) return;
+    ws = null; stopBeat(); isReady = false;
+    if (!want) return;
+    if ([4004, 4010, 4011, 4012, 4013, 4014].includes(code)) { want = false; fatalCode = code; settle(false); log("gateway", `closed ${code}, not retrying`, C.red); return; }
+    // 4007 and 4009 mean the session cannot be resumed, a resume that keeps failing gets a fresh session too
+    if (sock.resuming && !sock.ready) resumeFails++;
+    if ([4007, 4009].includes(code) || resumeFails >= 3) { sid = null; seq = null; resumeUrl = null; resumeFails = 0; }
+    activities.size && log('gateway', `disconnected (code ${code}), will ${sid && seq !== null && resumeUrl ? 'resume' : 'reconnect'}`, C.yel);
+    tries++;
+    const waitMs = Math.min(30000, 2000 * tries) + Math.random() * 2000;
+    if (tries === 1 || tries % 5 === 0) log("gateway", `reconnecting (attempt ${tries})...`, C.yel);
+    retry = setTimeout(connect, waitMs);
   }
   connect();
   return {
@@ -293,6 +301,8 @@ async function main() {
     process.exit(1);
   }
   startWakeLock();
+  const quitEarly = () => { stopWakeLock(); process.exit(130); };
+  process.on("SIGINT", quitEarly);
   await loadDesktop();
 
   if (CONFIG.BADGEMAXXER_MODE) {
@@ -306,7 +316,7 @@ async function main() {
     if (!picked || !picked.token) {
       log("auth", "no account selected", C.red);
       stopWakeLock();
-      process.exit(2);
+      process.exit(3);
     }
     token = String(picked.token).trim();
     if (picked.state_file) CONFIG.STATE_FILE = String(picked.state_file);
@@ -542,8 +552,8 @@ async function main() {
   const gw = createGateway(token);
   await gw.ready();
 
-  let stopping = false, actToken = null, inflight = null;
-  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), initialSent = false, initialSciOk = false, initialActOk = false, initialNextTryAt = 0, initialTries = 0, nextBeatTryAt = 0;
+  let stopping = false, actToken = null, inflight = null, flushing = null, wasDown = false, downAt = 0;
+  let sessionId = crypto.randomUUID(), startedAt = Date.now(), lastBeatAt = Date.now(), actBeatAt = Date.now(), initialSent = false, initialSciOk = false, initialActOk = false, initialNextTryAt = 0, initialTries = 0, nextBeatTryAt = 0;
   const postActivity = async (game, durationSec, closed) => {
     try {
       const body = { application_id: game.id, share_activity: true };
@@ -577,6 +587,7 @@ async function main() {
     sessionId = crypto.randomUUID();
     startedAt = Date.now();
     lastBeatAt = startedAt;
+    actBeatAt = startedAt;
     initialSent = false; initialSciOk = false; initialActOk = false; initialNextTryAt = 0; initialTries = 0; nextBeatTryAt = 0;
     gw.setGame(game, startedAt);
     const label = state.unlimitedCount ? `${state.idx + 1}` : `${state.idx + 1}/${state.queue.length}`;
@@ -584,14 +595,19 @@ async function main() {
     log("stand-in", `[${label}] playing ${game.name} (${fmtDur(state.elapsedMs)} / ${goal})`, C.yel);
   };
 
-  const flushFinal = async () => {
+  const flushFinal = () => flushing || (flushing = (async () => {
     const game = state.queue[state.idx];
     gw.setGame(null, 0);
-    if (!game || !initialSent) return;
-    const elapsed = Date.now() - lastBeatAt;
-    const actOk = await postActivity(game, Math.max(1, elapsed / 1000), true);
+    const sciOpen = initialSent, actOpen = initialSent || initialActOk;
+    initialSent = false; initialActOk = false;
+    if (!game || !actOpen) return;
+    // time while the connection was down is not played time
+    const end = wasDown && downAt ? downAt : Date.now();
+    const actOk = await postActivity(game, Math.max(1, (end - actBeatAt) / 1000), true);
     actToken = null;
     log("activity", `closed session (${game.name}) -> ${actOk ? "OK" : "failed"}`);
+    if (!sciOpen) return;
+    const elapsed = end - lastBeatAt;
     if (elapsed >= 60000) {
       const ok = await postScience([buildBeat(game, sessionId, elapsed, false, true)]).catch(() => false);
       if (ok) { state.elapsedMs += elapsed; saveState(state); }
@@ -599,8 +615,7 @@ async function main() {
     } else {
       log("science", `final heartbeat skipped (${Math.round(elapsed / 1000)}s since last beat < 60s)`, C.dim);
     }
-    initialSent = false;
-  };
+  })().finally(() => { flushing = null; }));
 
   const shutdown = async () => {
     if (stopping) return;
@@ -615,6 +630,7 @@ async function main() {
     process.exit(0);
   };
 
+  process.off("SIGINT", quitEarly);
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
   process.on("SIGHUP", shutdown);
@@ -646,7 +662,6 @@ async function main() {
   console.log(`${C.dim}  Type "change" + Enter to switch game/hours · Ctrl+C to stop & save (24h/day cap).${C.off}`);
 
   startCurrentGame();
-  let wasDown = false, downAt = 0;
 
   while (!stopping) {
     if (changeRequested) {
@@ -702,14 +717,14 @@ async function main() {
         stopping = true;
         gw.stop();
         stopWakeLock();
-        process.exit(2);
+        process.exit(gw.fatal() === 4004 ? 2 : 4);
       }
       if (!wasDown) { wasDown = true; downAt = now; log("net", "gateway/network down, pausing until reconnected...", C.yel); }
       continue;
     }
     if (wasDown) {
       wasDown = false;
-      if (downAt) { lastBeatAt += (now - downAt); downAt = 0; }
+      if (downAt) { lastBeatAt += (now - downAt); actBeatAt += (now - downAt); downAt = 0; }
       gw.setGame(game, startedAt);
       log("net", "reconnected, restored Playing status & resumed", C.grn);
     }
@@ -721,26 +736,29 @@ async function main() {
       ]);
       const [ok, actOk] = await inflight;
       inflight = null;
+      if (actOk && !initialActOk) actBeatAt = now;
       initialSciOk = initialSciOk || ok; initialActOk = initialActOk || actOk;
       let note = ""; if (initialSciOk && initialActOk) { initialSent = true; lastBeatAt = now; } else { initialTries++; if (initialTries >= 5) { initialSent = true; lastBeatAt = now; note = " (giving up after 5 tries, continuing with heartbeats)"; } else { initialNextTryAt = now + 30000; note = ` (retrying in 30s, ${initialTries}/5)`; } }
       log("science", `initial launch + heartbeat -> ${ok ? "204 OK" : "failed"} · activity -> ${actOk ? "OK" : "failed"}${note}`, note ? C.yel : C.grn);
     }
 
-    const elapsed = now - lastBeatAt;
+    const elapsed = now - lastBeatAt, actElapsed = now - actBeatAt;
     if (initialSent && elapsed >= CONFIG.HEARTBEAT_MS && now >= nextBeatTryAt) {
+      // science and activity are tracked apart, a retry must not report the same activity time again
       inflight = Promise.all([
         postScience([buildBeat(game, sessionId, elapsed, false, false)]).catch(() => false),
-        postActivity(game, elapsed / 1000, false),
+        actElapsed >= 60000 ? postActivity(game, actElapsed / 1000, false) : null,
       ]);
-      const [ok] = await inflight;
+      const [ok, actOk] = await inflight;
       inflight = null;
+      if (actOk) actBeatAt = now;
       if (ok) {
         lastBeatAt = now;
         nextBeatTryAt = 0;
         state.elapsedMs += elapsed;
         saveState(state);
         const goal = state.targetMs ? fmtDur(state.targetMs) : "∞";
-        log("heartbeat", `${game.name} · ${fmtDur(state.elapsedMs)} / ${goal} (+5m credited)`, C.grn);
+        log("heartbeat", `${game.name} · ${fmtDur(state.elapsedMs)} / ${goal} (+${Math.round(elapsed / 60000)}m credited)`, C.grn);
       } else {
         log("heartbeat", "science post failed, retrying in 30s", C.red);
         nextBeatTryAt = now + 30000;

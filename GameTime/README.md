@@ -35,7 +35,7 @@ Runs real stand-in games on the Discord desktop app of the same computer, so Dis
 
 ## Mobile Stand-ins
 
-Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Standalone multi-account support is available via `standins_login.py --pick` and `GameTime/accounts/`. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
+Plays one game at a time in real time through Discord's servers, with the account BadgeMaxxer is logged in with, so it needs no Discord app. BadgeMaxxer passes the token to `StandInsTermux.js` in memory. One hour of Game Time takes one hour. Type `change` and Enter to pick other games, Ctrl+C stops it and sends the last minutes first. Started on its own with `node StandInsTermux.js`, it asks which saved account to use or lets you add one, the accounts are kept in `GameTime/accounts/`. Step by step: [Mobile Stand-ins](../docs/android.md#mobile-stand-ins).
 
 ## Guides
 

@@ -178,6 +178,8 @@ MAIN_SESSION_FILE = REPO_ROOT / "session.json"
 ACCOUNTS_DIR = GAME_TIME_DIR / "accounts"
 LAST_ACCOUNT_FILE = ACCOUNTS_DIR / ".last"
 LEGACY_TOKEN_FILE = GAME_TIME_DIR / "StandInsTermuxToken.json"
+HOME_TOKEN_FILE = Path.home() / ".toker-token-2"
+HOME_STATE_FILE = Path.home() / ".toker-gametime2-state.json"
 
 UPSTREAM_METRICS_URL = "https://cordapi.dolfi.es/api/v2/properties/windows"
 DISCORD_USERS_ME_URL = "https://discord.com/api/v9/users/@me"
@@ -321,12 +323,15 @@ def list_accounts() -> list[dict[str, str]]:
         if not uid.isdigit():
             continue
         tok = read_token_file(p)
-        if not tok:
+        stored = str(data.get("token") or "")
+        ss = _load_secret_store()
+        locked = not tok and ss is not None and ss.is_protected(stored)
+        if not tok and not locked:
             continue
-        out.append({"id": uid, "username": str(data.get("username") or uid), "token": tok})
+        out.append({"id": uid, "username": str(data.get("username") or uid), "token": tok, "problem": "keyring locked" if locked else ""})
     return out
 
-def fetch_me(token: str, props_b64: str) -> dict[str, Any] | None:
+def fetch_me(token: str, props_b64: str) -> tuple[dict[str, Any] | None, int]:
     req = urllib.request.Request(
         DISCORD_USERS_ME_URL,
         headers={
@@ -340,10 +345,20 @@ def fetch_me(token: str, props_b64: str) -> dict[str, Any] | None:
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             if resp.status != 200:
-                return None
-            return json.loads(resp.read().decode("utf-8"))
+                return None, resp.status
+            return json.loads(resp.read().decode("utf-8")), 200
+    except urllib.error.HTTPError as exc:
+        return None, exc.code
     except Exception:
-        return None
+        return None, 0
+
+
+def _rejected(status: int) -> bool:
+    return status in (401, 403)
+
+
+def _reach_text(status: int) -> str:
+    return f"Discord answered HTTP {status}" if status else "no connection to Discord"
 
 def generate_fallback_properties() -> dict[str, Any]:
     return {
@@ -613,9 +628,9 @@ def prompt_add_account(props_b64: str) -> dict[str, str] | None:
             _ui_err(f"token · {problem}")
     if not token:
         return None
-    me = fetch_me(token, props_b64)
+    me, status = fetch_me(token, props_b64)
     if not me or not me.get("id"):
-        _ui_err("login · token rejected by Discord")
+        _ui_err("login · token rejected by Discord" if _rejected(status) else f"login · could not check the token ({_reach_text(status)}), nothing was saved, try again")
         return None
     uid = str(me["id"])
     uname = str(me.get("global_name") or me.get("username") or uid)
@@ -627,7 +642,7 @@ def _import_if_valid(path: Path, props_b64: str) -> dict[str, str] | None:
     tok = read_token_file(path)
     if not tok:
         return None
-    me = fetch_me(tok, props_b64)
+    me, _ = fetch_me(tok, props_b64)
     if not me or not me.get("id"):
         return None
     uid = str(me["id"])
@@ -635,8 +650,47 @@ def _import_if_valid(path: Path, props_b64: str) -> dict[str, str] | None:
     save_account(uid, uname, tok)
     return {"id": uid, "username": uname, "token": tok}
 
+def _import_home_token(props_b64: str) -> None:
+    # standalone 1.4.3 kept one plaintext token and its progress in the home folder
+    try:
+        raw = HOME_TOKEN_FILE.read_text(encoding="utf-8-sig")
+    except OSError:
+        return
+    tok, _ = clean_token(raw)
+    known = {a["id"]: a for a in list_accounts()}
+    sid = extract_account_snowflake(tok)
+    if tok and sid in known:
+        uid = sid
+    elif tok:
+        me, status = fetch_me(tok, props_b64)
+        if not me or not me.get("id"):
+            if not _rejected(status):
+                return
+            uid = ""
+        else:
+            uid = str(me["id"])
+            uname = str(me.get("global_name") or me.get("username") or uid)
+            save_account(uid, uname, tok)
+            _ui_info(f"imported {GOLD}{uname}{ANSI_RESET} {MUTED}from {HOME_TOKEN_FILE}{ANSI_RESET}")
+    else:
+        uid = ""
+    target = ACCOUNTS_DIR / f"{uid}.state.json"
+    if uid and HOME_STATE_FILE.is_file() and not target.exists():
+        try:
+            ACCOUNTS_DIR.mkdir(parents=True, exist_ok=True)
+            os.replace(HOME_STATE_FILE, target)
+        except OSError:
+            pass
+    try:
+        HOME_TOKEN_FILE.unlink()
+    except OSError:
+        pass
+
+
 def pick_account(props_b64: str) -> dict[str, str] | None:
     _draw_header("Stand-ins · Multi-account")
+    _import_home_token(props_b64)
+    rejected: set[str] = set()
     if not list_accounts():
         for src in (MAIN_SESSION_FILE, LEGACY_TOKEN_FILE):
             imported = _import_if_valid(src, props_b64)
@@ -652,6 +706,7 @@ def pick_account(props_b64: str) -> dict[str, str] | None:
         default_idx = next((i for i, a in enumerate(accounts) if a["id"] == last_id), 0)
         options = [
             f"{a['username']} {MUTED}({a['id']}){ANSI_RESET}" + (f"  {GREEN}(last){ANSI_RESET}" if a["id"] == last_id else "")
+            + (f"  {RED}({a['problem'] or 'token rejected'}){ANSI_RESET}" if a.get("problem") or a["id"] in rejected else "")
             for a in accounts
         ]
         add_idx = len(options)
@@ -684,26 +739,23 @@ def pick_account(props_b64: str) -> dict[str, str] | None:
                     _ui_ok(f"removed {target['username']}")
             continue
         chosen = accounts[sel]
-        me = fetch_me(chosen["token"], props_b64)
-        if not me:
-            _ui_err(f"token for {chosen['username']} was rejected — please log in again.")
-            delete_account(chosen["id"])
+        if chosen.get("problem"):
+            _ui_err(f"the token for {chosen['username']} is in the desktop keyring, unlock the keyring and pick it again.")
             continue
+        me, status = fetch_me(chosen["token"], props_b64)
+        if _rejected(status):
+            rejected.add(chosen["id"])
+            _ui_err(f"Discord rejected the saved token for {chosen['username']}, add the account again or forget it.")
+            continue
+        if not me:
+            _ui_info(f"could not check {chosen['username']} right now ({_reach_text(status)}), starting anyway")
         LAST_ACCOUNT_FILE.write_text(chosen["id"], encoding="utf-8")
         return chosen
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Multi-account login helper for GameTime/StandInsTermux.js")
-    parser.add_argument("--read", help="Read and reveal token from a JSON file and print to stdout")
     parser.add_argument("--pick", help="Run interactive account picker and write {id, username, token, state_file} to this JSON path")
     args = parser.parse_args()
-
-    if args.read:
-        tok = read_token_file(Path(args.read).expanduser())
-        if tok:
-            print(tok, end="")
-            return 0
-        return 1
 
     props_b64 = assemble_super_properties()
     try:
