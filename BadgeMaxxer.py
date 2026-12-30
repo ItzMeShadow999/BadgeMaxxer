@@ -379,10 +379,10 @@ MENU_ITEM_COLORS = {
     ADD_ACCOUNT_MENU: "38;2;92;214;130",
     FORGET_ACCOUNT_MENU: "38;2;255;107;107",
     INSPECT_MENU: "38;2;88;101;242",
-    ORB_VOID_MENU: "38;2;186;104;255",      
-    CREDENTIALS_MENU: "38;2;255;159;67",  
-    FINGERPRINT_MENU: "38;2;46;196;182",  
-    EXIT_MENU: "91",                      
+    ORB_VOID_MENU: "38;2;186;104;255",
+    CREDENTIALS_MENU: "38;2;255;159;67",
+    FINGERPRINT_MENU: "38;2;46;196;182",
+    EXIT_MENU: "91",
 }
 GOLD_DIM = "\x1b[38;2;201;164;14m"
 GOLD_STOPS = ((237, 203, 64), (201, 164, 14))
@@ -995,8 +995,6 @@ def orb_void_paint(line: str, text: str, number: str) -> str:
         word = match.group()
         if word in colors:
             return orb_void_gradient(word, colors[word]) + text
-        if word[0].isdigit():
-            return number + word + text
         return number + word + text
 
     pattern = "|".join(colors) + r"|Recommended:|\d+(?:,\d{3})*"
